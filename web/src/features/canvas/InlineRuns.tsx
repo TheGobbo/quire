@@ -1,5 +1,5 @@
-import { Fragment, type ReactNode } from 'react';
-import type { Inline } from '@/client/types';
+import type { ReactNode } from 'react';
+import type { DiffRun, Inline } from '@/client/types';
 import type { EditTextMark } from '@/state/store/types';
 import styles from './TextEditView.module.css';
 
@@ -8,156 +8,260 @@ export interface InlineRunsProps {
   fallbackText: string;
   footnoteLabel: string;
   marks?: readonly EditTextMark[];
-  /** Draws each mark's `after` text in place of the current text: the result of the changes. */
+  /** Draws what each change leaves in place of the current text: the result of the changes. */
   showAfter?: boolean;
   onClickMark?: (key: string) => void;
 }
 
-interface TextMarkSpan {
-  key: string;
-  start: number;
-  end: number;
-  current: boolean;
-  skipped: boolean;
-  /** The change's result, drawn in place of the span; `''` is a deletion, drawn struck through. */
-  after?: string;
-  /** A later leaf of a change whose result is drawn on its first leaf. */
-  continuation?: boolean;
+/** A stretch of text drawn in one go, in the order the reader sees it. */
+interface Piece {
+  /**
+   * The leaf whose formatting and reading the text has. Text that is plain in an emphasis, a note
+   * or the whole run has the path of that one, which is `[]` for the run.
+   */
+  path: readonly number[];
+  text: string;
+  /** A line break, which reads as a space. */
+  lineBreak?: boolean;
+  /** Not the first stretch of its change, so more text of a ruby is another ruby. */
+  again?: boolean;
+  /** The change it belongs to. */
+  mark?: EditTextMark;
+  /** In After: text that a ticked change puts here, or text that one takes away. */
+  shows?: 'result' | 'deleted';
+  /** The note it is in. */
+  note?: Inline;
+  /** The mark has no edge on this side, see `openBetween`. */
+  openStart?: boolean;
+  openEnd?: boolean;
 }
 
-function renderMarkedText(
-  text: string,
-  spans: readonly TextMarkSpan[],
-  keyPrefix: string,
-  onClickMark?: (key: string) => void,
-): ReactNode {
-  if (spans.length === 0 || text.length === 0) return text;
-  const sorted = [...spans]
-    .map((s) => ({
-      ...s,
-      start: Math.max(0, Math.min(text.length, s.start)),
-      end: Math.max(0, Math.min(text.length, s.end)),
-    }))
-    // A match wholly inside trimmed caption padding can insert visible text at the edge.
-    .filter((s) => s.end > s.start || (s.start === s.end && !s.skipped && s.after?.trim()))
-    .sort((a, b) => a.start - b.start || a.end - b.end);
-
-  if (sorted.length === 0) return text;
-
-  const out: ReactNode[] = [];
-  let cursor = 0;
-  for (let i = 0; i < sorted.length; i++) {
-    const span = sorted[i];
-    if (span.start < cursor) continue;
-    if (span.start > cursor) {
-      out.push(<Fragment key={`${keyPrefix}-t-${i}`}>{text.slice(cursor, span.start)}</Fragment>);
-    }
-    // An unticked change keeps its text: it will not apply. A deletion stays visible and clickable
-    // as its removed text struck through, inside `<del>` so it is also read as removed; a
-    // replacement is drawn once, on the change's first leaf.
-    const isResult = span.after !== undefined && !span.skipped;
-    const deleted = isResult && span.after === '';
-    if (isResult && !deleted && span.continuation) {
-      cursor = span.end;
-      continue;
-    }
-    const shown = isResult && !deleted ? span.after : text.slice(span.start, span.end);
-    const cls = [
-      styles.edHit,
-      span.current ? styles.edHitCurrent : '',
-      span.skipped ? styles.edHitSkipped : '',
-      deleted ? styles.edHitDeleted : isResult ? styles.edHitResult : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
-    out.push(
-      <mark
-        key={`${keyPrefix}-m-${i}`}
-        className={cls}
-        data-ed-mark-key={span.key}
-        data-ed-result={isResult ? '' : undefined}
-        data-ed-deleted={deleted ? '' : undefined}
-        aria-current={span.current ? 'true' : undefined}
-        onClick={
-          onClickMark
-            ? (e) => {
-                e.stopPropagation();
-                onClickMark(span.key);
-              }
-            : undefined
-        }
-      >
-        {deleted ? <del>{shown}</del> : shown}
-      </mark>,
-    );
-    cursor = span.end;
+/** The text of a leaf as the core reads it, where a line break is a space. */
+function textOf(leaf: Inline): string | null {
+  switch (leaf.type) {
+    case 'text':
+    case 'superscript':
+    case 'subscript':
+      return leaf.data;
+    case 'ruby':
+      return leaf.data.base;
+    case 'line_break':
+      return ' ';
+    default:
+      return null;
   }
-  if (cursor < text.length) {
-    out.push(<Fragment key={`${keyPrefix}-tail`}>{text.slice(cursor)}</Fragment>);
-  }
-  return out;
 }
 
 /** The text of the leaf at `path` (`[1, 0]` is the first run inside the second inline), if any. */
 function leafText(inlines: readonly Inline[], path: readonly number[]): string | null {
-  let list: readonly Inline[] = inlines;
-  for (const [depth, index] of path.entries()) {
-    const node = list[index];
-    if (!node) return null;
-    const last = depth === path.length - 1;
-    switch (node.type) {
-      case 'text':
-      case 'superscript':
-      case 'subscript':
-        return last ? node.data : null;
-      case 'ruby':
-        return last ? node.data.base : null;
-      case 'strong':
-      case 'emphasis':
-      case 'footnote':
-        if (last) return null;
-        list = node.data;
-        break;
-      case 'line_break':
-        return null;
-    }
-  }
-  return null;
+  const [index, ...below] = path;
+  const node = index === undefined ? undefined : inlines[index];
+  if (!node) return null;
+  if (!below.length) return textOf(node);
+  return node.type === 'strong' || node.type === 'emphasis' || node.type === 'footnote'
+    ? leafText(node.data, below)
+    : null;
 }
+
+/** The space and brackets around a note, which a change that empties the note takes and no leaf holds. */
+const NOTE_EDGE = /^[ [\]]*$/;
 
 /**
- * Whether every mark of the block still finds the text the scan read at its place. One stale
- * mark means the block was edited or applied since the scan, so none of its marks is drawn:
- * a half-drawn change or a quote curled the wrong way would read as the result.
+ * Whether every change still finds its text at its marks. One stale mark means the block was
+ * edited or applied since the scan, so none of its marks is drawn: a half-drawn change or a quote
+ * curled the wrong way would read as the result.
  */
-function marksHold(marks: readonly EditTextMark[], readAt: (m: EditTextMark) => string | null): boolean {
-  return marks.every((m) => {
-    if (m.expect === undefined) return true;
-    const text = readAt(m);
-    return text !== null && text.slice(m.start, m.end) === m.expect;
-  });
+function marksHold(marks: readonly EditTextMark[], inlines: readonly Inline[]): boolean {
+  /** What the marks of a change have yet to find of its text. */
+  const left = new Map<string, string>();
+  for (const m of marks) {
+    const text = leafText(inlines, m.leaf ?? []);
+    if (text === null || text.length < m.end) return false;
+    const expect = left.get(m.key) ?? m.expect;
+    if (expect === undefined) continue;
+    const found = text.slice(m.start, m.end);
+    const at = expect.indexOf(found);
+    if (at < 0 || !NOTE_EDGE.test(expect.slice(0, at))) return false;
+    left.set(m.key, expect.slice(at + found.length));
+  }
+  return [...left.values()].every((rest) => NOTE_EDGE.test(rest));
 }
 
-/** A plain projection needs one span per occurrence, including changes crossing inline leaves. */
+const plainLeaf = (text: string): Inline[] => [{ type: 'text', data: text }];
+
+/** Plain text is one leaf, so a change has one mark there, whatever it crosses in the inlines. */
 function plainMarks(marks: readonly EditTextMark[]): EditTextMark[] {
-  const placed = new Map<string, EditTextMark>();
+  const placed: EditTextMark[] = [];
   for (const m of marks) {
-    if (m.plainStart == null || m.plainEnd == null) continue;
-    const first = placed.get(m.key);
-    if (first) {
-      first.expect = first.expect === undefined || m.expect === undefined
-        ? undefined
-        : first.expect + m.expect;
-    } else {
-      placed.set(m.key, { ...m, start: m.plainStart, end: m.plainEnd });
-    }
+    if (m.continuation || m.plainStart == null || m.plainEnd == null) continue;
+    placed.push({ ...m, leaf: [0], start: m.plainStart, end: m.plainEnd, runs: undefined });
   }
-  return [...placed.values()];
+  return placed;
 }
 
 /** A stale child invalidates its whole enclosing block, including repeated sibling text. */
 export function plainMarksHold(text: string, marks: readonly EditTextMark[]): boolean {
-  return marksHold(plainMarks(marks), () => text);
+  return marksHold(plainMarks(marks), plainLeaf(text));
+}
+
+function inReadingOrder(a: EditTextMark, b: EditTextMark): number {
+  return a.start - b.start || a.end - b.end;
+}
+
+/**
+ * Blank lines at an edge of code go with the change that leaves them blank, and their text can be
+ * all that another change has. That one shows it: an unticked change before the ticked one, and of
+ * two unticked ones that with less text.
+ */
+function ownerFirst(a: EditTextMark, b: EditTextMark): number {
+  return Number(b.skipped) - Number(a.skipped) || (a.expect ?? '').length - (b.expect ?? '').length;
+}
+
+/** Whether the marks of two pieces in a row have no edge between them. */
+function openBetween(piece: Piece, next: Piece): boolean {
+  if (piece.mark && piece.mark.key === next.mark?.key) return true;
+  // The ring of the current change is wide enough to cover a letter that touches it. A space, the end
+  // of a line, or the badge or padding of a note leaves room for it.
+  if (!piece.mark?.current && !next.mark?.current) return false;
+  if (piece.note !== next.note || (piece.lineBreak && piece.shows !== 'deleted')) return false;
+  return (!!piece.mark || /\S$/.test(piece.text)) && (!!next.mark || /^\S/.test(next.text));
+}
+
+/**
+ * The text of `inlines` cut where marks begin and end. In After, a change's result stands where
+ * the change begins, and the rest of the text it takes the place of is left out. A deletion keeps
+ * all of its text, to be drawn struck through, as does an unticked change whose text goes with it.
+ */
+function cutAtMarks(
+  inlines: readonly Inline[],
+  marks: readonly EditTextMark[],
+  showAfter: boolean,
+): Piece[] {
+  const byLeaf = new Map<string, EditTextMark[]>();
+  for (const m of marks) {
+    const leaf = m.leaf!.join('.');
+    const list = byLeaf.get(leaf);
+    if (list) list.push(m);
+    else byLeaf.set(leaf, [m]);
+  }
+  const pieces: Piece[] = [];
+  let note: Inline | undefined;
+  const add = (piece: Piece) => {
+    piece.note = note;
+    const before = pieces.at(-1);
+    if (before && openBetween(before, piece)) before.openEnd = piece.openStart = true;
+    pieces.push(piece);
+  };
+  const applies = (mark: EditTextMark) => showAfter && mark.after !== undefined && !mark.skipped;
+  const cutLeaf = (leaf: Inline, path: number[], parent: number[]) => {
+    // An empty note still draws its badge.
+    const text = textOf(leaf) ?? '';
+    const lineBreak = leaf.type === 'line_break';
+    if (!text) add({ path, text });
+    let at = 0;
+    /** The changes that hold the text at `at`. */
+    let holders: EditTextMark[] = [];
+    const cutTo = (end: number) => {
+      while (at < end) {
+        holders = holders.filter((holder) => holder.end > at).sort(ownerFirst);
+        const to = Math.min(end, ...holders.map((holder) => holder.end));
+        const [mark] = holders;
+        const taker = holders.find(applies);
+        // A result stands in place of the text that is its change's alone.
+        if (mark !== taker || !mark?.after) {
+          add({ path, text: text.slice(at, to), lineBreak, mark, shows: taker && 'deleted' });
+        }
+        at = to;
+      }
+    };
+    for (const mark of byLeaf.get(path.join('.'))?.sort(inReadingOrder) ?? []) {
+      const { start, end, after, runs, continuation } = mark;
+      const result = applies(mark) && after;
+      // A match in the trimmed padding of a caption covers no text, but can put some at the edge.
+      if (start === end && !(result && result.trim())) continue;
+      cutTo(start);
+      holders.push(mark);
+      if (!result || continuation) continue;
+      // Plain text takes the place of a line break.
+      const put: readonly DiffRun[] = runs?.length ? runs : [{ path: lineBreak ? parent : path, text: result }];
+      for (const [i, run] of put.entries()) {
+        add({ path: run.path, text: run.text, lineBreak: run.line_break, again: i > 0, mark, shows: 'result' });
+      }
+    }
+    cutTo(text.length);
+  };
+  const cutList = (list: readonly Inline[], parent: number[]) => {
+    for (const [index, node] of list.entries()) {
+      const path = [...parent, index];
+      if ((node.type === 'strong' || node.type === 'emphasis' || node.type === 'footnote') && node.data.length) {
+        const outer = note;
+        if (node.type === 'footnote') note = node;
+        cutList(node.data, path);
+        note = outer;
+      } else {
+        cutLeaf(node, path, parent);
+      }
+    }
+  };
+  cutList(inlines, []);
+  return pieces;
+}
+
+/**
+ * One piece of a change. A deletion stays visible and clickable as its removed text struck through,
+ * inside `<del>` so it is also read as removed.
+ */
+function ReviewMark({ piece, mark, onClickMark, children }: {
+  piece: Piece;
+  mark: EditTextMark;
+  onClickMark?: (key: string) => void;
+  children: ReactNode;
+}) {
+  const deleted = piece.shows === 'deleted';
+  const cls = [
+    styles.edHit,
+    piece.openStart ? styles.edHitOpenStart : '',
+    piece.openEnd ? styles.edHitOpenEnd : '',
+    mark.current ? styles.edHitCurrent : '',
+    mark.skipped ? styles.edHitSkipped : '',
+    deleted ? styles.edHitDeleted : piece.shows ? styles.edHitResult : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return (
+    <mark
+      className={cls}
+      data-ed-mark-key={mark.key}
+      data-ed-result={piece.shows ? '' : undefined}
+      data-ed-deleted={deleted ? '' : undefined}
+      aria-current={mark.current ? 'true' : undefined}
+      onClick={
+        onClickMark
+          ? (e) => {
+              e.stopPropagation();
+              onClickMark(mark.key);
+            }
+          : undefined
+      }
+    >
+      {deleted ? <del>{children}</del> : children}
+    </mark>
+  );
+}
+
+function PieceText({ piece, onClickMark }: { piece: Piece; onClickMark?: (key: string) => void }) {
+  const { text, lineBreak, mark, shows } = piece;
+  const content = lineBreak ? (
+    <span className={styles.inlineLineBreak} aria-hidden="true">
+      ↵
+    </span>
+  ) : text;
+  return (
+    <>
+      {mark ? <ReviewMark piece={piece} mark={mark} onClickMark={onClickMark}>{content}</ReviewMark> : content}
+      {lineBreak && shows !== 'deleted' && <br />}
+    </>
+  );
 }
 
 /**
@@ -169,124 +273,86 @@ export function InlineRuns({
   inlines,
   fallbackText,
   footnoteLabel,
-  marks,
+  marks = [],
   showAfter = false,
   onClickMark,
 }: InlineRunsProps) {
-  if (!inlines || inlines.length === 0) {
-    if (!marks?.length) return fallbackText;
-    const placed = plainMarks(marks);
-    const plainSpans: TextMarkSpan[] = marksHold(placed, () => fallbackText)
-      ? placed.map((m) => ({
-          key: m.key,
-          start: m.start,
-          end: m.end,
-          current: m.current,
-          skipped: m.skipped,
-          after: showAfter ? m.after : undefined,
-          continuation: m.continuation,
-        }))
-      : [];
-    return <>{renderMarkedText(fallbackText, plainSpans, 'fb', onClickMark)}</>;
-  }
-
-  // Group AST-addressed marks by leaf path (`"0.2.1"`).
-  const leafMarks = (marks ?? []).filter((m) => m.leaf && m.leaf.length > 0);
-  const fresh = marksHold(leafMarks, (m) => leafText(inlines, m.leaf!));
-  const byPath = new Map<string, TextMarkSpan[]>();
-  for (const m of fresh ? leafMarks : []) {
-    const pathKey = m.leaf!.join('.');
-    const list = byPath.get(pathKey) ?? [];
-    list.push({
-      key: m.key,
-      start: m.start,
-      end: m.end,
-      current: m.current,
-      skipped: m.skipped,
-      after: showAfter ? m.after : undefined,
-      continuation: m.continuation,
-    });
-    byPath.set(pathKey, list);
-  }
-
-  return <>{renderInlineList(inlines, footnoteLabel, 'r', [], byPath, onClickMark)}</>;
+  const formatted = !!inlines?.length;
+  const run = formatted ? inlines : plainLeaf(fallbackText);
+  const placed = formatted ? marks.filter((m) => m.leaf?.length) : plainMarks(marks);
+  const pieces = cutAtMarks(run, marksHold(placed, run) ? placed : [], showAfter);
+  return <>{renderPieces(run, pieces, 0, footnoteLabel, onClickMark)}</>;
 }
 
-function renderInlineList(
-  inlines: readonly Inline[],
+/** Draws `pieces`, whose paths all lead into `list` at `depth`. */
+function renderPieces(
+  list: readonly Inline[],
+  pieces: readonly Piece[],
+  depth: number,
   footnoteLabel: string,
-  keyPrefix: string,
-  path: readonly number[],
-  byPath: ReadonlyMap<string, TextMarkSpan[]>,
   onClickMark?: (key: string) => void,
-) {
-  return inlines.map((node, i) => {
-    const key = `${keyPrefix}-${i}`;
-    const nodePath = [...path, i];
-    const leafSpans = byPath.get(nodePath.join('.')) ?? [];
+): ReactNode[] {
+  const out: ReactNode[] = [];
+  for (let i = 0; i < pieces.length;) {
+    const key = i;
+    const first = pieces[i]!;
+    const index = first.path[depth];
+    const node = index === undefined ? undefined : list[index];
+    i += 1;
+    if (!node || node.type === 'text' || node.type === 'line_break') {
+      out.push(<PieceText key={key} piece={first} onClickMark={onClickMark} />);
+      continue;
+    }
+    while (i < pieces.length && pieces[i]!.path[depth] === index && !(node.type === 'ruby' && pieces[i]!.again)) i += 1;
+    const within = pieces.slice(key, i);
+    const texts = () => within.map((piece, at) => <PieceText key={at} piece={piece} onClickMark={onClickMark} />);
+    const children = (data: readonly Inline[]) => renderPieces(data, within, depth + 1, footnoteLabel, onClickMark);
+    // A reading or a note goes with the last of the text it is for.
+    const removed = within.every((piece) => piece.shows === 'deleted');
 
     switch (node.type) {
-      case 'text':
-        return (
-          <Fragment key={key}>
-            {renderMarkedText(node.data, leafSpans, key, onClickMark)}
-          </Fragment>
-        );
       case 'strong':
-        return (
-          <strong key={key}>
-            {renderInlineList(node.data, footnoteLabel, `${key}-b`, nodePath, byPath, onClickMark)}
-          </strong>
-        );
+        out.push(<strong key={key}>{children(node.data)}</strong>);
+        break;
       case 'emphasis':
-        return (
-          <em key={key}>
-            {renderInlineList(node.data, footnoteLabel, `${key}-i`, nodePath, byPath, onClickMark)}
-          </em>
-        );
+        out.push(<em key={key}>{children(node.data)}</em>);
+        break;
       case 'superscript':
-        return (
-          <sup key={key}>
-            {renderMarkedText(node.data, leafSpans, key, onClickMark)}
-          </sup>
-        );
+        out.push(<sup key={key}>{texts()}</sup>);
+        break;
       case 'subscript':
-        return (
-          <sub key={key}>
-            {renderMarkedText(node.data, leafSpans, key, onClickMark)}
-          </sub>
-        );
-      case 'line_break':
-        return (
-          <Fragment key={key}>
-            <span className={styles.inlineLineBreak} aria-hidden="true">
-              ↵
-            </span>
-            <br />
-          </Fragment>
-        );
+        out.push(<sub key={key}>{texts()}</sub>);
+        break;
       case 'ruby':
-        return (
+        out.push(
           <ruby key={key} className={styles.inlineRuby}>
-            {renderMarkedText(node.data.base, leafSpans, key, onClickMark)}
-            <rp>(</rp>
-            <rt>{node.data.annotation}</rt>
-            <rp>)</rp>
-          </ruby>
+            {texts()}
+            {!removed && (
+              <>
+                <rp>(</rp>
+                <rt>{node.data.annotation}</rt>
+                <rp>)</rp>
+              </>
+            )}
+          </ruby>,
         );
-      case 'footnote':
-        return (
+        break;
+      case 'footnote': {
+        const badge = <span className={styles.inlineFootnoteBadge}>{footnoteLabel}</span>;
+        out.push(
           <span
             key={key}
             className={styles.inlineFootnote}
             data-testid="inline-footnote"
+            data-ed-deleted={removed ? '' : undefined}
           >
-            <span className={styles.inlineFootnoteBadge}>{footnoteLabel}</span>
-            <span className={styles.inlineFootnoteText}>
-              {renderInlineList(node.data, footnoteLabel, `${key}-fn`, nodePath, byPath, onClickMark)}
-            </span>
-          </span>
+            {removed ? <del>{badge}</del> : badge}
+            <span className={styles.inlineFootnoteText}>{children(node.data)}</span>
+          </span>,
         );
+        break;
+      }
     }
-  });
+  }
+  return out;
 }

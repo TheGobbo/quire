@@ -13,14 +13,16 @@ use crate::importer::zip_io::{
     ZipIndex, decode_text_bytes, has_zip_magic, is_decodable_text_bytes, read_zip_into,
     sanitized_filename_stem,
 };
-use crate::importer::{ImportContext, ImportError, ImportStructureReason, Importer};
+use crate::importer::{
+    ImportContext, ImportError, ImportStructureReason, Importer, report_binding_conflict,
+};
 use crate::model::{
     AssetId, AssetStore, Inline, PageDirection, SourceFormat, SourceWritingMode, Work,
     WorkMetadata, is_rtl_language,
 };
 use crate::pdf::is_pdf_bytes;
 use crate::policy::{MAX_TITLE_CHARS, truncate_title};
-use crate::warning_classify::StructuredWarning;
+use crate::warning_classify::{StructuredWarning, WarningDetail};
 
 use blocks::prescan_footnotes;
 use frontmatter::{MdDirection, MdStructureHint, parse_frontmatter};
@@ -212,29 +214,35 @@ fn import_markdown_bytes(
     if let Some((truncated, orig_len)) = truncate_title(&work_title) {
         work_title = truncated;
         ctx.warnings
-            .push_structured_summary(StructuredWarning::import_title_truncated(
-                orig_len,
-                MAX_TITLE_CHARS,
-            ));
+            .push_structured_summary(StructuredWarning::from(WarningDetail::EpubTitleTruncated {
+                original_len: orig_len,
+                max_len: MAX_TITLE_CHARS,
+            }));
     }
 
     // 5. Emit deduplicated summary diagnostics for stripped/flattened constructs & structure.
     if state.stats.links_stripped > 0 {
         ctx.warnings
-            .push_structured_summary(StructuredWarning::markdown_links_stripped(
-                state.stats.links_stripped,
+            .push_structured_summary(StructuredWarning::from(
+                WarningDetail::MarkdownLinksStripped {
+                    count: state.stats.links_stripped,
+                },
             ));
     }
     if state.stats.nested_lists_flattened > 0 {
         ctx.warnings
-            .push_structured_summary(StructuredWarning::markdown_nested_lists_flattened(
-                state.stats.nested_lists_flattened,
+            .push_structured_summary(StructuredWarning::from(
+                WarningDetail::MarkdownNestedListsFlattened {
+                    count: state.stats.nested_lists_flattened,
+                },
             ));
     }
     if state.stats.strikethrough_flattened > 0 {
         ctx.warnings
-            .push_structured_summary(StructuredWarning::markdown_strikethrough_flattened(
-                state.stats.strikethrough_flattened,
+            .push_structured_summary(StructuredWarning::from(
+                WarningDetail::MarkdownStrikethroughFlattened {
+                    count: state.stats.strikethrough_flattened,
+                },
             ));
     }
     if state.stats.unsupported_markup_count > 0 {
@@ -295,11 +303,12 @@ fn import_markdown_bytes(
         tree: built.tree,
         assets: state.assets,
         source_format: Some(SourceFormat::Markdown),
-        source_page_direction,
+        source_page_direction: frontmatter.page_direction.or(source_page_direction),
         source_writing_mode,
         structure_decision: Some(Box::new(built.decision)),
         ..Work::default()
     };
+    report_binding_conflict(&work, ctx.warnings);
     Ok(work)
 }
 
@@ -799,6 +808,54 @@ Third body paragraph.
             w_vrl.source_writing_mode,
             Some(SourceWritingMode::VerticalRl)
         );
+    }
+
+    #[test]
+    fn frontmatter_page_progression_direction_sets_the_binding_and_nothing_else() {
+        use PageDirection::{Ltr, Rtl};
+        use SourceWritingMode::{HorizontalLtr, HorizontalRtl, VerticalRl};
+
+        for (keys, binding, writing_mode) in [
+            ("lang: en", None, None),
+            ("page-progression-direction: rtl", Some(Rtl), None),
+            ("page-progression-direction: \"RTL\"", Some(Rtl), None),
+            ("page-progression-direction: ltr", Some(Ltr), None),
+            ("page-progression-direction: default", None, None),
+            ("page-progression-direction: vertical-rl", None, None),
+            (
+                "dir: ltr\npage-progression-direction: rtl",
+                Some(Rtl),
+                Some(HorizontalLtr),
+            ),
+            (
+                "page-progression-direction: ltr\ndir: rtl",
+                Some(Ltr),
+                Some(HorizontalRtl),
+            ),
+            (
+                "dir: vertical-rl\npage-progression-direction: ltr",
+                Some(Ltr),
+                Some(VerticalRl),
+            ),
+            (
+                "lang: ar\npage-progression-direction: default",
+                Some(Rtl),
+                Some(HorizontalRtl),
+            ),
+        ] {
+            let md = format!("---\n{keys}\n---\n\n# One\n\nText.\n");
+            let work = MarkdownImporter.import(md.as_bytes()).expect("import");
+            assert_eq!(work.tree.len(), 1, "{keys}");
+            assert_eq!(work.source_page_direction, binding, "{keys}");
+            assert_eq!(work.source_writing_mode, writing_mode, "{keys}");
+            let reported = work
+                .structured_import_warnings
+                .iter()
+                .filter(|w| w.detail == Some(WarningDetail::EpubRtlDirectionConflict))
+                .count();
+            let conflict = writing_mode == Some(HorizontalRtl) && binding == Some(Ltr);
+            assert_eq!(reported, usize::from(conflict), "{keys}");
+        }
     }
 
     #[test]

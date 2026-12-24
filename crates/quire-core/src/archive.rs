@@ -1113,7 +1113,8 @@ fn estimate_zip_framing_bytes_for_font_names<'a>(
 
 /// Guaranteed upper bound on the `serde_json` serialized byte length of any UTF-8 string.
 /// When `scan_escapes` is `false`, returns `6 * len + 2` in O(1) without scanning string bytes;
-/// when `true`, counts exact JSON-escaped bytes (`0x00..=0x1F`, `"`, `\`) in one pass.
+/// when `true`, scans bytes in one pass (charging 2 bytes for `"` / `\` and a conservative 6 bytes
+/// for all `0x00..=0x1F` control bytes).
 #[inline]
 fn json_string_bytes_upper_bound(s: &str, scan_escapes: bool) -> usize {
     if !scan_escapes {

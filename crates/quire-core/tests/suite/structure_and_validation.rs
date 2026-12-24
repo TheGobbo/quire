@@ -2449,7 +2449,7 @@ fn randomized_structure_sequences_always_preserve_reloadable_validity() {
 fn contract_bounds_stale_preview_splits_images_and_special_pages() {
     use quire_core::command::{
         CoreCommand, CoreOutput, EditTextCommand, NudgeTrailingPagesArgs, PhysicalSplitsCommand,
-        PreviewChapterArgs,
+        PreviewChapterArgs, ReplaceTextArgs, SmartTypographyArgs,
     };
     use quire_core::edit::{ReplaceOptions, SampleWindow, SmartTypographyOptions};
     use quire_core::error::ErrorCode;
@@ -2665,9 +2665,11 @@ fn contract_bounds_stale_preview_splits_images_and_special_pages() {
             "atelier",
             &ReplaceOptions {
                 caption_placements: false,
+                own_only: false,
                 case_sensitive: true,
                 include_titles: false,
                 whole_word: true,
+                regex: false,
                 samples: SampleWindow::default(),
                 skip: None,
                 only: None,
@@ -2683,33 +2685,39 @@ fn contract_bounds_stale_preview_splits_images_and_special_pages() {
     assert_ne!(session.state_version(), dry_ver);
 
     let stale_rep = session
-        .execute(CoreCommand::EditText(EditTextCommand::Replace {
-            scope_node_ids: None,
-            find: "bindery".into(),
-            replace: "atelier".into(),
-            options: ReplaceOptions {
-                caption_placements: false,
-                case_sensitive: true,
-                include_titles: false,
-                whole_word: true,
-                samples: SampleWindow::default(),
-                skip: None,
-                only: None,
+        .execute(CoreCommand::EditText(EditTextCommand::Replace(
+            ReplaceTextArgs {
+                scope_node_ids: None,
+                find: "bindery".into(),
+                replace: Some("atelier".into()),
+                options: ReplaceOptions {
+                    caption_placements: false,
+                    own_only: false,
+                    case_sensitive: true,
+                    include_titles: false,
+                    whole_word: true,
+                    regex: false,
+                    samples: SampleWindow::default(),
+                    skip: None,
+                    only: None,
+                },
+                dry_run: false,
+                expected_state_version: Some(dry_ver),
             },
-            dry_run: false,
-            expected_state_version: Some(dry_ver),
-        }))
+        )))
         .err()
         .expect("stale replace must fail with StalePreview");
     assert_eq!(stale_rep.code(), ErrorCode::StalePreview);
 
     let stale_smart = session
-        .execute(CoreCommand::EditText(EditTextCommand::SmartTypography {
-            scope_node_ids: None,
-            options: SmartTypographyOptions::default(),
-            dry_run: false,
-            expected_state_version: Some(dry_ver),
-        }))
+        .execute(CoreCommand::EditText(EditTextCommand::SmartTypography(
+            SmartTypographyArgs {
+                scope_node_ids: None,
+                options: SmartTypographyOptions::default(),
+                dry_run: false,
+                expected_state_version: Some(dry_ver),
+            },
+        )))
         .err()
         .expect("stale smart_typography must fail with StalePreview");
     assert_eq!(stale_smart.code(), ErrorCode::StalePreview);
@@ -3623,9 +3631,11 @@ fn selecting_a_part_title_preserves_its_children_and_round_trips_through_history
                     "…",
                     &ReplaceOptions {
                         caption_placements: false,
+                        own_only: false,
                         case_sensitive: true,
                         include_titles: true,
                         whole_word: false,
+                        regex: false,
                         samples: Default::default(),
                         skip: None,
                         only,
@@ -3646,6 +3656,215 @@ fn selecting_a_part_title_preserves_its_children_and_round_trips_through_history
         check(&session, "Part...");
         session.redo().unwrap();
         check(&session, "Part…");
+    }
+}
+
+/// A match can come back exactly as it was, all of it put back or one space for one space. That is
+/// no edit: Redo, the state version and the compiled book survive it.
+#[test]
+fn a_replacement_that_leaves_the_text_as_it_was_keeps_redo_and_the_compiled_book() {
+    use quire_core::command::{CoreOutput, EditTextCommand, ReplaceTextArgs};
+    use quire_core::edit::{ReplaceOptions, parse_inlines_markup};
+
+    let mut work = make_flat_work(1, 1);
+    let markup = "Sewn on <i>five</i> cords,<br/>then <b>glued</b>.<fn>Wheat paste.</fn>";
+    let content = parse_inlines_markup(markup).unwrap();
+    work.tree[0].blocks = vec![Block::paragraph(content)];
+    let mut session = common::make_session(work, true).unwrap();
+    session
+        .replace_text(None, "five", "six", true, false, false)
+        .unwrap();
+    session.undo().unwrap();
+    session.compile_and_inspect(1).unwrap();
+
+    let state = |session: &QuireSession| {
+        (
+            session.state_version(),
+            (session.undo_depth(), session.redo_depth()),
+            session.compiled_pdf(1).map(<[u8]>::to_vec),
+            session.project().unwrap().work().unwrap().tree[0]
+                .blocks
+                .clone(),
+        )
+    };
+    let before = state(&session);
+    assert_eq!(before.1, (0, 1));
+    assert!(before.2.is_some());
+    for (find, replace, regex) in [
+        ("(.+)", Some("$0"), true),
+        ("(.+)", Some("$1"), true),
+        (r"(\w+) (\w+)", Some("$1 $2"), true),
+        (r"\s+", Some(" "), true),
+        (" ", Some(" "), false),
+        ("five", Some("five"), false),
+        // A search on its way to a replacement changes nothing either.
+        (r"\w+", None, true),
+    ] {
+        for dry_run in [true, false] {
+            let result = session.execute(CoreCommand::EditText(EditTextCommand::Replace(
+                ReplaceTextArgs {
+                    scope_node_ids: None,
+                    find: find.into(),
+                    replace: replace.map(Into::into),
+                    options: ReplaceOptions {
+                        caption_placements: false,
+                        own_only: false,
+                        case_sensitive: true,
+                        include_titles: true,
+                        whole_word: false,
+                        regex,
+                        samples: Default::default(),
+                        skip: None,
+                        only: None,
+                    },
+                    dry_run,
+                    expected_state_version: Some(before.0),
+                },
+            )));
+            match result {
+                Ok(CoreOutput::TextReplaced(report)) => {
+                    assert!(report.matches > 0, "{find}");
+                    assert_eq!(report.replacements, 0, "{find}");
+                    assert_eq!(report.samples.is_empty(), replace.is_some(), "{find}");
+                    assert_eq!(report.state_version, before.0);
+                }
+                Err(SessionError::InvalidInput(_)) if replace.is_none() && !dry_run => {}
+                other => panic!("{find}: {:?}", other.err()),
+            }
+            assert!(state(&session) == before, "{find} -> {replace:?}");
+        }
+    }
+
+    // A match that changes is an edit again.
+    let report = session
+        .replace_text(None, "five", "5", true, false, false)
+        .unwrap();
+    assert_eq!((report.matches, report.replacements), (1, 1));
+    assert_eq!((session.undo_depth(), session.redo_depth()), (1, 0));
+    assert!(session.state_version() > before.0 && session.compiled_pdf(1).is_none());
+}
+
+/// A part can have a title, and an introduction with more changes than a review lists. An edit of the
+/// part alone makes all of them but the ones left out, and none in its chapters.
+#[test]
+fn an_edit_of_a_part_alone_makes_all_of_its_changes_and_none_in_its_chapters() {
+    use quire_core::command::{CoreOutput, EditTextCommand, ReplaceTextArgs, SmartTypographyArgs};
+    use quire_core::edit::{ChangeOccurrence, ReplaceOptions, SmartTypographyOptions};
+    use quire_core::policy::MAX_PREVIEW_CHANGES;
+
+    let dashes = MAX_PREVIEW_CHANGES + 1;
+    let text = |text: &str| Block::paragraph(vec![Inline::Text(text.into())]);
+    let part = |id: u32, introduction: Vec<Block>| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Part,
+        title: "Boards -- one".into(),
+        blocks: introduction,
+        children: vec![LiteraryNode {
+            id: NodeId(id + 1),
+            kind: NodeKind::Chapter,
+            title: "Boards -- two".into(),
+            blocks: vec![text("Glued -- then sewn.")],
+            children: Vec::new(),
+        }],
+    };
+    let mut work = make_flat_work(1, 1);
+    work.tree = vec![
+        part(10, Vec::new()),
+        part(20, vec![text(&"a -- ".repeat(dashes))]),
+    ];
+    let mut session = common::make_session(work, false).unwrap();
+    let texts = |session: &QuireSession| -> Vec<(NodeId, String, Vec<Block>)> {
+        (session.project().unwrap().work().unwrap().tree.iter())
+            .flat_map(|part| std::iter::once(part).chain(&part.children))
+            .map(|node| (node.id, node.title.clone(), node.blocks.clone()))
+            .collect()
+    };
+    let before = texts(&session);
+    let left_out = |id: u32| ChangeOccurrence {
+        node_id: NodeId(id),
+        block_index: Some(0),
+        ordinal: MAX_PREVIEW_CHANGES,
+    };
+    let edit = |scope: Option<u32>, smart: bool, dry_run: bool| {
+        let scope_node_ids = scope.map(|id| vec![NodeId(id)]);
+        let skip = scope.map(|id| vec![left_out(id)]);
+        CoreCommand::EditText(if smart {
+            EditTextCommand::SmartTypography(SmartTypographyArgs {
+                scope_node_ids,
+                options: SmartTypographyOptions {
+                    own_only: true,
+                    skip,
+                    ..Default::default()
+                },
+                dry_run,
+                expected_state_version: None,
+            })
+        } else {
+            EditTextCommand::Replace(ReplaceTextArgs {
+                scope_node_ids,
+                find: "--".into(),
+                replace: Some("—".into()),
+                options: ReplaceOptions {
+                    caption_placements: false,
+                    own_only: true,
+                    case_sensitive: true,
+                    include_titles: true,
+                    whole_word: false,
+                    regex: false,
+                    samples: Default::default(),
+                    skip,
+                    only: None,
+                },
+                dry_run,
+                expected_state_version: None,
+            })
+        })
+    };
+    // The title of the part, and all but the last dash of its introduction.
+    for (id, changes) in [(10, 1), (20, 1 + dashes - 1)] {
+        for smart in [false, true] {
+            for dry_run in [true, false] {
+                let (made, nodes) = match session.execute(edit(Some(id), smart, dry_run)).unwrap() {
+                    CoreOutput::TextReplaced(report) => (
+                        report.replacements,
+                        report
+                            .by_node
+                            .iter()
+                            .map(|n| (n.node_id, n.count))
+                            .collect(),
+                    ),
+                    CoreOutput::SmartTypography(report) => (
+                        report.substitutions,
+                        (report.by_node.iter())
+                            .map(|n| (n.node_id, n.substitutions))
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => panic!("a text edit reports its changes"),
+                };
+                assert_eq!((made, nodes), (changes, vec![(NodeId(id), changes)]));
+            }
+            for (before, after) in before.iter().zip(texts(&session)) {
+                if after.0 != NodeId(id) {
+                    assert_eq!(after, *before);
+                    continue;
+                }
+                assert_eq!(after.1, "Boards — one");
+                let text: String = after.2.iter().map(Block::plain_text).collect();
+                assert_eq!(text.matches("--").count(), after.2.len());
+            }
+            session.undo().unwrap();
+            assert_eq!(texts(&session), before);
+        }
+    }
+    // It names the nodes to read, so it needs some, and they must be there.
+    for scope in [None, Some(99)] {
+        for smart in [false, true] {
+            let refused = session.execute(edit(scope, smart, false)).err();
+            assert!(
+                matches!(refused, Some(SessionError::InvalidInput(_))),
+                "{refused:?}"
+            );
+        }
     }
 }
 
@@ -3783,9 +4002,11 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "OMEGA",
             &ReplaceOptions {
                 caption_placements: false,
+                own_only: false,
                 case_sensitive: false,
                 include_titles: true,
                 whole_word: true,
+                regex: false,
                 samples: SampleWindow::default(),
                 skip: None,
                 only: None,
@@ -3858,15 +4079,16 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "OMEGA",
             &ReplaceOptions {
                 caption_placements: false,
+                own_only: false,
                 case_sensitive: false,
                 include_titles: true,
                 whole_word: true,
+                regex: false,
                 samples: SampleWindow {
                     node_id: Some(NodeId(1)),
-                    offset: 0,
-                    limit: 20,
                     block_start: Some(1),
                     block_end: Some(2),
+                    ..SampleWindow::default()
                 },
                 skip: None,
                 only: None,
@@ -3885,9 +4107,11 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "OMEGA",
             &ReplaceOptions {
                 caption_placements: false,
+                own_only: false,
                 case_sensitive: false,
                 include_titles: false,
                 whole_word: true,
+                regex: false,
                 samples: SampleWindow::default(),
                 skip: None,
                 only: Some(vec![ChangeOccurrence {
@@ -3918,9 +4142,11 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             &huge_repl,
             &ReplaceOptions {
                 caption_placements: false,
+                own_only: false,
                 case_sensitive: false,
                 include_titles: false,
                 whole_word: false,
+                regex: false,
                 samples: SampleWindow::default(),
                 skip: None,
                 only: None,
@@ -3937,9 +4163,11 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "beta",
             &ReplaceOptions {
                 caption_placements: false,
+                own_only: false,
                 case_sensitive: true,
                 include_titles: false,
                 whole_word: false,
+                regex: false,
                 samples: SampleWindow::default(),
                 skip: Some(vec![ChangeOccurrence {
                     node_id: NodeId(1),
@@ -3965,6 +4193,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             true,
             &SmartTypographyOptions {
                 caption_placements: false,
+                own_only: false,
                 rules: None,
                 samples: SampleWindow {
                     limit: 0,
@@ -4000,6 +4229,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             false,
             &SmartTypographyOptions {
                 caption_placements: false,
+                own_only: false,
                 rules: None,
                 samples: SampleWindow::default(),
                 skip: Some(vec![ChangeOccurrence {
@@ -4243,6 +4473,98 @@ fn after_divider_added_page_stays_visible_when_divider_continued_or_absent_and_v
         absent_entry.inactive_reason,
         Some(BookPageInactiveReason::DividerNotInVolume)
     );
+}
+
+/// The rows of Book Pages are the dividers and inserts the book prints, in print order and on their
+/// pages, wherever a part with an introduction is split. No chapter is counted before its divider.
+#[test]
+fn book_pages_list_the_dividers_and_inserts_of_an_introduced_part_as_they_print() {
+    use quire_core::diagnostics::SpecialPageKind;
+    use quire_core::model::{AddedPageKind, AddedPagePosition};
+    use quire_core::structure::{BookPageInactiveReason, BookPageKey};
+
+    let part = NodeId(10);
+    let mut work = make_flat_work(2, 120);
+    let children = std::mem::take(&mut work.tree);
+    work.tree.push(LiteraryNode {
+        id: part,
+        kind: NodeKind::Part,
+        title: "Part I".into(),
+        blocks: vec![Block::paragraph(vec![Inline::Text("An opening.".into())])],
+        children,
+    });
+    work.next_node_id = Some(11);
+    let mut note = make_test_added_page(
+        "note",
+        AddedPageKind::Dedication,
+        AddedPagePosition::AfterDivider { node_id: part },
+        "Note",
+    );
+    note.text = Some("After the divider.".into());
+    for books in [
+        vec![vec![10, 1, 2]],
+        vec![vec![10], vec![1, 2]],
+        vec![vec![10, 1], vec![2]],
+    ] {
+        let Some(mut session) = common::make_session(work.clone(), true) else {
+            return;
+        };
+        let patch = TypographyPatch {
+            added_pages: Some(vec![note.clone()]),
+            ..Default::default()
+        };
+        session.set_typography(1, patch).unwrap();
+        let splits = books.iter().map(|ids| PhysicalSplitSpec {
+            title: "Book".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: ids.iter().copied().map(NodeId).collect(),
+            include_toc: None,
+            toc: None,
+        });
+        session.set_physical_splits(splits.collect()).unwrap();
+        for (volume, ids) in (1..).zip(&books) {
+            let compiled = session.compile_and_inspect(volume).unwrap();
+            let printed: Vec<_> = (compiled.special_pages.into_iter())
+                .filter_map(|marker| {
+                    let key = match marker.kind {
+                        SpecialPageKind::DividerPage => BookPageKey::DividerPage {
+                            node_id: marker.node_id?,
+                        },
+                        SpecialPageKind::AddedPage => BookPageKey::AddedPage {
+                            id: marker.added_page_id?,
+                        },
+                        _ => return None,
+                    };
+                    Some((key, Some(marker.page)))
+                })
+                .collect();
+            assert_eq!(printed.len(), if volume == 1 { 2 } else { 0 }, "{books:?}");
+
+            let rows = session.get_volume_settings(volume).unwrap().book_pages;
+            let is_listed = |key: &BookPageKey| {
+                matches!(
+                    key,
+                    BookPageKey::DividerPage { .. } | BookPageKey::AddedPage { .. }
+                )
+            };
+            let (active, inactive): (Vec<_>, Vec<_>) = (rows.iter())
+                .filter(|row| is_listed(&row.key))
+                .partition(|row| row.enabled && row.inactive_reason.is_none());
+            let active: Vec<_> = active.iter().map(|r| (r.key.clone(), r.page)).collect();
+            assert_eq!(active, printed, "volume {volume} of {books:?}");
+            let reasons: Vec<_> = inactive.iter().map(|row| row.inactive_reason).collect();
+            let continued = Some(BookPageInactiveReason::DividerContinued);
+            let expected = if volume == 1 { vec![] } else { vec![continued] };
+            assert_eq!(reasons, expected, "volume {volume} of {books:?}");
+
+            let followed: Vec<_> = (rows.iter())
+                .filter(|row| row.chapters_after > 0)
+                .map(|row| (is_listed(&row.key), row.chapters_after))
+                .collect();
+            assert_eq!(followed, [(volume == 1, ids.len())], "{books:?}");
+        }
+    }
 }
 
 #[test]
@@ -4727,8 +5049,12 @@ fn safety_policy_constants_single_source() {
         "MAX_IMPORT_NODES",
         "MAX_SPLIT_CANDIDATES",
         "MAX_SPLIT_PATTERN_CHARS",
-        "MAX_SPLIT_REGEX_COMPILED_BYTES",
-        "MAX_SPLIT_REGEX_DFA_BYTES",
+        "MAX_REGEX_COMPILED_BYTES",
+        "MAX_REGEX_DFA_BYTES",
+        "MAX_MARKUP_BYTES",
+        "MAX_PREVIEW_CHANGES",
+        "MAX_PREVIEW_BYTES",
+        "MAX_COUNTED_TITLE_BYTES",
         "DEFAULT_SPLIT_MAX_CHARS",
         "SINGLE_CHAPTER_SPLIT_HINT_MIN_WORDS",
     ];
@@ -4785,8 +5111,12 @@ fn safety_policy_constants_single_source() {
         "MAX_IMPORT_NODES",
         "MAX_SPLIT_CANDIDATES",
         "MAX_SPLIT_PATTERN_CHARS",
-        "MAX_SPLIT_REGEX_COMPILED_BYTES",
-        "MAX_SPLIT_REGEX_DFA_BYTES",
+        "MAX_REGEX_COMPILED_BYTES",
+        "MAX_REGEX_DFA_BYTES",
+        "MAX_MARKUP_BYTES",
+        "MAX_PREVIEW_CHANGES",
+        "MAX_PREVIEW_BYTES",
+        "MAX_COUNTED_TITLE_BYTES",
         "DEFAULT_SPLIT_MAX_CHARS",
         "SINGLE_CHAPTER_SPLIT_HINT_MIN_WORDS",
     ] {
@@ -7841,6 +8171,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"edit_text":{"edit_block":{"node_id":1,"block_index":0,"align":"right","expected_state_version":3}}}"#,
         r#"{"edit_text":{"delete_blocks":{"node_id":1,"block_indices":[1],"expected_state_version":4}}}"#,
         r#"{"edit_text":{"replace":{"scope_node_ids":[1],"find":"a","replace":"b","options":{"case_sensitive":true,"include_titles":false,"whole_word":true},"dry_run":true,"expected_state_version":2}}}"#,
+        r#"{"edit_text":{"replace":{"find":"(a)","replace":"$1","options":{"case_sensitive":true,"include_titles":false,"regex":true},"dry_run":true}}}"#,
         r#"{"edit_text":{"smart_typography":{"options":{"rules":["dashes"]},"dry_run":true}}}"#,
         r#""undo""#,
         r#""redo""#,

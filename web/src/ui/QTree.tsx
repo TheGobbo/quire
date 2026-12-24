@@ -30,6 +30,13 @@ export interface QTreeProps<N extends QTreeNode = QTreeNode> {
   onActivate?: (value: string) => void;
   expanded?: string[];
   onExpandedChange?: (expanded: string[]) => void;
+  /**
+   * Controlled reveal token. When non-null and not yet fulfilled, scrolls `value` into view once
+   * the row is present and measured, then invokes `onRevealed(token)`. Omit to auto-reveal on any
+   * change to a non-null `value`.
+   */
+  revealToken?: number | null;
+  onRevealed?: (token: number) => void;
   ariaLabel: string;
   testId?: string;
 }
@@ -38,6 +45,8 @@ export interface QTreeProps<N extends QTreeNode = QTreeNode> {
 const OVERSCAN = 12;
 /** One-line row height when the `--q-tree-row-h` token cannot be read (server render). */
 const FALLBACK_ROW_PX = 28;
+/** Edge margin when auto-revealing an off-screen selection (matches `scrollElementIntoContainer`). */
+const REVEAL_EDGE_PAD_PX = 12;
 
 const EMPTY: string[] = [];
 const LabelEdges = React.createContext<ReturnType<typeof filenameEdges> | undefined>(undefined);
@@ -66,6 +75,8 @@ export function QTree<N extends QTreeNode>({
   onActivate,
   expanded,
   onExpandedChange,
+  revealToken,
+  onRevealed,
   ariaLabel,
   testId,
 }: QTreeProps<N>) {
@@ -80,11 +91,36 @@ export function QTree<N extends QTreeNode>({
   const [rowPx, setRowPx] = useState(FALLBACK_ROW_PX);
   const rowPxRef = useRef(rowPx);
   const [heights, setHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const [measureTick, setMeasureTick] = useState(0);
+  const heightsVersionRef = useRef(0);
+  // Tracks an in-flight auto-reveal until the mounted row's measured rect sits inside the
+  // scrollport across two consecutive frames with stable ResizeObserver heights, or cancels
+  // immediately on manual user input.
+  const pendingRevealRef = useRef<{
+    key: string;
+    controlled: boolean;
+    token: number | null;
+    expectedScrollTop: number | null;
+    rafId: number | null;
+    stableFrames: number;
+    lastHeightsVersion: number;
+  } | null>(null);
   const rowElsRef = useRef<Set<HTMLDivElement>>(new Set());
+  const slotByKeyRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const rowObserverRef = useRef<ResizeObserver | null>(null);
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver((entries) =>
+    const observer = new ResizeObserver((entries) => {
+      let wakePendingReveal = false;
+      const pending = pendingRevealRef.current;
+      for (const entry of entries) {
+        const el = entry.target as HTMLElement;
+        const key = el.dataset.qTreeRow;
+        const h = entry.borderBoxSize?.[0]?.blockSize ?? el.getBoundingClientRect().height;
+        if (key !== undefined && h > 0 && pending && pending.key === key && pending.rafId === null) {
+          wakePendingReveal = true;
+        }
+      }
       setHeights((prev) => {
         let next: Map<string, number> | null = null;
         for (const entry of entries) {
@@ -98,9 +134,11 @@ export function QTree<N extends QTreeNode>({
           if (plain) next.delete(key);
           else next.set(key, h);
         }
+        if (next) heightsVersionRef.current += 1;
         return next ?? prev;
-      }),
-    );
+      });
+      if (wakePendingReveal) setMeasureTick((n) => n + 1);
+    });
     rowObserverRef.current = observer;
     for (const el of rowElsRef.current) observer.observe(el);
     return () => {
@@ -110,10 +148,15 @@ export function QTree<N extends QTreeNode>({
   }, []);
   const observeRow = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
+    const key = el.dataset.qTreeRow;
     rowElsRef.current.add(el);
+    if (key !== undefined) slotByKeyRef.current.set(key, el);
     rowObserverRef.current?.observe(el);
     return () => {
       rowElsRef.current.delete(el);
+      if (key !== undefined && slotByKeyRef.current.get(key) === el) {
+        slotByKeyRef.current.delete(key);
+      }
       rowObserverRef.current?.unobserve(el);
     };
   }, []);
@@ -131,6 +174,8 @@ export function QTree<N extends QTreeNode>({
   );
 
   const [range, setRange] = useState(() => windowRange(offsets, 0, FALLBACK_ROW_PX * OVERSCAN * 2, 0));
+  const [layoutReady, setLayoutReady] = useState(false);
+  const [hasViewport, setHasViewport] = useState(false);
   const offsetsRef = useRef(offsets);
   const scrollRafRef = useRef<number | null>(null);
   const updateRange = useCallback(() => {
@@ -151,12 +196,15 @@ export function QTree<N extends QTreeNode>({
     const root = body.parentElement;
     // The row height token and the gap change with the layout (a phone has taller rows).
     const readLayout = () => {
-      if (!root) return;
-      const style = getComputedStyle(root);
-      setGap(Number.parseFloat(style.rowGap) || 0);
-      const px = Number.parseFloat(style.getPropertyValue('--q-tree-row-h')) || FALLBACK_ROW_PX;
-      rowPxRef.current = px;
-      setRowPx(px);
+      if (root) {
+        const style = getComputedStyle(root);
+        setGap(Number.parseFloat(style.rowGap) || 0);
+        const px = Number.parseFloat(style.getPropertyValue('--q-tree-row-h')) || FALLBACK_ROW_PX;
+        rowPxRef.current = px;
+        setRowPx(px);
+      }
+      setHasViewport(Boolean(scroller && scroller.clientHeight > 0));
+      setLayoutReady(true);
     };
     readLayout();
     const observer = new ResizeObserver(() => {
@@ -213,20 +261,269 @@ export function QTree<N extends QTreeNode>({
   // Document order is row order, so a screen reader and Tab meet the rows as they show.
   mounted.sort((a, b) => a - b);
 
-  /** Scrolls row `index` into view and mounts the rows around it. */
-  const revealRow = (index: number) => {
-    const body = bodyRef.current;
+  /** Scrolls row `index` into view (`block: 'nearest'`) and mounts the rows around it. */
+  const revealRow = useCallback(
+    (
+      index: number,
+      edgePad = 0,
+      opts?: { requireMeasured?: boolean },
+    ): { measured: boolean; delta: number; scrollTop: number } => {
+      const body = bodyRef.current;
+      const scroller = scrollerRef.current;
+      if (!body || !scroller || scroller.clientHeight <= 0 || index < 0 || index >= rows.length) {
+        return {
+          measured: false,
+          delta: 0,
+          scrollTop: scroller?.scrollTop ?? 0,
+        };
+      }
+      const key = rows[index].item.value;
+      const slotEl = slotByKeyRef.current.get(key);
+      const slotRect = slotEl?.getBoundingClientRect();
+      const measured = Boolean(slotEl && slotRect && slotRect.height > 0);
+      if (opts?.requireMeasured && !measured) {
+        return {
+          measured: false,
+          delta: 0,
+          scrollTop: scroller.scrollTop,
+        };
+      }
+      const viewTop = scroller.getBoundingClientRect().top;
+      const viewBottom = viewTop + scroller.clientHeight;
+      let rowTop: number;
+      let rowBottom: number;
+      if (measured && slotRect) {
+        rowTop = slotRect.top;
+        rowBottom = slotRect.bottom;
+      } else {
+        // Keyboard navigation may target an unmounted row before `updateRange` mounts it.
+        const bodyTop = body.getBoundingClientRect().top;
+        rowTop = bodyTop + offsetsRef.current[index] + gapBefore(index);
+        rowBottom = bodyTop + offsetsRef.current[index + 1];
+      }
+      const rowHeight = Math.max(0, rowBottom - rowTop);
+      // Feasible edge padding ensures even near-viewport-height rows settle cleanly in finite frames.
+      const pad =
+        edgePad > 0
+          ? Math.min(edgePad, Math.max(0, Math.floor((scroller.clientHeight - rowHeight) / 2)))
+          : 0;
+      let rawDelta = 0;
+      if (rowTop < viewTop + pad) {
+        rawDelta = rowTop - (viewTop + pad);
+      } else if (rowBottom > viewBottom - pad) {
+        rawDelta = rowBottom - (viewBottom - pad);
+        if (rowTop - rawDelta < viewTop + pad) {
+          rawDelta = rowTop - (viewTop + pad);
+        }
+      }
+      const beforeScroll = scroller.scrollTop;
+      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const clampedTarget = Math.max(0, Math.min(maxScroll, Math.round(beforeScroll + rawDelta)));
+      const delta = clampedTarget - beforeScroll;
+      if (Math.abs(delta) > 1) {
+        scroller.scrollTop = clampedTarget;
+      }
+      updateRange();
+      return { measured, delta, scrollTop: scroller.scrollTop };
+    },
+    [rows, gapBefore, updateRange],
+  );
+
+  const lastRevealedTokenRef = useRef<number | null>(null);
+  const lastRevealedValueRef = useRef<string | null>(null);
+  const onRevealedRef = useRef(onRevealed);
+  useLayoutEffect(() => {
+    onRevealedRef.current = onRevealed;
+  }, [onRevealed]);
+
+  const finalizePendingReveal = useCallback((notify: boolean) => {
+    const pending = pendingRevealRef.current;
+    if (!pending) return;
+    if (pending.rafId !== null) {
+      window.cancelAnimationFrame(pending.rafId);
+      pending.rafId = null;
+    }
+    pendingRevealRef.current = null;
+    if (pending.controlled) {
+      lastRevealedTokenRef.current = pending.token;
+      if (notify && pending.token !== null) onRevealedRef.current?.(pending.token);
+    } else {
+      lastRevealedValueRef.current = pending.key;
+    }
+  }, []);
+
+  // Cancel any pending auto-reveal immediately on manual pointer, wheel, touch, scroll, or key input.
+  useEffect(() => {
     const scroller = scrollerRef.current;
-    if (!body || !scroller || index < 0 || index >= rows.length) return;
-    const viewTop = scroller.getBoundingClientRect().top;
-    const bodyTop = body.getBoundingClientRect().top;
-    const rowTop = bodyTop + offsets[index] + gapBefore(index);
-    const rowBottom = bodyTop + offsets[index + 1];
-    if (rowTop < viewTop) scroller.scrollTop -= viewTop - rowTop;
-    else if (rowBottom > viewTop + scroller.clientHeight)
-      scroller.scrollTop += rowBottom - (viewTop + scroller.clientHeight);
-    updateRange();
-  };
+    if (!scroller) return;
+    const cancel = () => {
+      if (pendingRevealRef.current) finalizePendingReveal(true);
+    };
+    const onScroll = () => {
+      const pending = pendingRevealRef.current;
+      if (!pending || pending.expectedScrollTop === null) return;
+      if (Math.abs(scroller.scrollTop - pending.expectedScrollTop) > 2) {
+        finalizePendingReveal(true);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === 'ArrowUp' ||
+        event.key === 'ArrowDown' ||
+        event.key === 'PageUp' ||
+        event.key === 'PageDown' ||
+        event.key === 'Home' ||
+        event.key === 'End' ||
+        event.key === ' '
+      ) {
+        cancel();
+      }
+    };
+    scroller.addEventListener('wheel', cancel, { passive: true });
+    scroller.addEventListener('touchstart', cancel, { passive: true });
+    scroller.addEventListener('pointerdown', cancel, { passive: true });
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    scroller.addEventListener('keydown', onKeyDown);
+    return () => {
+      scroller.removeEventListener('wheel', cancel);
+      scroller.removeEventListener('touchstart', cancel);
+      scroller.removeEventListener('pointerdown', cancel);
+      scroller.removeEventListener('scroll', onScroll);
+      scroller.removeEventListener('keydown', onKeyDown);
+    };
+  }, [layoutReady, finalizePendingReveal]);
+
+  useEffect(
+    () => () => {
+      const pending = pendingRevealRef.current;
+      if (pending?.rafId !== null && pending?.rafId !== undefined) {
+        window.cancelAnimationFrame(pending.rafId);
+      }
+      pendingRevealRef.current = null;
+    },
+    [],
+  );
+
+  // Auto-reveal controlled selection once mounted, measured, and present in `rows`. Re-aligns
+  // across ResizeObserver height updates and acknowledges only after two consecutive frames confirm
+  // the mounted row's measured rect sits inside the visible scrollport with stable heights.
+  useLayoutEffect(() => {
+    const controlled = revealToken !== undefined;
+    if (value === null) {
+      if (pendingRevealRef.current?.rafId != null) {
+        window.cancelAnimationFrame(pendingRevealRef.current.rafId);
+      }
+      pendingRevealRef.current = null;
+      if (!controlled) lastRevealedValueRef.current = null;
+      return;
+    }
+    if (!layoutReady || !hasViewport) {
+      if (pendingRevealRef.current?.rafId != null) {
+        window.cancelAnimationFrame(pendingRevealRef.current.rafId);
+        pendingRevealRef.current.rafId = null;
+      }
+      return;
+    }
+
+    const alreadyDone = controlled
+      ? revealToken === null || revealToken === lastRevealedTokenRef.current
+      : value === lastRevealedValueRef.current;
+    if (alreadyDone) return;
+
+    const index = indexOf.get(value);
+    const scroller = scrollerRef.current;
+    if (index === undefined || !scroller || scroller.clientHeight <= 0) {
+      if (pendingRevealRef.current?.rafId != null) {
+        window.cancelAnimationFrame(pendingRevealRef.current.rafId);
+        pendingRevealRef.current.rafId = null;
+      }
+      return;
+    }
+
+    let pending = pendingRevealRef.current;
+    const sameTarget =
+      pending !== null &&
+      pending.key === value &&
+      pending.controlled === controlled &&
+      pending.token === (controlled ? revealToken : null);
+
+    if (sameTarget && pending !== null) {
+      // Preserve programmatic or manual scroll changes that happened before settlement.
+      if (
+        pending.expectedScrollTop !== null &&
+        Math.abs(scroller.scrollTop - pending.expectedScrollTop) > 2
+      ) {
+        finalizePendingReveal(true);
+        return;
+      }
+      if (pending.rafId !== null) {
+        window.cancelAnimationFrame(pending.rafId);
+        pending.rafId = null;
+      }
+    } else {
+      if (pending?.rafId != null) {
+        window.cancelAnimationFrame(pending.rafId);
+      }
+      pending = {
+        key: value,
+        controlled,
+        token: controlled ? revealToken : null,
+        expectedScrollTop: null,
+        rafId: null,
+        stableFrames: 0,
+        lastHeightsVersion: heightsVersionRef.current,
+      };
+      pendingRevealRef.current = pending;
+    }
+
+    const res = revealRow(index, REVEAL_EDGE_PAD_PX, { requireMeasured: true });
+    if (!res.measured) {
+      // Wait passively for ResizeObserver / offsets without scheduling a rAF loop.
+      return;
+    }
+    pending.expectedScrollTop = res.scrollTop;
+    pending.stableFrames = 0;
+    pending.lastHeightsVersion = heightsVersionRef.current;
+
+    const confirm = () => {
+      const cur = pendingRevealRef.current;
+      if (cur !== pending) return;
+      cur.rafId = null;
+      const activeScroller = scrollerRef.current;
+      if (!activeScroller || activeScroller.clientHeight <= 0) {
+        // Wait passively for ResizeObserver / layout readiness instead of falsely acknowledging.
+        return;
+      }
+      if (
+        cur.expectedScrollTop !== null &&
+        Math.abs(activeScroller.scrollTop - cur.expectedScrollTop) > 2
+      ) {
+        finalizePendingReveal(true);
+        return;
+      }
+      const curIdx = indexOf.get(cur.key);
+      if (curIdx === undefined) return;
+      const check = revealRow(curIdx, REVEAL_EDGE_PAD_PX, { requireMeasured: true });
+      if (!check.measured) {
+        // Wait passively for the target row to mount and measure rather than busy-looping rAF.
+        return;
+      }
+      cur.expectedScrollTop = check.scrollTop;
+      const heightsStable = heightsVersionRef.current === cur.lastHeightsVersion;
+      if (Math.abs(check.delta) <= 1 && heightsStable) {
+        cur.stableFrames += 1;
+        if (cur.stableFrames >= 2) {
+          finalizePendingReveal(true);
+          return;
+        }
+      } else {
+        cur.stableFrames = 0;
+        cur.lastHeightsVersion = heightsVersionRef.current;
+      }
+      cur.rafId = window.requestAnimationFrame(confirm);
+    };
+    pending.rafId = window.requestAnimationFrame(confirm);
+  }, [value, revealToken, layoutReady, hasViewport, measureTick, indexOf, offsets, revealRow, finalizePendingReveal]);
 
   /**
    * ArrowRight on an open branch and ArrowLeft to a scrolled-off parent: mount the destination row

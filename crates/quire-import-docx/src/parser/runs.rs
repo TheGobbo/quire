@@ -5,20 +5,19 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use quire_core::edit::normalize_inlines as merge_inlines;
-use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog, format_bounded_display};
-use quire_core::importer::postprocess::{collapse_ws, normalize_inlines as trim_inlines};
+use quire_core::importer::budget::{ImportContentBudget, format_bounded_display};
+use quire_core::importer::postprocess::{
+    collapse_title_ws, collapse_ws, normalize_inlines as trim_inlines,
+};
 use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{Block, Inline};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
-use super::fields::{
-    ActiveField, FieldKind, MAX_FIELD_INSTR_BYTES, classify_field_instr, count_field,
-    field_in_instruction, field_suppresses_output, flush_unterminated_fields, handle_fld_char,
-};
+use super::fields::OpenFields;
 use super::media::{parse_drawing, parse_pict};
-use super::{AltContentFrame, DocxParseContext, DocxStats, RunParserEnv, handled_alt_counter};
+use super::{DocxParseContext, DocxStats, RunParserEnv};
 use crate::opc::{
-    RelTarget, attr_value, attr_value_capped, attr_value_qualified, decode_xml_ref, local_name,
+    RelTarget, attr_id, attr_value, count_empty_element, event_text, local_name, rel_id,
     skip_subtree,
 };
 use crate::styles::{MAX_STYLE_ID_BYTES, RawRunProps, VertAlign};
@@ -42,7 +41,6 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
     let mut in_text = false;
     let mut in_instr_text = false;
     let mut raw_pieces: Vec<RunPiece> = Vec::new();
-    let mut alt_stack: Vec<AltContentFrame> = Vec::new();
 
     enum RunPiece {
         Text(String),
@@ -70,27 +68,28 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     if loc == b"rPrChange" {
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                     } else if loc == b"rStyle" {
-                        char_style_id = attr_value_capped(&e, b"val", MAX_STYLE_ID_BYTES)?;
+                        char_style_id = attr_id(&e, b"val", MAX_STYLE_ID_BYTES)?;
                     } else {
                         direct_r_pr.apply_child_tag(&e)?;
                     }
                     continue;
                 }
+                ctx.fields.meet_element(loc, ctx.stats);
                 match loc {
                     b"rPr" if *depth == run_depth + 1 => in_r_pr = true,
                     b"t" => in_text = true,
                     b"instrText" => in_instr_text = true,
                     b"fldChar" => {
-                        handle_fld_char(&e, &mut ctx.field_stack, ctx.stats)?;
+                        ctx.fields.follow(&e, ctx.stats)?;
                     }
                     b"tab" => {
-                        if !field_suppresses_output(&ctx.field_stack) {
+                        if !ctx.fields.hides() {
                             let tab_text = if preserve_tabs { "\t" } else { " " };
                             raw_pieces.push(RunPiece::Text(tab_text.to_string()));
                         }
                     }
                     b"br" => {
-                        if !field_suppresses_output(&ctx.field_stack) {
+                        if !ctx.fields.hides() {
                             let ty = attr_value(&e, b"type")?.unwrap_or_default();
                             if matches!(ty.as_str(), "page" | "column") {
                                 *has_page_or_column_break = true;
@@ -99,12 +98,12 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                         }
                     }
                     b"cr" => {
-                        if !field_suppresses_output(&ctx.field_stack) {
+                        if !ctx.fields.hides() {
                             raw_pieces.push(RunPiece::LineBreak);
                         }
                     }
                     b"ruby" => {
-                        if !field_suppresses_output(&ctx.field_stack) {
+                        if !ctx.fields.hides() {
                             let (base, annotation) =
                                 parse_ruby(reader, depth, ctx.part_path, ctx.content_budget)?;
                             if !base.is_empty() {
@@ -115,51 +114,36 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                         }
                     }
                     b"drawing" => {
-                        if !field_suppresses_output(&ctx.field_stack) {
+                        if !ctx.fields.hides() {
                             parse_drawing(reader, depth, ctx, out_images)?;
                         } else {
                             skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                         }
                     }
                     b"pict" => {
-                        if !field_suppresses_output(&ctx.field_stack) {
+                        if !ctx.fields.hides() {
                             parse_pict(reader, depth, ctx, out_images, has_vml_hr)?;
                         } else {
                             skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                         }
                     }
-                    b"AlternateContent" => {
-                        alt_stack.push(AltContentFrame {
-                            in_choice: false,
-                            choice_start_images: out_images.len(),
-                            choice_start_inlines: raw_pieces.len(),
-                            choice_start_handled: handled_alt_counter(ctx.stats),
-                            choice_yielded: false,
-                        });
-                    }
-                    b"Choice" => {
-                        if let Some(frame) = alt_stack.last_mut() {
-                            frame.in_choice = true;
-                            frame.choice_start_images = out_images.len();
-                            frame.choice_start_inlines = raw_pieces.len();
-                            frame.choice_start_handled = handled_alt_counter(ctx.stats);
-                        }
-                    }
-                    b"Fallback" if alt_stack.last().is_some_and(|f| f.choice_yielded) => {
+                    b"AlternateContent" => ctx.open_alternate(*depth),
+                    b"Choice" | b"Fallback" if ctx.branch_is_superseded(*depth) => {
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                     }
+                    b"Choice" | b"Fallback" => {
+                        ctx.open_branch(*depth, out_images.len() + raw_pieces.len());
+                    }
                     b"footnoteReference" => {
-                        if !field_suppresses_output(&ctx.field_stack)
-                            && let Some(id) = attr_value_capped(&e, b"id", 64)?
-                            && let Some(inls) = ctx.resolve_note_ref(false, &id)?
+                        if !ctx.fields.hides()
+                            && let Some(inls) = ctx.resolve_note_ref(false, &e)?
                         {
                             raw_pieces.push(RunPiece::Footnote(inls));
                         }
                     }
                     b"endnoteReference" => {
-                        if !field_suppresses_output(&ctx.field_stack)
-                            && let Some(id) = attr_value_capped(&e, b"id", 64)?
-                            && let Some(inls) = ctx.resolve_note_ref(true, &id)?
+                        if !ctx.fields.hides()
+                            && let Some(inls) = ctx.resolve_note_ref(true, &e)?
                         {
                             raw_pieces.push(RunPiece::Footnote(inls));
                         }
@@ -184,24 +168,25 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                 let loc = local_name(e.name().into_inner());
                 if in_r_pr {
                     if loc == b"rStyle" {
-                        char_style_id = attr_value_capped(&e, b"val", MAX_STYLE_ID_BYTES)?;
+                        char_style_id = attr_id(&e, b"val", MAX_STYLE_ID_BYTES)?;
                     } else {
                         direct_r_pr.apply_child_tag(&e)?;
                     }
                     continue;
                 }
+                ctx.fields.meet_element(loc, ctx.stats);
                 match loc {
                     b"fldChar" => {
-                        handle_fld_char(&e, &mut ctx.field_stack, ctx.stats)?;
+                        ctx.fields.follow(&e, ctx.stats)?;
                     }
                     b"tab" => {
-                        if !field_suppresses_output(&ctx.field_stack) {
+                        if !ctx.fields.hides() {
                             let tab_text = if preserve_tabs { "\t" } else { " " };
                             raw_pieces.push(RunPiece::Text(tab_text.to_string()));
                         }
                     }
                     b"br" => {
-                        if !field_suppresses_output(&ctx.field_stack) {
+                        if !ctx.fields.hides() {
                             let ty = attr_value(&e, b"type")?.unwrap_or_default();
                             if matches!(ty.as_str(), "page" | "column") {
                                 *has_page_or_column_break = true;
@@ -210,12 +195,12 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                         }
                     }
                     b"cr" => {
-                        if !field_suppresses_output(&ctx.field_stack) {
+                        if !ctx.fields.hides() {
                             raw_pieces.push(RunPiece::LineBreak);
                         }
                     }
                     b"noBreakHyphen" => {
-                        if !field_suppresses_output(&ctx.field_stack) {
+                        if !ctx.fields.hides() {
                             raw_pieces.push(RunPiece::Text("\u{2011}".to_string()));
                         }
                     }
@@ -223,7 +208,7 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                         // Stripped cleanly so Typst hyphenation governs line breaks.
                     }
                     b"sym" => {
-                        if !field_suppresses_output(&ctx.field_stack) {
+                        if !ctx.fields.hides() {
                             let font = attr_value(&e, b"font")?.unwrap_or_default();
                             let code = attr_value(&e, b"char")?.unwrap_or_default();
                             if let Some(ch) = map_word_symbol(&font, &code) {
@@ -235,17 +220,15 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                         }
                     }
                     b"footnoteReference" => {
-                        if !field_suppresses_output(&ctx.field_stack)
-                            && let Some(id) = attr_value_capped(&e, b"id", 64)?
-                            && let Some(inls) = ctx.resolve_note_ref(false, &id)?
+                        if !ctx.fields.hides()
+                            && let Some(inls) = ctx.resolve_note_ref(false, &e)?
                         {
                             raw_pieces.push(RunPiece::Footnote(inls));
                         }
                     }
                     b"endnoteReference" => {
-                        if !field_suppresses_output(&ctx.field_stack)
-                            && let Some(id) = attr_value_capped(&e, b"id", 64)?
-                            && let Some(inls) = ctx.resolve_note_ref(true, &id)?
+                        if !ctx.fields.hides()
+                            && let Some(inls) = ctx.resolve_note_ref(true, &e)?
                         {
                             raw_pieces.push(RunPiece::Footnote(inls));
                         }
@@ -253,61 +236,28 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     _ => {}
                 }
             }
-            Ok(Event::Text(e)) => {
-                let t = e.as_ref();
-                if in_instr_text && field_in_instruction(&ctx.field_stack) {
-                    if let Some(top) = ctx.field_stack.last_mut()
-                        && top.instr.len() < MAX_FIELD_INSTR_BYTES
-                    {
-                        let rem = MAX_FIELD_INSTR_BYTES.saturating_sub(top.instr.len());
-                        let take: String = t.chars().take(rem).collect();
-                        top.instr.push_str(&take);
+            Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) => {
+                if let Some(text) = event_text(&event) {
+                    if in_instr_text {
+                        ctx.fields.read_instr(&text, ctx.stats);
+                    } else if in_text && ctx.fields.takes_text(&text, ctx.stats) {
+                        raw_pieces.push(RunPiece::Text(text.into_owned()));
                     }
-                } else if in_text && !field_suppresses_output(&ctx.field_stack) {
-                    raw_pieces.push(RunPiece::Text(t.to_string()));
-                }
-            }
-            Ok(Event::GeneralRef(e)) => {
-                if let Some(decoded) = decode_xml_ref(&e) {
-                    if in_instr_text && field_in_instruction(&ctx.field_stack) {
-                        if let Some(top) = ctx.field_stack.last_mut()
-                            && top.instr.len() < MAX_FIELD_INSTR_BYTES
-                        {
-                            top.instr.push_str(&decoded);
-                        }
-                    } else if in_text && !field_suppresses_output(&ctx.field_stack) {
-                        raw_pieces.push(RunPiece::Text(decoded));
-                    }
-                }
-            }
-            Ok(Event::CData(e)) => {
-                if in_text && !field_suppresses_output(&ctx.field_stack) {
-                    raw_pieces.push(RunPiece::Text(e.as_ref().to_string()));
                 }
             }
             Ok(Event::End(e)) => {
                 *depth = depth.saturating_sub(1);
                 let loc = local_name(e.name().into_inner());
-                if in_r_pr && loc == b"rPr" && *depth == run_depth {
-                    in_r_pr = false;
+                if in_r_pr {
+                    in_r_pr = !(loc == b"rPr" && *depth == run_depth);
                 } else {
                     match loc {
                         b"t" => in_text = false,
                         b"instrText" => in_instr_text = false,
-                        b"Choice" => {
-                            if let Some(frame) = alt_stack.last_mut() {
-                                frame.in_choice = false;
-                                if out_images.len() > frame.choice_start_images
-                                    || raw_pieces.len() > frame.choice_start_inlines
-                                    || handled_alt_counter(ctx.stats) > frame.choice_start_handled
-                                {
-                                    frame.choice_yielded = true;
-                                }
-                            }
+                        b"Choice" | b"Fallback" => {
+                            ctx.close_branch(*depth + 1, out_images.len() + raw_pieces.len());
                         }
-                        b"AlternateContent" => {
-                            alt_stack.pop();
-                        }
+                        b"AlternateContent" => ctx.close_alternate(*depth + 1),
                         _ => {}
                     }
                 }
@@ -443,23 +393,13 @@ fn parse_ruby(
                     _ => {}
                 }
             }
-            Ok(Event::Empty(_)) => {
-                content_budget.add_xml_element()?;
-            }
-            Ok(Event::Text(e)) if in_t => {
-                let t = e.as_ref();
-                if in_rt {
-                    rt.push_str(t);
-                } else if in_base {
-                    base.push_str(t);
-                }
-            }
-            Ok(Event::GeneralRef(e)) if in_t => {
-                if let Some(dec) = decode_xml_ref(&e) {
+            Ok(Event::Empty(_)) => count_empty_element(*depth, part_path, content_budget)?,
+            Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) if in_t => {
+                if let Some(text) = event_text(&event) {
                     if in_rt {
-                        rt.push_str(&dec);
+                        rt.push_str(&text);
                     } else if in_base {
-                        base.push_str(&dec);
+                        base.push_str(&text);
                     }
                 }
             }
@@ -480,7 +420,7 @@ fn parse_ruby(
             _ => {}
         }
     }
-    Ok((collapse_ws(&base), collapse_ws(&rt)))
+    Ok((collapse_title_ws(&base), collapse_title_ws(&rt)))
 }
 
 pub(super) fn extract_omath_text(
@@ -509,15 +449,10 @@ pub(super) fn extract_omath_text(
                     in_t = true;
                 }
             }
-            Ok(Event::Empty(_)) => {
-                content_budget.add_xml_element()?;
-            }
-            Ok(Event::Text(e)) if in_t => {
-                out.push_str(e.as_ref());
-            }
-            Ok(Event::GeneralRef(e)) if in_t => {
-                if let Some(dec) = decode_xml_ref(&e) {
-                    out.push_str(&dec);
+            Ok(Event::Empty(_)) => count_empty_element(*depth, part_path, content_budget)?,
+            Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) if in_t => {
+                if let Some(text) = event_text(&event) {
+                    out.push_str(&text);
                 }
             }
             Ok(Event::End(e)) => {
@@ -539,6 +474,8 @@ pub(super) fn extract_omath_text(
 
 /// Lightweight inline-only paragraph parser used by `notes.rs` for `word/footnotes.xml` and
 /// `word/endnotes.xml` (strips leading `w:footnoteRef` / `w:endnoteRef` markers automatically).
+/// `None` for a paragraph that a book layout generated, which holds nothing of the manuscript.
+/// `fields` are those of the note.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_paragraph_inlines_in_note(
     reader: &mut Reader<&[u8]>,
@@ -546,9 +483,9 @@ pub(crate) fn parse_paragraph_inlines_in_note(
     part_path: &str,
     env: &RunParserEnv<'_>,
     content_budget: &mut ImportContentBudget,
-    warnings: &mut ImportWarningLog,
+    fields: &mut OpenFields,
     stats: &mut DocxStats,
-) -> Result<Vec<Inline>, ImportError> {
+) -> Result<Option<Vec<Inline>>, ImportError> {
     let para_depth = *depth;
     let mut style_id: Option<String> = None;
     let mut in_p_pr = false;
@@ -560,7 +497,6 @@ pub(crate) fn parse_paragraph_inlines_in_note(
     let mut in_instr = false;
     let mut run_is_note_ref = false;
     let mut run_text = String::new();
-    let mut field_stack: Vec<ActiveField> = Vec::new();
     let mut out: Vec<Inline> = Vec::new();
 
     let flush_note_run = |text: &mut String,
@@ -626,7 +562,7 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                     if matches!(loc, b"pPrChange" | b"rPrChange" | b"sectPrChange") {
                         skip_subtree(reader, depth, part_path, content_budget)?;
                     } else if loc == b"pStyle" {
-                        style_id = attr_value_capped(&e, b"val", MAX_STYLE_ID_BYTES)?;
+                        style_id = attr_id(&e, b"val", MAX_STYLE_ID_BYTES)?;
                     }
                     continue;
                 }
@@ -634,12 +570,13 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                     if loc == b"rPrChange" {
                         skip_subtree(reader, depth, part_path, content_budget)?;
                     } else if loc == b"rStyle" {
-                        char_style_id = attr_value_capped(&e, b"val", MAX_STYLE_ID_BYTES)?;
+                        char_style_id = attr_id(&e, b"val", MAX_STYLE_ID_BYTES)?;
                     } else {
                         direct_r_pr.apply_child_tag(&e)?;
                     }
                     continue;
                 }
+                fields.meet_element(loc, stats);
                 match loc {
                     b"pPr" if *depth == para_depth + 1 => in_p_pr = true,
                     b"r" => {
@@ -655,35 +592,31 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                     b"instrText" if in_r => in_instr = true,
                     b"footnoteRef" | b"endnoteRef" if in_r => run_is_note_ref = true,
                     b"del" | b"moveFrom" => {
-                        stats.track_deletions = stats.track_deletions.saturating_add(1);
+                        fields.report_deletion(stats);
                         skip_subtree(reader, depth, part_path, content_budget)?;
                     }
                     b"ins" | b"moveTo" => {
-                        stats.track_insertions = stats.track_insertions.saturating_add(1);
+                        fields.report(stats, |markup| markup.insertions += 1);
                     }
                     b"hyperlink" => {
-                        if let Some(rid) = attr_value_qualified(&e, Some(b"r"), b"id")?
+                        if let Some(rid) = rel_id(&e, &[b"r:id"])?
                             && let Some(rel) = env.rels.by_id.get(&rid)
                             && matches!(rel.target, RelTarget::External(_))
                         {
-                            stats.links_stripped = stats.links_stripped.saturating_add(1);
+                            fields.report(stats, |markup| markup.links += 1);
                         }
                     }
                     b"fldSimple" => {
                         let instr = attr_value(&e, b"instr")?.unwrap_or_default();
-                        let kind = classify_field_instr(&instr);
-                        count_field(kind, stats);
-                        if kind == FieldKind::Drop {
+                        if fields.omits_simple_field(&instr, stats) {
                             skip_subtree(reader, depth, part_path, content_budget)?;
                         }
                     }
-                    b"fldChar" if in_r => {
-                        handle_fld_char(&e, &mut field_stack, stats)?;
-                    }
-                    b"tab" if in_r && !field_suppresses_output(&field_stack) => {
+                    b"fldChar" if in_r => fields.follow(&e, stats)?,
+                    b"tab" if in_r && !fields.hides() => {
                         run_text.push(' ');
                     }
-                    b"br" | b"cr" if in_r && !field_suppresses_output(&field_stack) => {
+                    b"br" | b"cr" if in_r && !fields.hides() => {
                         flush_note_run(
                             &mut run_text,
                             style_id.as_deref(),
@@ -695,7 +628,7 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                         );
                         out.push(Inline::LineBreak);
                     }
-                    b"ruby" if in_r && !field_suppresses_output(&field_stack) => {
+                    b"ruby" if in_r && !fields.hides() => {
                         flush_note_run(
                             &mut run_text,
                             style_id.as_deref(),
@@ -717,27 +650,31 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                 }
             }
             Ok(Event::Empty(e)) => {
-                content_budget.add_xml_element()?;
+                count_empty_element(*depth, part_path, content_budget)?;
                 let loc = local_name(e.name().into_inner());
                 if in_p_pr {
                     if loc == b"pStyle" {
-                        style_id = attr_value_capped(&e, b"val", MAX_STYLE_ID_BYTES)?;
+                        style_id = attr_id(&e, b"val", MAX_STYLE_ID_BYTES)?;
                     }
                 } else if in_r_pr {
                     if loc == b"rStyle" {
-                        char_style_id = attr_value_capped(&e, b"val", MAX_STYLE_ID_BYTES)?;
+                        char_style_id = attr_id(&e, b"val", MAX_STYLE_ID_BYTES)?;
                     } else {
                         direct_r_pr.apply_child_tag(&e)?;
                     }
+                } else if loc == b"fldSimple" {
+                    let instr = attr_value(&e, b"instr")?.unwrap_or_default();
+                    fields.omits_simple_field(&instr, stats);
                 } else if in_r {
+                    fields.meet_element(loc, stats);
                     match loc {
                         b"footnoteRef" | b"endnoteRef" => run_is_note_ref = true,
-                        b"fldChar" => handle_fld_char(&e, &mut field_stack, stats)?,
-                        b"tab" if !field_suppresses_output(&field_stack) => run_text.push(' '),
-                        b"noBreakHyphen" if !field_suppresses_output(&field_stack) => {
+                        b"fldChar" => fields.follow(&e, stats)?,
+                        b"tab" if !fields.hides() => run_text.push(' '),
+                        b"noBreakHyphen" if !fields.hides() => {
                             run_text.push('\u{2011}');
                         }
-                        b"br" | b"cr" if !field_suppresses_output(&field_stack) => {
+                        b"br" | b"cr" if !fields.hides() => {
                             flush_note_run(
                                 &mut run_text,
                                 style_id.as_deref(),
@@ -753,24 +690,13 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                     }
                 }
             }
-            Ok(Event::Text(e)) => {
-                let t = e.as_ref();
-                if in_instr && field_in_instruction(&field_stack) {
-                    if let Some(top) = field_stack.last_mut()
-                        && top.instr.len() < MAX_FIELD_INSTR_BYTES
-                    {
-                        top.instr.push_str(t);
+            Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) => {
+                if let Some(text) = event_text(&event) {
+                    if in_instr {
+                        fields.read_instr(&text, stats);
+                    } else if in_t && fields.takes_text(&text, stats) {
+                        run_text.push_str(&text);
                     }
-                } else if in_t && !field_suppresses_output(&field_stack) {
-                    run_text.push_str(t);
-                }
-            }
-            Ok(Event::GeneralRef(e)) => {
-                if let Some(dec) = decode_xml_ref(&e)
-                    && in_t
-                    && !field_suppresses_output(&field_stack)
-                {
-                    run_text.push_str(&dec);
                 }
             }
             Ok(Event::End(e)) => {
@@ -778,6 +704,9 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                 let loc = local_name(e.name().into_inner());
                 if in_p_pr && loc == b"pPr" && *depth == para_depth {
                     in_p_pr = false;
+                    if let Some(id) = &style_id {
+                        fields.start_runs(env.styles.paragraph_kind(id));
+                    }
                 } else if in_r_pr && loc == b"rPr" {
                     in_r_pr = false;
                 } else if in_r && loc == b"r" {
@@ -808,13 +737,16 @@ pub(crate) fn parse_paragraph_inlines_in_note(
         }
     }
 
-    flush_unterminated_fields(&mut field_stack, stats, part_path, warnings);
     let cleaned = trim_inlines(merge_inlines(out));
+    let plain = inlines_plain_text(&cleaned);
+    let style = env.styles.resolve_paragraph(style_id.as_deref());
+    if fields.end_paragraph(!plain.trim().is_empty(), &style, false, stats) {
+        return Ok(None);
+    }
     if !cleaned.is_empty() {
-        let plain = inlines_plain_text(&cleaned);
         content_budget.add_text_words(&plain)?;
     }
-    Ok(cleaned)
+    Ok(Some(cleaned))
 }
 
 fn map_word_symbol(font: &str, hex_code: &str) -> Option<char> {
@@ -911,12 +843,4 @@ pub(super) fn count_non_footnote_inline_nodes(inlines: &[Inline]) -> usize {
             | Inline::LineBreak => 1,
         })
         .sum()
-}
-
-pub(super) fn inlines_have_footnotes(inlines: &[Inline]) -> bool {
-    inlines.iter().any(|inl| match inl {
-        Inline::Footnote(_) => true,
-        Inline::Emphasis(children) | Inline::Strong(children) => inlines_have_footnotes(children),
-        _ => false,
-    })
 }

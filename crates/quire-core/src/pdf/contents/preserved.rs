@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use lopdf::{Document, Object, ObjectId, Stream};
 
 use super::{entries, flate, stream_id};
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::policy::preserved_flate_budget;
 
 enum Filter {
@@ -92,7 +92,11 @@ impl PreservedStreams {
         }
         let id = single_stream(doc, page)?;
         match self.filters.get(&id)? {
-            Filter::Unknown => return Some(StructuredWarning::source_pdf_unknown_filter(number)),
+            Filter::Unknown => {
+                return Some(StructuredWarning::from(
+                    WarningDetail::SourcePdfUnknownFilter { page: number },
+                ));
+            }
             Filter::Unverified => return None,
             Filter::Malformed => {}
             Filter::Flate(status) => {

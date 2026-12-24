@@ -10,6 +10,7 @@ import type {
   ReplaceTextOptions,
   RuleSamplePair,
   SampleLocationKind,
+  SampleWindow,
   SmartRule,
   TypographyDiffSample,
   StructureReport,
@@ -17,10 +18,11 @@ import type {
 import type { EditTextMark, EditToolState, StudioState } from '@/state/store/types';
 import { collectLeafIds, findNodeSummary, nodeDisplayTitle, printedNodeIds } from '@/state/structureTree';
 
-type FindOptions = Pick<ReplaceTextOptions, 'caseSensitive' | 'wholeWord' | 'includeTitles'>;
+type FindOptions = Pick<ReplaceTextOptions, 'caseSensitive' | 'wholeWord' | 'regex' | 'includeTitles'>;
 
 export function sameFindOptions(a: FindOptions, b: FindOptions): boolean {
-  return a.caseSensitive === b.caseSensitive && a.wholeWord === b.wholeWord && a.includeTitles === b.includeTitles;
+  return a.caseSensitive === b.caseSensitive && a.wholeWord === b.wholeWord && a.regex === b.regex &&
+    a.includeTitles === b.includeTitles;
 }
 
 /** Occurrence keys, marks and chapter badges only describe the search that produced them. */
@@ -109,6 +111,11 @@ export interface SampleOccurrenceItem {
   marks: EditTextMark[];
 }
 
+export interface ChapterOccurrence extends SampleOccurrenceItem {
+  /** Its place among all occurrences of the chapter, from 1. */
+  position: number;
+}
+
 export interface ReviewGroupRow {
   nodeId: number;
   isContainer: boolean;
@@ -136,7 +143,15 @@ export type ReviewTreeRow =
       kind: 'change';
       key: string;
       item: SampleOccurrenceItem;
+      /** Applied alone, this change leaves the title of its chapter blank. */
+      blanksTitle: boolean;
       skipped: boolean;
+    }
+  | {
+      /** The changes of a block that its sample leaves out. */
+      kind: 'unlisted';
+      key: string;
+      count: number;
     }
   | {
       kind: 'more';
@@ -152,6 +167,10 @@ export function occurrenceKey(
   ordinal: number,
 ): string {
   return `${nodeId}:${blockIndex ?? 'title'}:${ordinal}`;
+}
+
+export function keyOf(occ: ChangeOccurrence): string {
+  return occurrenceKey(occ.node_id, occ.block_index, occ.ordinal);
 }
 
 export function parseOccurrenceKey(key: string): ChangeOccurrence | null {
@@ -175,6 +194,49 @@ export function buildOccurrenceList(
     if (!parsed) continue;
     if (filterNodeId !== undefined && parsed.node_id !== filterNodeId) continue;
     out.push(parsed);
+  }
+  return out;
+}
+
+/** The occurrences `keys` name, by the node they are in. */
+export function occurrencesByNode(keys: readonly string[]): Map<number, ChangeOccurrence[]> {
+  const out = new Map<number, ChangeOccurrence[]>();
+  for (const occ of buildOccurrenceList(keys)) {
+    const list = out.get(occ.node_id);
+    if (list) list.push(occ);
+    else out.set(occ.node_id, [occ]);
+  }
+  return out;
+}
+
+/** Names the title or block that an occurrence or a sample is in. */
+export function blockKeyOf({ node_id, block_index }: Pick<ChangeOccurrence, 'node_id' | 'block_index'>): string {
+  return `${node_id}:${block_index ?? 'title'}`;
+}
+
+/**
+ * The chapters whose title the engine would refuse to leave blank. One unticked change is enough to
+ * keep a title, because its text stays.
+ */
+export function titlesLeftBlank(
+  emptied: readonly number[] | undefined,
+  skippedKeys: readonly string[],
+): number[] {
+  if (!emptied?.length) return [];
+  const kept = new Set(buildOccurrenceList(skippedKeys).map(blockKeyOf));
+  return emptied.filter((node_id) => !kept.has(blockKeyOf({ node_id, block_index: null })));
+}
+
+/** `occurrences` by the title or block they are in, each list in reading order. */
+export function occurrencesByBlock(
+  occurrences: readonly ChangeOccurrence[],
+): Map<string, ChangeOccurrence[]> {
+  const out = new Map<string, ChangeOccurrence[]>();
+  for (const occ of [...occurrences].sort((a, b) => a.ordinal - b.ordinal)) {
+    const key = blockKeyOf(occ);
+    const list = out.get(key);
+    if (list) list.push(occ);
+    else out.set(key, [occ]);
   }
   return out;
 }
@@ -244,69 +306,58 @@ function trimContext(text: string, side: 'left' | 'right', maxChars = 28): strin
   return spaceIdx > maxChars - 12 ? `${slice.slice(0, spaceIdx)}…` : `${slice}…`;
 }
 
+/** A match of a search has a number and no replacement. The text around matches has neither. */
+function isContext(seg: DiffSegment): boolean {
+  return seg.after === undefined && seg.ordinal == null;
+}
+
 /** Expands one `TypographyDiffSample` into individual clickable/skippable occurrence rows. */
 export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOccurrenceItem[] {
-  const segments: DiffSegment[] =
-    sample.segments && sample.segments.length > 0
-      ? sample.segments
-      : [{ text: sample.before, after: sample.after, ordinal: 0 }];
+  const segments = sample.segments ?? [];
   const blockIndex = sample.block_index ?? null;
   const items: SampleOccurrenceItem[] = [];
   let fallbackOrdinal = 0;
+  const contextAt = (index: number) => {
+    const seg = segments[index];
+    return seg && isContext(seg) ? seg.text : '';
+  };
 
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
-    if (seg.after === undefined) continue;
+    if (isContext(seg)) continue;
     const ordinal = seg.ordinal ?? fallbackOrdinal;
     fallbackOrdinal += 1;
 
-    const prevText = i > 0 && segments[i - 1].after === undefined ? segments[i - 1].text : '';
-    const nextText =
-      i + 1 < segments.length && segments[i + 1].after === undefined ? segments[i + 1].text : '';
-
     const key = occurrenceKey(sample.node_id, blockIndex, ordinal);
-    const marks: EditTextMark[] = [];
-    if (seg.marks && seg.marks.length > 0) {
-      // The leaves partition the change's text in order, so each leaf expects its own slice.
-      const leafTotal = seg.marks.reduce((sum, m) => sum + (m.end - m.start), 0);
-      let consumed = 0;
-      for (const [i, m] of seg.marks.entries()) {
-        const expect =
-          leafTotal === seg.text.length ? seg.text.slice(consumed, consumed + (m.end - m.start)) : undefined;
-        consumed += m.end - m.start;
-        marks.push({
-          key,
-          nodeId: sample.node_id,
-          blockIndex,
-          ordinal,
-          leaf: m.leaf,
-          start: m.start,
-          end: m.end,
-          plainStart: seg.plain_start,
-          plainEnd: seg.plain_end,
-          expect,
-          after: seg.after,
-          continuation: i > 0,
-          skipped: false,
-          current: false,
-        });
-      }
-    } else if (seg.plain_start != null && seg.plain_end != null) {
-      marks.push({
-        key,
-        nodeId: sample.node_id,
-        blockIndex,
-        ordinal,
-        start: seg.plain_start,
-        end: seg.plain_end,
-        plainStart: seg.plain_start,
-        plainEnd: seg.plain_end,
-        expect: seg.text,
-        after: seg.after,
-        skipped: false,
-        current: false,
-      });
+    // Only the start of a clipped change is here. Its marks stay on that text and draw no result,
+    // because the start of one would read as all of it.
+    const { clipped } = seg;
+    const plainStart = seg.plain_start;
+    const plainEnd = clipped && plainStart != null ? plainStart + seg.text.length : seg.plain_end;
+    const change = {
+      key,
+      nodeId: sample.node_id,
+      blockIndex,
+      ordinal,
+      plainStart,
+      plainEnd,
+      expect: seg.text,
+      after: clipped ? undefined : seg.after,
+      skipped: false,
+      current: false,
+    };
+    const marks: EditTextMark[] = (seg.marks ?? []).map((m, leaf) => ({
+      ...change,
+      leaf: m.leaf,
+      start: m.start,
+      end: m.end,
+      runs: leaf === 0 && !clipped ? seg.runs : undefined,
+      continuation: leaf > 0,
+    }));
+    if (!marks.length && plainStart != null && plainEnd != null) {
+      marks.push({ ...change, start: plainStart, end: plainEnd });
     }
+    const rest = clipped ? '…' : '';
 
     items.push({
       key,
@@ -314,15 +365,58 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
       blockIndex,
       ordinal,
       locationKind: sample.location_kind,
-      leftContext: trimContext(prevText, 'left'),
-      before: seg.text,
-      after: seg.after,
-      rightContext: trimContext(nextText, 'right'),
+      leftContext: trimContext(contextAt(i - 1), 'left'),
+      before: seg.text + rest,
+      after: (seg.after ?? seg.text) + rest,
+      rightContext: trimContext(contextAt(i + 1), 'right'),
       isFirstInSample: items.length === 0,
       marks,
     });
   }
   return items;
+}
+
+/** How many changes of a block its sample leaves out. */
+export function unlistedChanges(sample: TypographyDiffSample): number {
+  return sample.count - (sample.segments ?? []).filter((seg) => !isContext(seg)).length;
+}
+
+/** How many changes of a block have no result to draw: those left out, and one that is clipped. */
+export function undrawnChanges(sample: TypographyDiffSample): number {
+  return unlistedChanges(sample) + (sample.segments ?? []).filter((seg) => seg.clipped).length;
+}
+
+/** All changes of the blocks in `samples`, listed or not. */
+export function countChanges(samples: readonly TypographyDiffSample[]): number {
+  return samples.reduce((sum, sample) => sum + sample.count, 0);
+}
+
+/**
+ * Every listed occurrence of one chapter, from all its samples. The positions also count the
+ * changes a block has before and after the ones its sample lists.
+ */
+export function chapterOccurrences(samples: readonly TypographyDiffSample[]): ChapterOccurrence[] {
+  const out: ChapterOccurrence[] = [];
+  let before = 0;
+  for (const sample of samples) {
+    let position = before + (sample.occurrence_offset ?? 0);
+    for (const item of extractSampleOccurrences(sample)) out.push({ ...item, position: position += 1 });
+    before += sample.count;
+  }
+  return out;
+}
+
+/** The position of the match `key` in its chapter, listed or not. A search numbers every match. */
+export function matchPosition(
+  samples: readonly TypographyDiffSample[],
+  key: string | null,
+): number | undefined {
+  const occ = key === null ? null : parseOccurrenceKey(key);
+  const index = samples.findIndex((sample) =>
+    sample.node_id === occ?.node_id && (sample.block_index ?? null) === occ.block_index);
+  return occ && index >= 0 && occ.ordinal < samples[index]!.count
+    ? countChanges(samples.slice(0, index)) + occ.ordinal + 1
+    : undefined;
 }
 
 /** Builds the active chapter's title and block marks for Text view. */
@@ -353,6 +447,104 @@ export function buildChapterMarks(
   return out;
 }
 
+/** Whether `sample` leaves out changes of its block up to the one numbered `ordinal`. */
+function endsBefore(sample: TypographyDiffSample, ordinal: number): boolean {
+  const listed = (sample.segments ?? []).filter((seg) => !isContext(seg));
+  return listed.length < sample.count && (listed.at(-1)?.ordinal ?? -1) < ordinal;
+}
+
+/** Each change `sample` lists, between the text on both sides of it. */
+function changesInContext(sample: TypographyDiffSample): [DiffSegment, DiffSegment, DiffSegment][] {
+  const segments = sample.segments ?? [];
+  const context = (seg: DiffSegment | undefined) => seg && isContext(seg) ? seg : { text: '' };
+  return segments.flatMap((seg, i) =>
+    isContext(seg) ? [] : [[context(segments[i - 1]), seg, context(segments[i + 1])]]);
+}
+
+/** Reads the title and blocks of a chapter in `window` as they are without the changes in `skip`. */
+type ReadBlocks = (
+  window: SampleWindow,
+  skip?: ChangeOccurrence[],
+) => Promise<readonly TypographyDiffSample[] | null>;
+
+/** The window of `blocks`. One that names blocks takes in no title, so with a title it is the chapter. */
+function windowOf(blocks: readonly TypographyDiffSample[]): SampleWindow {
+  const first = blocks[0]!.block_index;
+  return first == null ? {} : { block_start: first, block_end: blocks.at(-1)!.block_index! + 1 };
+}
+
+/** `samples` with every change up to the `last` one of each block, however many reports list them. */
+async function readOn(
+  samples: readonly TypographyDiffSample[],
+  last: ReadonlyMap<string, number>,
+  read: ReadBlocks,
+  skip?: ChangeOccurrence[],
+): Promise<TypographyDiffSample[] | null> {
+  const out: TypographyDiffSample[] = [];
+  for (let sample of samples) {
+    const end = last.get(blockKeyOf(sample));
+    while (end !== undefined && endsBefore(sample, end)) {
+      const occurrence_offset = sample.count - unlistedChanges(sample);
+      const part = await read({ ...windowOf([sample]), occurrence_offset }, skip);
+      const next = part?.[0] && changesInContext(part[0]);
+      if (!next?.length) return null;
+      const wanted = next.filter(([, seg]) => seg.ordinal! <= end);
+      sample = { ...sample, segments: [...sample.segments!, ...wanted.flat()] };
+      if (wanted.length < next.length) break;
+    }
+    out.push(sample);
+  }
+  return out;
+}
+
+/** `blocks` with the changes of `reread`, a dry run without the `unticked` ones, which stay listed. */
+function mergeReread(
+  blocks: readonly TypographyDiffSample[],
+  reread: readonly TypographyDiffSample[],
+  unticked: readonly ChangeOccurrence[],
+): TypographyDiffSample[] {
+  const now = new Map(reread.map((sample) => [blockKeyOf(sample), sample]));
+  const left = new Set(unticked.map(keyOf));
+  const changed = new Set(unticked.map(blockKeyOf));
+  return blocks.map((block) => {
+    if (!changed.has(blockKeyOf(block))) return block;
+    const ticked = now.get(blockKeyOf(block));
+    const kept = changesInContext(block)
+      .filter(([, seg]) => left.has(occurrenceKey(block.node_id, block.block_index, seg.ordinal!)));
+    const segments = [...ticked ? changesInContext(ticked) : [], ...kept]
+      .sort(([, a], [, b]) => a.ordinal! - b.ordinal!)
+      .flat();
+    return { ...block, count: (ticked?.count ?? 0) + kept.length, segments };
+  });
+}
+
+/**
+ * `blocks` as the edit leaves them without the `unticked` changes, which stay listed. Only the core
+ * can say what the others do then, in plain text as in code: those of a pattern can undo each other,
+ * a tab in code fills to another stop, and a report has room for more of a long block. Leaving out
+ * some can turn another one from a match that does nothing into a change, so it goes on until none
+ * is left to find. `null` when a read fails.
+ */
+export async function settleBlocks(
+  blocks: readonly TypographyDiffSample[],
+  unticked: readonly ChangeOccurrence[],
+  read: ReadBlocks,
+): Promise<readonly TypographyDiffSample[] | null> {
+  const last = new Map(Array.from(occurrencesByBlock(unticked), ([key, occs]) => [key, occs.at(-1)!.ordinal]));
+  let settled = await readOn(blocks, last, read);
+  let skip: ChangeOccurrence[] = [];
+  while (settled) {
+    const listed = collectOccurrenceKeys(settled);
+    const found = unticked.filter((occ) => listed.has(keyOf(occ)));
+    if (found.length === skip.length) return settled;
+    skip = found;
+    const first = await read(windowOf(blocks), skip);
+    const reread = first && await readOn(first, last, read, skip);
+    settled = reread && mergeReread(settled, reread, skip);
+  }
+  return null;
+}
+
 /** Formats a Smart Typography rule's real first sample or fallback example pair. */
 export function formatRulePair(
   rule: SmartRule,
@@ -373,15 +565,16 @@ export function formatRulePair(
   };
 }
 
-/** Maps each nested node to its parent container breadcrumb (e.g. `Part I › Book 1`). */
-export function buildContainerPathMap(tree: readonly NodeSummary[]): Map<number, string> {
-  const out = new Map<number, string>();
+/** The title of each node in the tree and the containers it is in (e.g. `Part I › Book 1`), if any. */
+export function buildNodeLabels(
+  tree: readonly NodeSummary[],
+): Map<number, { title: string; path: string | null }> {
+  const out = new Map<number, { title: string; path: string | null }>();
   const walk = (nodes: readonly NodeSummary[], trail: string[]) => {
     for (const node of nodes) {
-      if (trail.length > 0) out.set(node.id, trail.join(' › '));
-      if (node.children.length > 0) {
-        walk(node.children, [...trail, nodeDisplayTitle(node)]);
-      }
+      const title = nodeDisplayTitle(node);
+      out.set(node.id, { title, path: trail.join(' › ') || null });
+      if (node.children.length > 0) walk(node.children, [...trail, title]);
     }
   };
   walk(tree, []);
@@ -420,12 +613,12 @@ export function affectedReviewTargets(
 ) {
   const nodes = scope?.node_ids && new Set(scope.node_ids);
   const blocks = scope?.blocks && nodes?.size === 1 ? new Set(scope.blocks) : null;
-  const selected = only && new Set(only.map((o) => `${o.node_id}:${o.block_index ?? 'title'}`));
+  const selected = only && new Set(only.map(blockKeyOf));
   return (key: string): number | null => {
     const occ = parseOccurrenceKey(key);
     if (!occ || (nodes && !nodes.has(occ.node_id))) return null;
     if (blocks && (occ.block_index == null || !blocks.has(occ.block_index))) return null;
-    if (selected && !selected.has(`${occ.node_id}:${occ.block_index ?? 'title'}`)) return null;
+    if (selected && !selected.has(blockKeyOf(occ))) return null;
     return occ.node_id;
   };
 }
@@ -451,21 +644,51 @@ export async function fetchAllSamplePages<T>(
     if (isCancelled() || !page) return null;
     total ??= page.total;
     if (page.total !== total || all.length + page.samples.length > total) return null;
-    all.push(...page.samples);
+    for (const sample of page.samples) all.push(sample);
     if (all.length === total) return all;
     if (!page.samples.length) return null;
   }
 }
 
+/** The title and text of one node. A part does not stand for the chapters below it here. */
+export function ownScope(nodeId: number): Pick<ReplaceTextOptions, 'scopeNodeIds' | 'ownOnly'> {
+  return { scopeNodeIds: [nodeId], ownOnly: true };
+}
+
+type Search = (opts: ReplaceTextOptions) => Promise<ReplaceReport | null>;
+type SearchQuery = Omit<ReplaceTextOptions, 'dryRun' | 'samples'>;
+
 /**
- * The ribbon search report with every match of the open chapter. The first read keeps the query's
- * scope for counts. Keep the scope for shared captions on later pages too.
- * Stepping back into a chapter needs its last
- * match, so a failed page cannot turn the first page into the whole chapter.
+ * More of the chapter whose matches `first` begins to list, or `null` when the book has changed
+ * since. Shared captions keep the scope of the query.
+ */
+async function readMoreMatches(
+  replaceText: Search,
+  query: SearchQuery,
+  chapterId: number,
+  keepScope: boolean,
+  first: ReplaceReport,
+  window: SampleWindow,
+): Promise<TypographyDiffSample[] | null> {
+  const page = await replaceText({
+    ...query,
+    ...(!keepScope && ownScope(chapterId)),
+    dryRun: true,
+    samples: { ...window, node_id: chapterId },
+  });
+  return page && page.state_version === first.state_version && page.samples_total === first.samples_total
+    ? page.samples
+    : null;
+}
+
+/**
+ * The ribbon search report with the matches of every block in the open chapter. The first read keeps
+ * the query's scope for counts. Stepping back into a chapter needs its last block, so a failed page
+ * cannot turn the first page into the whole chapter.
  */
 export async function readChapterMatches(
-  replaceText: (opts: ReplaceTextOptions) => Promise<ReplaceReport | null>,
-  query: Omit<ReplaceTextOptions, 'dryRun' | 'samples'>,
+  replaceText: Search,
+  query: SearchQuery,
   chapterId: number,
   pageSize: number,
   isCancelled: () => boolean,
@@ -481,18 +704,51 @@ export async function readChapterMatches(
   if (first.samples.length === total || isCancelled()) return first;
   if (!first.samples.length || first.samples.length > total) return null;
   const rest = await fetchAllSamplePages(async (offset) => {
-    const page = await replaceText({
-      ...query,
-      scopeNodeIds: keepScope ? query.scopeNodeIds : [chapterId],
-      dryRun: true,
-      samples: { node_id: chapterId, offset: first.samples.length + offset, limit: pageSize },
-    });
-    return page && page.state_version === first.state_version && page.samples_total === total
-      ? { samples: page.samples, total: total - first.samples.length }
-      : null;
+    const window = { offset: first.samples.length + offset, limit: pageSize };
+    const samples = await readMoreMatches(replaceText, query, chapterId, keepScope, first, window);
+    return samples && { samples, total: total - first.samples.length };
   }, isCancelled);
   if (!rest) return isCancelled() ? first : null;
   return { ...first, samples: [...first.samples, ...rest] };
+}
+
+/**
+ * The match at `position` of the open chapter, and `report` with that match listed. A report lists
+ * only a part of a block with very many matches, or with very long ones. When the match is in
+ * another part, that one takes the place of the part listed now. `null` when a read fails.
+ */
+export async function listMatchAt(
+  replaceText: Search,
+  query: SearchQuery,
+  chapterId: number,
+  report: ReplaceReport,
+  position: number,
+  keepScope = false,
+): Promise<{ report: ReplaceReport; match: ChapterOccurrence } | null> {
+  const { samples } = report;
+  const matchIn = (listed: readonly TypographyDiffSample[]) =>
+    chapterOccurrences(listed).find((occ) => occ.position === position);
+  const match = matchIn(samples);
+  if (match) return { report, match };
+
+  let at = position - 1;
+  let offset = 0;
+  while (offset < samples.length && at >= samples[offset]!.count) at -= samples[offset++]!.count;
+  const block = samples[offset];
+  if (!block) return null;
+  // A part of the same length, so the next steps in the same direction find their matches in it.
+  // Matches differ in size, so it can end too soon. One that starts with the match always lists it.
+  const length = block.count - unlistedChanges(block);
+  const start = at < (block.occurrence_offset ?? 0) ? at + 1 - length : Math.min(at, block.count - length);
+  for (const occurrence_offset of [Math.max(0, start), at]) {
+    const window = { offset, limit: 1, occurrence_offset };
+    const part = await readMoreMatches(replaceText, query, chapterId, keepScope, report, window);
+    if (part?.length !== 1) return null;
+    const listed = samples.map((sample, i) => i === offset ? part[0]! : sample);
+    const match = matchIn(listed);
+    if (match) return { report: { ...report, samples: listed }, match };
+  }
+  return null;
 }
 
 // A completed manuscript Apply may dismiss only the review the reader submitted.
@@ -503,16 +759,6 @@ export function sameReviewSelection(before: StudioState, after: StudioState): bo
     before.selectedNodeId === after.selectedNodeId && before.activeVolumeId === after.activeVolumeId &&
     a.rescanToken === b.rescanToken && a.scope === b.scope && a.enabledRules === b.enabledRules &&
     a.findQuery === b.findQuery && a.replaceText === b.replaceText && sameFindOptions(a, b);
-}
-
-/** Returns the distinct node IDs referenced by `skippedKeys`. */
-export function skippedNodeIds(skippedKeys: readonly string[]): number[] {
-  const seen = new Set<number>();
-  for (const key of skippedKeys) {
-    const parsed = parseOccurrenceKey(key);
-    if (parsed) seen.add(parsed.node_id);
-  }
-  return Array.from(seen);
 }
 
 /**

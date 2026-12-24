@@ -191,6 +191,52 @@ describe('en.json', () => {
 });
 
 describe('translated Studio catalogs', () => {
+  it('scopes the Format Guide import summary to rich manuscript formats', () => {
+    for (const [code, raw] of studio) {
+      const summary = (raw as Record<string, string>)['canvas.formatGuideSummary'];
+      for (const format of ['EPUB', 'Word', 'Markdown', 'HTML']) {
+        expect(summary, code).toContain(format);
+      }
+    }
+  });
+
+  it('names front and back matter consistently in the Format Guide and Word export note', () => {
+    for (const [code, raw] of studio) {
+      const catalog = raw as Record<string, string>;
+      const section = code === 'en'
+        ? 'front and back matter'
+        : catalog['bookOpt.sectionBookPages'].toLocaleLowerCase(code);
+      for (const key of [
+        'canvas.formatGuideLayoutDetails', 'exportManuscript.bookLayoutReimport',
+        'exportManuscript.note.docx', 'exportManuscript.note.docxLayout',
+      ]) {
+        expect(catalog[key].toLocaleLowerCase(code), `${code} ${key}`).toContain(section);
+      }
+    }
+  });
+
+  it('connects the DOCX option to the Format Guide and explains pagination in every locale', () => {
+    const updateMenu: Record<string, string> = {
+      en: 'Tools > Update > Indexes and Tables',
+      'pt-BR': 'Ferramentas > Atualizar > Índices e sumários',
+      es: 'Herramientas > Actualizar > Índices y tablas',
+      fr: 'Outils > Actualiser > Index et Tables',
+      de: 'Extras > Aktualisieren > Verzeichnisse',
+    };
+    for (const [code, raw] of studio) {
+      const catalog = raw as Record<string, string>;
+      const guide = catalog['canvas.formatGuideEditableDetails'];
+      expect(guide, code).toContain('{option}');
+      expect(guide, code).toContain('Affinity Publisher');
+      const note = catalog['exportManuscript.note.docxLayout'];
+      for (const name of ['.docx', 'Word', 'LibreOffice', 'PDF', updateMenu[code]]) {
+        expect(note, code).toContain(name);
+      }
+      expect(note, code).not.toContain('Affinity');
+      expect(catalog['exportManuscript.note.docx'], code).not.toContain(' > ');
+    }
+  });
+
   it('names the paragraph actions in accessible labels, tips, conflicts and guided edits', () => {
     for (const [code, raw] of studio) {
       const catalog = raw as Record<string, string>;

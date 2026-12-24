@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::SessionError;
 use crate::images::{ImageIntrinsicDims, probe_image_intrinsic_dims};
 use crate::model::{
@@ -282,6 +282,9 @@ fn apply_chrome_remapping(
     remap_slot(&mut l.end_page_asset, Some(&mut l.end_page_framing));
     remap_slot(&mut l.scene_break_asset, None);
     remap_slot(&mut l.chapter_heading_ornament_asset, None);
+    remap_slot(&mut l.title_page_ornament.asset, None);
+    remap_slot(&mut l.divider_ornament.asset, None);
+    remap_slot(&mut l.end_page_ornament.asset, None);
     for page in &mut l.added_pages {
         remap_slot(&mut page.asset_id, Some(&mut page.framing));
     }
@@ -716,7 +719,8 @@ pub(crate) fn plan_assets(
         }
     }
     report.undo_available = undo_bytes <= max_undo_asset_bytes;
-    report.undo_warning = (!report.undo_available).then(StructuredWarning::undo_budget_exceeded);
+    report.undo_warning = (!report.undo_available)
+        .then(|| StructuredWarning::from(WarningDetail::UndoBudgetExceeded));
 
     incoming.replaced_asset_ids = old_work
         .replaced_asset_ids

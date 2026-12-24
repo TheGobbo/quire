@@ -5,6 +5,7 @@ import type {
   ReplaceManuscriptStageReport,
   ReplaceMatchDecision,
 } from '@/client/types';
+import { FormatGuideButton } from '@/features/panels/FormatGuideDialog';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { checkBrowserImportFileSize } from '@/state/store/helpers';
@@ -310,6 +311,7 @@ export function ReplaceSourceDialog() {
       dirtyGuard={dirtyGuard}
       footer={({ requestClose }) => (
         <div className={styles.footerActions}>
+          <FormatGuideButton testId="replace-source-format-guide" disabled={applying} />
           <QButton
             variant="secondary"
             size="sm"

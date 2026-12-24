@@ -66,8 +66,14 @@ export interface PickOptions {
   report?: StructureReport | null;
   /** Advance the volume sequence (default: `volumeId !== undefined`). */
   bumpVolume?: boolean;
-  /** Advance the node and user-pick sequences (default: `nodeId !== undefined`). */
+  /** Advance the node sequence (default: `nodeId !== undefined`). */
   bumpNode?: boolean;
+  /**
+   * Advance the user-pick sequence and clear any pending book switch (default: `bumpNode`).
+   * Pass `false` for deferred view syncs that must invalidate older chapter reads without
+   * cancelling a queued book switch.
+   */
+  bumpUserPick?: boolean;
   /** Co-committed non-selection fields applied in the same atomic Zustand update. */
   extra?: ExtraPatch;
 }
@@ -117,6 +123,8 @@ export interface RefreshInPlaceResult {
   /** The chapter to show for the selected row in the refreshed report. */
   readonly leafId?: number;
   readonly needsChapter?: boolean;
+  /** True when structural reconciliation moved the selection to another node, leaf, or book. */
+  readonly changed?: boolean;
 }
 
 /** A delayed navigation or paging response cannot roll back a committed edit. */
@@ -180,6 +188,7 @@ function overlapCount(a: readonly number[], bSet: ReadonlySet<number>): number {
 export function createSelectionController(
   set: StoreSet,
   get: StoreGet,
+  onSelectionInvalidated?: () => void,
 ): SelectionController {
   let volSeq = 0;
   let nodeSeq = 0;
@@ -324,11 +333,10 @@ export function createSelectionController(
   const pick = (opts: PickOptions): SelectionPick => {
     const shouldBumpVol = opts.bumpVolume ?? opts.volumeId !== undefined;
     const shouldBumpNode = opts.bumpNode ?? opts.nodeId !== undefined;
+    const shouldBumpUserPick = opts.bumpUserPick ?? shouldBumpNode;
     if (shouldBumpVol) volSeq += 1;
-    if (shouldBumpNode) {
-      nodeSeq += 1;
-      userNodeSeq += 1;
-    }
+    if (shouldBumpNode) nodeSeq += 1;
+    if (shouldBumpUserPick) userNodeSeq += 1;
 
     if (opts.report !== undefined) {
       if (opts.report === null) {
@@ -345,7 +353,7 @@ export function createSelectionController(
       const next: Partial<StudioStore> = {
         ...extraPatch,
         // Any explicit user pick supersedes a pending book switch immediately.
-        ...((shouldBumpVol || shouldBumpNode) &&
+        ...((shouldBumpVol || shouldBumpUserPick) &&
         s.pendingVolumeId !== null &&
         extraPatch.pendingVolumeId === undefined
           ? { pendingVolumeId: null }
@@ -484,7 +492,10 @@ export function createSelectionController(
       // Invalidate earlier reads without cancelling a user pick waiting on booksSettled().
       if (changed) nodeSeq += 1;
       const replacePreview = changed || nextVolId !== cur.activeVolumeId;
-      if (replacePreview) previewReqSeq += 1;
+      if (replacePreview) {
+        previewReqSeq += 1;
+        onSelectionInvalidated?.();
+      }
       activeVolumeToken = tokenByVolId.get(nextVolId) ?? null;
 
       set((s) => ({
@@ -502,7 +513,7 @@ export function createSelectionController(
         selectedNodeId: nextNodeId,
       }));
 
-      return { pick: snapshot(), leafId, needsChapter };
+      return { pick: snapshot(), leafId, needsChapter, changed: replacePreview };
     }
 
     if (opts.bumpNode) nodeSeq += 1;

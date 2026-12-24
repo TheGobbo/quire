@@ -281,7 +281,7 @@ and the backdrop. Keep editing must preserve the selection. During Apply, dismis
 | `quit-confirm-dialog` | top bar (Local Native) | `btn-quit-native` |
 | `bookshelf-dialog` | File | `ribbon-open-bookshelf` |
 | `bookshelf-delete-confirm` | File | delete inside `bookshelf-dialog` |
-| `assets-dialog` | File, Design, landing | `ribbon-manage-assets` (always enabled), `ribbon-design-fonts`, or `welcome-library` (no book open) |
+| `assets-dialog` | File, Design, landing | `ribbon-manage-assets` (always enabled), `ribbon-design-fonts`, `welcome-library` (no book open), or `book-pages-manage-ornaments` (Book Pages > Ornament on Title, Divider, and End pages) |
 | `assets-remove-inuse-confirm`, `assets-overwrite-confirm` | File | inside `assets-dialog` |
 | `tutorial-confirm-dialog` | File | `ribbon-tutorial-book` (book open) |
 | `tutorial-remove-dialog` | Landing, tutorial intro | `welcome-tutorial-remove` (tutorial in progress) or `tutorial-cancel` |
@@ -305,6 +305,7 @@ and the backdrop. Keep editing must preserve the selection. During Apply, dismis
 | `page-design-dialog` (Book Pages) | Design | `ribbon-book-pages`, Book Options > Front & Back Matter > Book Pages (`book-options-customize-pages`), or `btn-customize-special-page` / `btn-customize-divider-page` on the canvas |
 | `page-design-overwrite-confirm` | Design | inside `page-design-dialog` |
 | `quarantined-font-remove-confirm`, `assets-quarantined-font-remove-confirm` | canvas, File | `btn-quarantined-font-remove` on `quarantined-font-banner`, or inside `assets-dialog` |
+| `page-paper-dialog` (Page & Paper) | Design, Print | `ribbon-page-paper` or `ribbon-impose-page-paper` |
 | `impose-options-dialog` | Print | `ribbon-impose-options`, or `ribbon-printer-options` (opens on Printer & duplex) |
 | `signatures-dialog` | Print | `ribbon-signatures-map` |
 | `test-print-dialog` | canvas | `btn-open-test-print` |

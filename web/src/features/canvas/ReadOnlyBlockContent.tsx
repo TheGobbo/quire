@@ -19,13 +19,18 @@ export function headingClass(level?: number | null): string {
 
 type Review = Pick<InlineRunsProps, 'marks' | 'showAfter' | 'onClickMark' | 'footnoteLabel'>;
 
-/** Consume one level of the core's leaf path, keeping the sample's occurrence keys intact. */
+/** Consume one level of the core's leaf paths, keeping the sample's occurrence keys intact. */
 function childMarks(marks: Review['marks']): EditTextMark[][] {
   const grouped: EditTextMark[][] = [];
   for (const mark of marks ?? []) {
     if (!mark.leaf?.length) continue;
     const [index, ...leaf] = mark.leaf;
-    (grouped[index] ??= []).push({ ...mark, leaf: leaf.length ? leaf : undefined });
+    (grouped[index] ??= []).push({
+      ...mark,
+      leaf: leaf.length ? leaf : undefined,
+      // A change stays inside one item, cell or child, so its result goes in there too.
+      runs: mark.runs?.map((run) => ({ ...run, path: run.path.slice(1) })),
+    });
   }
   return grouped;
 }

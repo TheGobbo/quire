@@ -30,15 +30,20 @@ interface Hit {
 interface PreviewProps {
   dialog: QDialogActions;
   hit?: Hit;
+  /** The state version of the scan behind this preview. Without one, no scan has an answer. */
   version?: number;
   pulseToken: number;
   position: number;
   total: number;
   visible: boolean;
   pending: boolean;
+  /** Why the scan behind this preview failed, when it did. */
+  fault?: string;
   busy: boolean;
   excluded: ReadonlySet<string>;
   marks?: EditToolState['activeChapterMarks'];
+  /** How many changes of each block have no result here, by block index. */
+  undrawn?: ReadonlyMap<number | null | undefined, number>;
   candidates?: ChapterBreakCandidate[];
   onPick: (key: string) => void;
   onToggle: (key: string, checked: boolean) => void;
@@ -74,8 +79,8 @@ function usePreviewChapter(hit: Hit | undefined, version: number | undefined) {
 }
 
 export function ProofingPreview({
-  dialog, hit, version, pulseToken, position, total, visible, pending, busy,
-  excluded, marks, candidates, onPick, onToggle, onStep,
+  dialog, hit, version, pulseToken, position, total, visible, pending, fault, busy,
+  excluded, marks, undrawn, candidates, onPick, onToggle, onStep,
 }: PreviewProps) {
   const { t, formatNumber } = useI18n();
   const store = useStudioStoreApi();
@@ -130,7 +135,7 @@ export function ProofingPreview({
       <div ref={stage} className={styles.emptyPreview}>
         {result?.error ? humanizeError(result.error, t).message : hit
           ? <QPendingSpinner pending variant="inline" label={t('common.loading')} />
-          : !pending && t('edit.noChanges')}
+          : fault ?? (!pending && version !== undefined && t('edit.noChanges'))}
       </div>
     );
   }
@@ -182,6 +187,7 @@ export function ProofingPreview({
           {chapter.blocks.map((b) => {
             const candidate = breaks.get(b.index);
             const breakKey = candidate && splitCandidateKey(candidate);
+            const missing = undrawn?.get(b.index);
             return (
               <div key={b.index} data-proof-block={b.index} data-active-break={breakKey === hit.key ? '' : undefined}>
                 {candidate && breakKey && (
@@ -206,6 +212,11 @@ export function ProofingPreview({
                     marks={marks?.[b.index]}
                   />
                 </div>
+                {!!missing && (
+                  <p className={styles.unlisted}>
+                    {t('replaceSource.moreOmitted', { count: formatNumber(missing, 0) })}
+                  </p>
+                )}
               </div>
             );
           })}

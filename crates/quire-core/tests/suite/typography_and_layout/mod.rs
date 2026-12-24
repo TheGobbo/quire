@@ -8,6 +8,7 @@ mod font_safety;
 mod images;
 mod nudge;
 mod override_scope;
+mod page_ornaments;
 mod preview_pagination;
 mod printed_code;
 mod scripts_bidi;

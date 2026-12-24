@@ -100,6 +100,20 @@ pub const SCENE_BREAK_HEIGHT_MIN_MM: f64 = 4.0;
 pub const SCENE_BREAK_HEIGHT_MAX_MM: f64 = 35.0;
 pub const SCENE_BREAK_HEIGHT_DEFAULT_MM: f64 = 10.0;
 
+pub const PAGE_ORNAMENT_HEIGHT_MIN_MM: f64 = 3.0;
+pub const PAGE_ORNAMENT_HEIGHT_MAX_MM: f64 = 60.0;
+pub const PAGE_ORNAMENT_HEIGHT_DEFAULT_MM: f64 = 14.0;
+
+pub const PAGE_ORNAMENT_OPACITY_MIN: f64 = 0.1;
+pub const PAGE_ORNAMENT_OPACITY_MAX: f64 = 1.0;
+pub const PAGE_ORNAMENT_OPACITY_DEFAULT: f64 = 1.0;
+
+pub const PAGE_ORNAMENT_GAP_MIN_MM: f64 = 0.0;
+pub const PAGE_ORNAMENT_GAP_MAX_MM: f64 = 20.0;
+pub const PAGE_ORNAMENT_GAP_DEFAULT_MM: f64 = 4.0;
+/// The rule of an end page has always printed 5 mm under its lines, besides the space of a paragraph.
+pub const END_PAGE_ORNAMENT_GAP_DEFAULT_MM: f64 = 5.0;
+
 pub const DROP_CAP_LINES_MIN: usize = 2;
 pub const DROP_CAP_LINES_MAX: usize = 5;
 pub const DROP_CAP_LINES_DEFAULT: usize = 3;
@@ -222,6 +236,16 @@ pub struct NumericBound {
 }
 
 impl NumericBound {
+    /// The nearest value inside `min..=max`, for output built from settings no one validated.
+    /// A value that is not finite has no nearest one and reads as the default.
+    pub fn clamp(self, value: f64) -> f64 {
+        if value.is_finite() {
+            value.clamp(self.min, self.max)
+        } else {
+            self.default
+        }
+    }
+
     /// Rejects a value that is not finite or lies outside `min..=max`.
     pub fn check(self, field: &str, value: f64, unit: Option<RangeUnit>) -> Result<(), SpecError> {
         if value.is_finite() && (self.min..=self.max).contains(&value) {
@@ -398,6 +422,16 @@ pub struct PageArtworkBounds {
     pub offset_y: NumericBound,
 }
 
+/// Ranges of `PageOrnamentSpec`. The gap of an end page starts wider than `gap_mm.default`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct PageOrnamentBounds {
+    pub height_mm: NumericBound,
+    pub opacity: NumericBound,
+    pub gap_mm: NumericBound,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -434,6 +468,7 @@ pub struct ContractBounds {
     pub chapter_override: ChapterOverrideBounds,
     pub image: ImageBounds,
     pub page_artwork: PageArtworkBounds,
+    pub page_ornament: PageOrnamentBounds,
     pub page_design: PageDesignBounds,
     pub edit: EditBounds,
     pub import: ImportBounds,
@@ -694,6 +729,23 @@ impl ContractBounds {
                     default: IMAGE_OFFSET_DEFAULT,
                 },
             },
+            page_ornament: PageOrnamentBounds {
+                height_mm: NumericBound {
+                    min: PAGE_ORNAMENT_HEIGHT_MIN_MM,
+                    max: PAGE_ORNAMENT_HEIGHT_MAX_MM,
+                    default: PAGE_ORNAMENT_HEIGHT_DEFAULT_MM,
+                },
+                opacity: NumericBound {
+                    min: PAGE_ORNAMENT_OPACITY_MIN,
+                    max: PAGE_ORNAMENT_OPACITY_MAX,
+                    default: PAGE_ORNAMENT_OPACITY_DEFAULT,
+                },
+                gap_mm: NumericBound {
+                    min: PAGE_ORNAMENT_GAP_MIN_MM,
+                    max: PAGE_ORNAMENT_GAP_MAX_MM,
+                    default: PAGE_ORNAMENT_GAP_DEFAULT_MM,
+                },
+            },
             page_design: PageDesignBounds {
                 max_added_pages: MAX_ADDED_PAGES,
                 max_title_chars: MAX_PAGE_TITLE_CHARS,
@@ -833,9 +885,11 @@ impl ContractBounds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::images::ImageRole;
     use crate::model::{
-        ChapterOverride, DropCapStyle, ImageSpec, ImpositionSpec, LayoutSpec, NodeId,
-        PageArtworkFraming, SewingMarksSpec, TocConfig,
+        AssetId, ChapterHeadingOrnamentPosition, ChapterOverride, DropCapStyle, ImageSpec,
+        ImpositionSpec, LayoutSpec, NodeId, PageArtworkFraming, PageOrnamentSpec, SewingMarksSpec,
+        TocConfig,
     };
 
     #[test]
@@ -942,6 +996,31 @@ mod tests {
         assert_eq!(b.image.contrast.default, img.contrast);
         assert_eq!(b.image.brightness.default, img.brightness);
 
+        for (page, ornament, gap_mm) in [
+            (
+                "title",
+                &layout.title_page_ornament,
+                PAGE_ORNAMENT_GAP_DEFAULT_MM,
+            ),
+            (
+                "divider",
+                &layout.divider_ornament,
+                PAGE_ORNAMENT_GAP_DEFAULT_MM,
+            ),
+            (
+                "end",
+                &layout.end_page_ornament,
+                END_PAGE_ORNAMENT_GAP_DEFAULT_MM,
+            ),
+        ] {
+            assert_eq!(
+                b.page_ornament.height_mm.default, ornament.height_mm,
+                "{page}"
+            );
+            assert_eq!(b.page_ornament.opacity.default, ornament.opacity, "{page}");
+            assert_eq!(gap_mm, ornament.gap_mm, "{page}");
+        }
+
         assert_eq!(b.page_artwork.zoom.default, framing.zoom);
         assert_eq!(b.page_artwork.offset_x.default, framing.offset_x);
         assert_eq!(b.page_artwork.offset_y.default, framing.offset_y);
@@ -1011,6 +1090,70 @@ mod tests {
                 };
                 assert!(room.fields().iter().any(|f| f == edited), "{room:?}");
             }
+        }
+    }
+
+    /// Output can be built from a layout no one validated, so its numbers have to be printable.
+    #[test]
+    fn a_clamp_gives_a_finite_value_inside_its_bounds_whatever_it_reads() {
+        let (b, page) = (BOUNDS.layout, BOUNDS.page_ornament);
+        for bound in [
+            b.chapter_heading_ornament_opacity,
+            page.opacity,
+            page.height_mm,
+            page.gap_mm,
+        ] {
+            for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, bound.default] {
+                assert_eq!(bound.clamp(value), bound.default, "{value}");
+            }
+            assert_eq!(bound.clamp(bound.min - 1.0), bound.min);
+            assert_eq!(bound.clamp(bound.max + 1.0), bound.max);
+        }
+
+        let asset = Some(AssetId("vine".into()));
+        for (opacity, faded) in [
+            (f64::NAN, None),
+            (-3.0, Some(0.1)),
+            (0.0, Some(0.1)),
+            (0.4, Some(0.4)),
+            (7.0, None),
+        ] {
+            let on_page = |spec: PageOrnamentSpec| PageOrnamentSpec {
+                asset: asset.clone(),
+                position: ChapterHeadingOrnamentPosition::Behind,
+                height_mm: f64::NAN,
+                opacity,
+                ..spec
+            };
+            let layout = LayoutSpec {
+                chapter_heading_ornament_asset: asset.clone(),
+                chapter_heading_ornament_position: ChapterHeadingOrnamentPosition::Behind,
+                chapter_heading_ornament_height_mm: f64::NAN,
+                chapter_heading_ornament_opacity: opacity,
+                title_page_ornament: on_page(PageOrnamentSpec::title_page_default()),
+                divider_ornament: on_page(PageOrnamentSpec::divider_default()),
+                end_page_ornament: on_page(PageOrnamentSpec::end_page_default()),
+                ..LayoutSpec::default()
+            };
+            let printed: Vec<_> = layout
+                .title_ornaments()
+                .map(|ornament| (ornament.role, ornament.fade(), ornament.height_mm))
+                .collect();
+            let page_height = page.height_mm.default;
+            let expected = [
+                (
+                    ImageRole::ChapterHeadingOrnament,
+                    b.chapter_heading_ornament_height_mm.default,
+                ),
+                (ImageRole::TitlePageOrnament, page_height),
+                (ImageRole::DividerOrnament, page_height),
+                (ImageRole::EndPageOrnament, page_height),
+            ];
+            assert_eq!(
+                printed,
+                expected.map(|(role, height)| (role, faded, height)),
+                "opacity {opacity}"
+            );
         }
     }
 
@@ -1414,6 +1557,41 @@ mod tests {
         check_art(b.page_artwork.zoom, |f, v| f.zoom = v, "zoom");
         check_art(b.page_artwork.offset_x, |f, v| f.offset_x = v, "offset_x");
         check_art(b.page_artwork.offset_y, |f, v| f.offset_y = v, "offset_y");
+
+        // PageOrnamentSpec bounds, on each page that holds one
+        type Page = fn(&mut LayoutSpec) -> &mut PageOrnamentSpec;
+        type Field = fn(&mut PageOrnamentSpec) -> &mut f64;
+        let pages: [(&str, Page); 3] = [
+            ("title_page_ornament", |l| &mut l.title_page_ornament),
+            ("divider_ornament", |l| &mut l.divider_ornament),
+            ("end_page_ornament", |l| &mut l.end_page_ornament),
+        ];
+        let fields: [(&str, NumericBound, Field); 3] = [
+            ("height_mm", b.page_ornament.height_mm, |o| &mut o.height_mm),
+            ("opacity", b.page_ornament.opacity, |o| &mut o.opacity),
+            ("gap_mm", b.page_ornament.gap_mm, |o| &mut o.gap_mm),
+        ];
+        for (page_name, page) in pages {
+            for (name, bound, field) in fields {
+                for (val, expect_ok) in [
+                    (bound.min, true),
+                    (bound.min - eps, false),
+                    (bound.max, true),
+                    (bound.max + eps, false),
+                ] {
+                    let mut l = LayoutSpec::default();
+                    *field(page(&mut l)) = val;
+                    match l.validate(None, None) {
+                        Ok(()) => assert!(expect_ok, "{page_name}.{name}={val}"),
+                        Err(SpecError::Range(range)) => {
+                            assert!(!expect_ok, "{page_name}.{name}={val}");
+                            assert_eq!(range.field, format!("{page_name}.{name}"));
+                        }
+                        Err(other) => panic!("{page_name}.{name}={val}: {other}"),
+                    }
+                }
+            }
+        }
 
         // ImpositionSpec bounds
         let check_imp_f64 = |bound: NumericBound, set: fn(&mut ImpositionSpec, f64), name: &str| {

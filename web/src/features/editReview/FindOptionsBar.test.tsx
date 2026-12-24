@@ -53,6 +53,7 @@ describe('FindOptionsBar skip invalidation', () => {
       'find-case-sensitive',
       'find-whole-word',
       'find-include-titles',
+      'find-regex',
       'find-scope-current',
       'edit-scope-book',
       'edit-scope-manuscript',

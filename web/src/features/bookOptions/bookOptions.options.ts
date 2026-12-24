@@ -2,7 +2,6 @@ import { createElement } from 'react';
 import type {
   AccentTargets,
   BookLanguage,
-  ChapterHeadingOrnamentPosition,
   ChapterLabelMode,
   ChapterLabelWord,
   ContractBounds,
@@ -12,6 +11,7 @@ import type {
   TocConfig,
   TypographyPatch,
 } from '@/client/types';
+import { changedMembers } from '@/features/changedMembers';
 import type { MessageKey, useI18n } from '@/i18n';
 import { languageName } from '@/i18n/languageName';
 import {
@@ -23,12 +23,7 @@ import {
   type TextCommitField,
 } from '@/ui';
 import { BookOpen, Code2, DropCap, FileText, InkDrop, PageFrame, Palette } from '@/ui/icons';
-import {
-  AccentInkControl,
-  CustomPagesHint,
-  HeadingOrnamentAccessory,
-  OpacityPercentInput,
-} from './BookOptionsControls';
+import { AccentInkControl, CustomPagesHint } from './BookOptionsControls';
 import {
   type AccentTargetLink,
   type BookOptionsFormValues,
@@ -36,7 +31,6 @@ import {
   type BookPreviewTab,
   hasInlineChapterGap,
   headingStackHasGap,
-  ornamentPositionPatch,
   usesDefaultTocTitle,
 } from './bookOptionsModel';
 import {
@@ -45,6 +39,7 @@ import {
   labelWordFor,
   PREVIEW_CHAPTER_NUMBER,
 } from './previewType';
+import { titleOrnamentField } from './titleOrnament';
 
 export type Translate = ReturnType<typeof useI18n>['t'];
 export type TranslatePlural = ReturnType<typeof useI18n>['tp'];
@@ -104,14 +99,6 @@ export const BOOK_OPTIONS_RESET_FIELDS: Readonly<Record<string, SettingResetFiel
   pre: { typography: ['monospace_font'] },
   pages: { typography: ['language', 'include_title_page', 'toc', 'include_end_page'] },
 };
-
-function changedMembers<T extends object>(before: T, after: T): Partial<T> | null {
-  const changed: Partial<T> = {};
-  for (const key in after) {
-    if (after[key] !== before[key]) changed[key] = after[key];
-  }
-  return Object.keys(changed).length ? changed : null;
-}
 
 // QOptionsDialog shallow-merges complete groups for its preview. Only send the
 // members changed from that same render, so a pending heading cannot travel with a style edit.
@@ -566,146 +553,28 @@ export function buildBookOptionsSections(
             },
           ],
         },
-        {
-          id: 'chapter_heading_ornament_asset',
-          label: t('bookOpt.groupArt'),
-          title: t('bookOpt.headingOrnamentHint'),
-          control: 'select',
-          nullOptionValue: '__none__',
+        titleOrnamentField<BookPreviewLink, BookPreviewTab>({
+          role: 'chapter_heading_ornament',
+          bounds: {
+            height_mm: bounds.chapter_heading_ornament_height_mm,
+            opacity: bounds.chapter_heading_ornament_opacity,
+          },
+          ornaments,
+          artworkDiagnostics,
+          t,
+          onOpenAssets,
           part: 'chapterHeadingOrnament',
-          partTarget: true,
-          testId: 'select-heading-ornament',
-          off: (v) => ornaments.length === 0 && !v.chapter_heading_ornament_asset,
-          options: (v) => {
-            const art = v.chapter_heading_ornament_asset ?? null;
-            return [
-              { value: '__none__', label: t('bookOpt.headingOrnamentNone') },
-              ...ornaments.map((id) => ({ value: id, label: id })),
-              ...(art && !ornaments.includes(art) ? [{ value: art, label: art }] : []),
-            ];
-          },
-          after: ({ values }) => {
-            const art = values.chapter_heading_ornament_asset ?? null;
-            const canPickArt = ornaments.length > 0 || Boolean(art);
-            const artDpi = art
-              ? (artworkDiagnostics.find(
-                  (d) =>
-                    d.role === 'chapter_heading_ornament' &&
-                    d.asset_id === art &&
-                    d.severity !== 'ok',
-                ) ?? null)
-              : null;
-            return createElement(HeadingOrnamentAccessory, {
-              canPickArt,
-              artDpi,
-              t,
-              onOpenAssets,
-            });
-          },
-          notePlacement: 'below',
-          note: (v) => {
-            const art = v.chapter_heading_ornament_asset ?? null;
-            const replacesRule =
-              Boolean(art) &&
-              v.chapter_heading_style === 'ornamental' &&
-              v.chapter_heading_ornament_position === 'below';
-            return replacesRule
+          note: (v) =>
+            v.chapter_heading_ornament_asset &&
+            v.chapter_heading_style === 'ornamental' &&
+            v.chapter_heading_ornament_position === 'below'
               ? {
                   text: t('bookOpt.headingOrnamentReplacesRule'),
                   tip: t('bookOpt.headingOrnamentReplacesRuleTip'),
                   testId: 'book-opt-reason-heading-ornament-rule',
                 }
-              : null;
-          },
-          subLabel: t('bookOpt.groupArt'),
-          subTestId: 'book-opt-group-art',
-          subOff: (v) => {
-            const hasArt = Boolean(v.chapter_heading_ornament_asset);
-            if (hasArt) return false;
-            return ornaments.length > 0
-              ? {
-                  text: t('bookOpt.headingOrnamentPickReason'),
-                  testId: 'book-opt-reason-heading-ornament',
-                }
-              : true;
-          },
-          sub: [
-            {
-              id: 'chapter_heading_ornament_position',
-              label: t('bookOpt.position'),
-              ariaLabel: t('bookOpt.headingOrnamentPositionAria'),
-              title: t('bookOpt.headingOrnamentPositionHint'),
-              control: 'segment',
-              part: 'chapterHeadingOrnament',
-              testId: 'select-heading-ornament-position',
-              options: [
-                {
-                  value: 'above',
-                  label: t('bookOpt.headingOrnamentAbove'),
-                  testId: 'heading-ornament-position-above',
-                },
-                {
-                  value: 'below',
-                  label: t('bookOpt.headingOrnamentBelow'),
-                  testId: 'heading-ornament-position-below',
-                },
-                {
-                  value: 'behind',
-                  label: t('bookOpt.headingOrnamentBehind'),
-                  testId: 'heading-ornament-position-behind',
-                },
-              ],
-              set: (next, v) =>
-                ornamentPositionPatch(
-                  next as ChapterHeadingOrnamentPosition,
-                  v.chapter_heading_ornament_opacity,
-                  bounds,
-                ),
-            },
-            {
-              id: 'chapter_heading_ornament_height_mm',
-              label: t('bookOpt.height'),
-              title: t('bookOpt.headingOrnamentHeightHint', {
-                min: bounds.chapter_heading_ornament_height_mm.min,
-                max: bounds.chapter_heading_ornament_height_mm.max,
-              }),
-              control: 'number',
-              step: 1,
-              unit: t('unit.mm'),
-              part: 'chapterHeadingOrnament',
-              testId: 'input-heading-ornament-height',
-            },
-            {
-              id: 'chapter_heading_ornament_opacity',
-              label: t('bookOpt.opacity'),
-              ariaLabel: t('bookOpt.opacity'),
-              control: 'custom',
-              boundKey: 'chapter_heading_ornament_opacity',
-              part: 'chapterHeadingOrnament',
-              testId: 'input-heading-ornament-opacity',
-              off: (v) =>
-                Boolean(v.chapter_heading_ornament_asset) &&
-                v.chapter_heading_ornament_position !== 'behind'
-                  ? {
-                      text: t('bookOpt.opacityBehindOnly'),
-                      tip: t('bookOpt.opacityBehindOnlyTip'),
-                      testId: 'book-opt-reason-ornament-opacity',
-                    }
-                  : false,
-              render: ({ values, disabled, onChange }) =>
-                createElement(OpacityPercentInput, {
-                  opacity: values.chapter_heading_ornament_opacity,
-                  bounds,
-                  disabled,
-                  ariaLabel: t('bookOpt.opacity'),
-                  title: t('bookOpt.opacityHint'),
-                  unit: t('unit.percent'),
-                  onChange: (chapter_heading_ornament_opacity) =>
-                    onChange({ chapter_heading_ornament_opacity }),
-                }),
-            },
-          ],
-        },
+              : null,
+        }),
         {
           id: 'chapter_ornament_gap_mm',
           label: t('bookOpt.gap'),

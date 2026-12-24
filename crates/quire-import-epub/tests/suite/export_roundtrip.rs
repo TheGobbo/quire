@@ -1319,3 +1319,45 @@ fn epub_export_round_trips_untitled_nodes_and_a_book_with_no_language() {
     let reimported = EpubImporter.import(&bytes).expect("reimport");
     assert_same_book(&work, &reimported);
 }
+
+/// Vertical text can be bound on the left, and the spine then says so.
+#[test]
+fn epub_export_round_trips_vertical_text_bound_on_either_side() {
+    for (side, spine) in [
+        (PageDirection::Ltr, r#"page-progression-direction="ltr""#),
+        (PageDirection::Rtl, r#"page-progression-direction="rtl""#),
+    ] {
+        let mut work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "One".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Prose.".into())])],
+                children: Vec::new(),
+            }],
+            source_page_direction: Some(side),
+            source_writing_mode: Some(SourceWritingMode::VerticalRl),
+            next_node_id: Some(2),
+            ..Work::default()
+        };
+        work.metadata.title = "Neko".into();
+        work.metadata.language = Some("ja".into());
+        let (bytes, _, _) = export_epub_from_project(
+            Project::from_work(work.clone()),
+            ExportManuscriptArgs::new(ExportManuscriptFormat::Epub),
+        );
+        let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice())).expect("open epub");
+        let mut opf = String::new();
+        archive
+            .by_name("OEBPS/content.opf")
+            .expect("content.opf")
+            .read_to_string(&mut opf)
+            .expect("read opf");
+        assert!(opf.contains(spine), "{opf}");
+
+        let reimported = EpubImporter.import(&bytes).expect("reimport");
+        assert_same_book(&work, &reimported);
+        let layout = &Project::from_work(reimported).volumes[0].layout;
+        assert_eq!(layout.page_direction, side);
+    }
+}

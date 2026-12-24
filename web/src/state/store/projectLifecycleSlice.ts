@@ -143,22 +143,20 @@ export function createProjectLifecycleSlice(
     rt.explicitSave = null;
     rt.pendingReplace = null;
     for (const toast of get().toasts) {
-      if (toast.tone === 'ok') h.dismissToast(toast.id);
+      if ((toast.tone === 'ok' && !toast.persistent) || toast.id === rt.nativeLargeDraftWarning?.id) {
+        h.dismissToast(toast.id);
+      }
     }
     rt.draftBlockedByFull = false;
     rt.shelfCapacityFreed = false;
     rt.draftFullWarnedGen = null;
-    if (rt.previewDebounceTimer !== null) {
-      globalThis.clearTimeout(rt.previewDebounceTimer);
-      rt.previewDebounceTimer = null;
-    }
+    internals.cancelQueuedPreview();
     if (rt.imposeTimer !== null) {
       globalThis.clearTimeout(rt.imposeTimer);
       rt.imposeTimer = null;
     }
     get().clearSpotlight();
     h.clearPendingPatches();
-    rt.previewFollowUp = null;
     rt.pendingPreviewRefresh = false;
     rt.pendingReimpose = false;
     h.invalidateOutput();
@@ -169,11 +167,9 @@ export function createProjectLifecycleSlice(
     if (opts.bumpImportSeq) {
       rt.importSeq += 1;
     }
-    rt.spreadNavSeq = 0;
-    rt.lastSyncedSpreadSeq = 0;
     rt.textNavSeq = 0;
-    rt.lastSyncedTextSeq = 0;
-    rt.lastNavSource = null;
+    rt.navAuthority = null;
+    rt.bookOpeningUntouched = true;
     rt.textReadingBlockByNode.clear();
     rt.textDraftBases.clear();
 
@@ -185,6 +181,7 @@ export function createProjectLifecycleSlice(
 
   const closeProjectDialogsPatch = (): SliceStatePatch => ({
     activeModal: null,
+    formatGuideOpen: false,
     ribbonSheetOpen: false,
     inspectorOpen: false,
     inspectorPeek: null,
@@ -387,7 +384,7 @@ export function createProjectLifecycleSlice(
         ]);
         if (!current()) return;
         set({
-          volumeSettings: settings,
+          volumeSettings: h.withQueuedOptimistic(volId, settings),
           localAssets: assets,
           diagnostics: compiled.diagnostics,
           compiledPdfBytes: compiled.pdfBytes,
@@ -472,6 +469,17 @@ export function createProjectLifecycleSlice(
         ...showSheets(s, imposed),
         compileState: 'ready',
       }));
+      if (imposed?.plan) {
+        rt.lastImposedMeta = {
+          volumeId: volId,
+          plan: imposed.plan,
+          imposition: imposed.imposition,
+          outputPdfPages: imposed.outputPdfPages,
+          stale: false,
+        };
+      } else if (rt.lastImposedMeta?.volumeId === volId) {
+        rt.lastImposedMeta = null;
+      }
       return true;
     } catch (error) {
       if (!current()) return false;
@@ -542,6 +550,18 @@ export function createProjectLifecycleSlice(
       extra: structureSlicePatch(report, !!opts?.fromHistory && !opts.historyEvicted),
     });
     const recoveredUnknown = missingStructureGen === gen || rt.structureUnknownGen === gen;
+    const structuralMove =
+      Boolean(refreshed.changed) ||
+      Boolean(opts?.fromHistory) ||
+      Boolean(opts?.selectResult) ||
+      opts?.removedNodeId != null ||
+      Boolean(opts?.changedChapters && opts.changedChapters.length > 0);
+    if (structuralMove) {
+      rt.navAuthority = null;
+      if (opts?.changedChapters) {
+        for (const cid of opts.changedChapters) rt.textReadingBlockByNode.delete(cid);
+      }
+    }
     if (!opts?.recovery) {
       if (opts?.fromHistory) {
         h.syncHistoryDirty(report.undo_depth, opts.historyEvicted);
@@ -651,13 +671,15 @@ export function createProjectLifecycleSlice(
   ): Promise<boolean> => {
     // A delayed Home or Open cannot dismiss a newer task, including the
     // unsaved file list and settings of another Combine dialog.
-    const { projectGen, activeModal, pendingCombineFiles, bookshelfOpen, settingsOpen, exportPreflight, route } = get();
+    const {
+      projectGen, activeModal, pendingCombineFiles, bookshelfOpen, settingsOpen, formatGuideOpen, exportPreflight, route,
+    } = get();
     const current = () => {
       const now = get();
       return !rt.disposed && now.projectGen === projectGen && now.route === route && !now.serverStopped &&
         now.activeModal === activeModal && now.pendingCombineFiles === pendingCombineFiles &&
         now.bookshelfOpen === bookshelfOpen && now.settingsOpen === settingsOpen &&
-        now.exportPreflight === exportPreflight;
+        now.formatGuideOpen === formatGuideOpen && now.exportPreflight === exportPreflight;
     };
     // Once the engine has accepted a replacement, it must publish the matching
     // shelf id before another drop can run, even if that next file is invalid.

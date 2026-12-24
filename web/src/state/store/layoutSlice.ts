@@ -52,15 +52,28 @@ function hasUnverifiedAccentColor(patch: TypographyPatch): boolean {
   return !/^#[0-9a-fA-F]{6}$/.test(trimmed);
 }
 
-/** In manual creep the sheet pixels stay valid. Preserve findings from PDF conversion
- * while replacing the thickness-dependent measurements with the replanned book's. */
+/** In manual creep the sheet pixels stay valid under the new settings. Preserve findings from PDF
+ * conversion while replacing the thickness-dependent measurements with the replanned book's. */
 function refreshBindingWarnings(output: RenderedSheets, settings: VolumeSettingsView): RenderedSheets {
   const current = settings.compiled_structured_warnings ?? settings.structured_warnings ?? [];
   const structured = [
     ...toStructuredList(output.structured_warnings, output.warnings).filter((w) => !isPrintedBindingWarning(w)),
     ...current.filter(isPrintedBindingWarning),
   ];
-  return { ...output, structured_warnings: structured, warnings: structured.map((w) => w.message) };
+  return {
+    ...output,
+    state_version: settings.state_version,
+    structured_warnings: structured,
+    warnings: structured.map((w) => w.message),
+  };
+}
+
+/** The title page lines, the layout and the contents settings decide the printed pages, whichever
+ * write moved them. */
+function pagesMoved(before: VolumeSettingsView, after: VolumeSettingsView): boolean {
+  const pages = ({ title, subtitle, author_line, layout, toc }: VolumeSettingsView) =>
+    JSON.stringify([title, subtitle, author_line, layout, toc]);
+  return pages(before) !== pages(after);
 }
 
 function canCoalesceTypographyPatch(base: TypographyPatch, incoming: TypographyPatch): boolean {
@@ -85,13 +98,8 @@ export function createLayoutSlice(
   requireLayoutRead: StoreInternals['requireLayoutRead'];
   ensureLayoutSettings: StoreInternals['ensureLayoutSettings'];
 } {
-  // Both queues receive a complete volume. The other queue may already have
-  // published a later edit by the time this reply reaches Studio.
   const publishSettings = (volId: number, next: VolumeSettingsView) => {
-    const state = get();
-    if (state.activeVolumeId !== volId) return;
-    if (state.volumeSettings && state.volumeSettings.state_version > next.state_version) return;
-    set({ volumeSettings: h.withQueuedOptimistic(volId, next) });
+    if (get().activeVolumeId === volId) set({ volumeSettings: h.withQueuedOptimistic(volId, next) });
   };
 
   const rollbackVolumeSettings = async (
@@ -338,9 +346,25 @@ export function createLayoutSlice(
             confirmed.set(volId, updated);
 
             publishSettings(volId, updated);
-            if (prior && !impositionStateDiffers(prior, updated)) return true;
             // A Fit page follows the paper and fold, so the core may have retypeset the book.
-            const layoutMoved = !prior || JSON.stringify(prior.layout) !== JSON.stringify(updated.layout);
+            const layoutMoved = !prior || pagesMoved(prior, updated);
+            if (prior && !impositionStateDiffers(prior, updated)) {
+              // A patch that changed nothing can still be the first reply to show pages that a
+              // reset in flight has moved. Without a new version, only a queued edit differs.
+              if (layoutMoved && prior.state_version !== updated.state_version &&
+                  get().capabilities.can_preview_chapter) {
+                retireLayoutOutput(volId, 'idle');
+              }
+              return true;
+            }
+            // In manual creep a new thickness moves no ink. The core counts every commit, so a gap
+            // after the settings this write started from is a change the sheets do not show.
+            const caliperOnly =
+              acknowledged && prior?.state_version === updated.state_version - 1 &&
+              isCaliperOnlyPatch(nextPatch) && updated.imposition.creep_mode !== 'auto';
+            if (!caliperOnly && rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
+              rt.lastImposedMeta = { ...rt.lastImposedMeta, stale: true };
+            }
             // Page & Paper shows the new page itself.
             const notice = prior && get().activeModal?.kind !== 'pagePaper' && get().activeVolumeId === volId
               ? fitPageNotice(numberLabels(), prior, updated)
@@ -373,10 +397,12 @@ export function createLayoutSlice(
 
             syncCompiledPlan(updated);
 
-            if (isCaliperOnlyPatch(nextPatch) && updated.imposition.creep_mode !== 'auto') {
-              if (state.imposedOutput && !state.reimposeOwed) {
-                set({ imposedOutput: refreshBindingWarnings(state.imposedOutput, updated) });
-              }
+            // The same ink still serves the new thickness, but only if it was current before this
+            // write: another one that is still settling can have superseded it.
+            const sheets = state.imposedOutput;
+            if (caliperOnly && sheets && !state.reimposeOwed && sheets.state_version === prior.state_version &&
+                JSON.stringify(sheets.imposition) === JSON.stringify(updated.imposition)) {
+              set({ imposedOutput: refreshBindingWarnings(sheets, updated) });
               return true;
             }
 
@@ -659,6 +685,7 @@ export function createLayoutSlice(
                   get().memoryProfile,
                   get().isPdfProject,
                 );
+                if (rt.lastImposedMeta?.volumeId === volId) rt.lastImposedMeta = null;
                 set({
                   diagnostics: out.diagnostics,
                   compiledPdfBytes: out.pdfBytes,
@@ -766,12 +793,14 @@ export function createLayoutSlice(
         publishSettings(volId, updated);
         // Settings already at their default leave the book and its history as they were.
         if (before?.volume_id === volId && before.state_version === updated.state_version) return true;
-        const pageMoved = before?.volume_id !== volId ||
-          JSON.stringify(before.layout) !== JSON.stringify(updated.layout) ||
-          JSON.stringify(before.toc) !== JSON.stringify(updated.toc);
+        const pageMoved = before?.volume_id !== volId || pagesMoved(before, updated);
         const typeset = get().capabilities.can_preview_chapter;
         rt.compiledByVol.delete(volId);
-        if (pageMoved && typeset) retireLayoutOutput(volId, 'idle');
+        if (pageMoved && typeset) {
+          retireLayoutOutput(volId, 'idle');
+        } else if (rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
+          rt.lastImposedMeta = { ...rt.lastImposedMeta, stale: true };
+        }
         const inspected = await inspectAfterWrite(client, gen);
         if (gen !== get().projectGen) return false;
         if (!inspected) advanceLayoutHistory(updated.state_version);
@@ -861,6 +890,7 @@ export function createLayoutSlice(
                 get().memoryProfile,
                 get().isPdfProject,
               );
+              if (rt.lastImposedMeta?.volumeId === volId) rt.lastImposedMeta = null;
               set({
                 diagnostics: compiled.diagnostics,
                 compiledPdfBytes: compiled.pdfBytes,
@@ -868,7 +898,7 @@ export function createLayoutSlice(
                 reimposeOwed: false,
                 compileState: 'ready',
                 activeSpreadPage: nextPage,
-                volumeSettings: settings,
+                volumeSettings: h.withQueuedOptimistic(volId, settings),
               });
             } else {
               rt.compiledByVol.delete(volId);

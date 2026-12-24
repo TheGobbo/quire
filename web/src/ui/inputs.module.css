@@ -931,6 +931,11 @@
     gap: 4px;
     font-size: var(--q-text-xs);
   }
+  /* `.segRoot` outranks the icon-only inset above, so both kinds take the compact one. */
+  [data-q-slot='ribbon-toolbar'] .segRoot .segItem {
+    padding-inline: var(--q-ribbon-cmd-pad);
+    font-size: var(--q-text-xs);
+  }
   [data-q-slot='ribbon-toolbar'] .switchRow {
     gap: 4px;
     font-size: var(--q-text-xs);
@@ -952,8 +957,11 @@
   }
 }
 
-/* Ribbon segmented items match the 28px compact field row height (3px container padding each side). */
+/* Ribbon segmented items match the 28px compact field row height (3px container padding each side),
+   and fill the track when a wider field in their column stretches it. */
 [data-q-slot='ribbon-toolbar'] .segItem {
+  flex-grow: 1;
+  justify-content: center;
   min-height: 22px;
 }
 

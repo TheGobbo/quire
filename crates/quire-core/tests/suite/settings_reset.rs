@@ -92,6 +92,10 @@ fn reset(
 /// Moves every setting a fixture allows off its default. A PDF takes no typography.
 fn scramble(session: &mut QuireSession) {
     if session_is_epub(session) {
+        let fleuron = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><path d="M0 5 H20"/></svg>"#;
+        session
+            .add_custom_asset("fleuron", "image/svg+xml", fleuron.to_vec())
+            .unwrap();
         session
             .set_typography(
                 1,
@@ -108,6 +112,7 @@ fn scramble(session: &mut QuireSession) {
                     "chapter_label_text": "Book", "opening_lead_in": "words",
                     "opening_lead_in_words": 4, "opening_lead_in_style": "uppercase",
                     "chapter_ornament_gap_mm": 5, "chapter_after_space_mm": 9,
+                    "chapter_heading_ornament_asset": "fleuron",
                     "chapter_heading_ornament_position": "above",
                     "chapter_heading_ornament_height_mm": 12,
                     "chapter_heading_ornament_opacity": 0.5, "include_title_page": false,
@@ -117,7 +122,14 @@ fn scramble(session: &mut QuireSession) {
                     "running_head_italic": false, "running_head_tracking_em": 0.1,
                     "running_head_recto": "book",
                     "toc": { "enabled": true, "title": "Index", "style": "compact", "depth": 3 },
-                    "scene_break_glyph": "~", "scene_break_height_mm": 9,
+                    "scene_break_glyph": "~", "scene_break_asset": "fleuron",
+                    "scene_break_height_mm": 9,
+                    "title_page_ornament": { "asset": "fleuron", "show_rule": true },
+                    "divider_ornament": {
+                        "asset": "fleuron", "position": "above", "height_mm": 20,
+                        "opacity": 0.5, "gap_mm": 9, "show_rule": false
+                    },
+                    "end_page_ornament": { "position": "behind", "gap_mm": 4 },
                     "include_end_page": true,
                     "drop_cap": { "mode": "typographic", "lines": 3, "gap_mm": 1 }
                 }"##,
@@ -628,6 +640,37 @@ fn a_reset_refuses_unknown_unresettable_partial_and_pdf_typography_fields() {
         result.err().map(|e| e.code()),
         "reset and set refuse a PDF alike"
     );
+}
+
+/// Studio reads the gap between two versions to tell whether another write came between them.
+#[test]
+fn an_accepted_settings_write_counts_as_one_version_and_an_unchanged_one_as_none() {
+    for (name, mut session) in fixtures() {
+        let check = |session: &mut QuireSession, what: &str, advance: u64| {
+            let before = view(session).state_version;
+            let after = match what {
+                "paper" => {
+                    session.set_imposition(1, imposition(json!({ "paper_caliper_mm": 0.21 })))
+                }
+                // A Fit page follows the sheet, so this one can typeset the book again.
+                "sheet" => session.set_imposition(1, sheet(330.0, 483.0, "folio")),
+                "body" => session.set_typography(1, typography(json!({ "font_size_pt": 9.5 }))),
+                _ => reset(session, &[], &["paper_caliper_mm"]),
+            }
+            .unwrap_or_else(|e| panic!("{name}: {what}: {e}"));
+            assert_eq!(after.state_version, before + advance, "{name}: {what}");
+            assert_eq!(view(session).state_version, after.state_version);
+        };
+        let typeset = session_is_epub(&session);
+        for what in ["paper", "sheet", "body", "reset"] {
+            if what == "body" && !typeset {
+                continue;
+            }
+            for advance in [1, 0] {
+                check(&mut session, what, advance);
+            }
+        }
+    }
 }
 
 #[test]

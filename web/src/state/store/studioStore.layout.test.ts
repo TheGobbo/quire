@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   BeforeCommandError,
   QuireError,
+  type ImposedOutput,
+  type QuireClient,
   type SettingResetFields,
   type StructuredWarning,
   type TypographyPatch,
@@ -11,8 +13,10 @@ import { decodeOutputSide } from '@/features/canvas/spreadMath';
 import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from './createStudioStore';
 import { applyOptimisticImposition, applyOptimisticTypography, isImposedViewCurrent, selectCurrentSheets } from './helpers';
-import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from './testFixtures';
+import { renderedSheets } from './renderedSheets';
+import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic, makeTestVolumeSettings } from './testFixtures';
 import { answerPrintCheck, createMockClient, makeEpubReport, makeFile } from './testHarness';
+import type { StudioStore } from './types';
 
 async function openImposeOptions() {
   let settings = makeTestVolumeSettings();
@@ -53,6 +57,84 @@ async function openTypographyQueue(refuse: (patch: TypographyPatch) => boolean |
   const edit = (patch: TypographyPatch) => state().updateTypography(patch, false);
   return { ...ctx, calls, applied, edit, saved: () => saved };
 }
+
+/** Two books with one-sided sheets on screen, in an engine that versions every write as the core does. */
+async function openVersionedBook() {
+  let saved: VolumeSettingsView = {
+    ...applyOptimisticImposition(makeTestVolumeSettings(), { duplex_mode: 'fronts_only' }),
+    non_default: { typography: ['font_size_pt'], imposition: ['duplex_mode'] },
+  };
+  const commit = (next: VolumeSettingsView) => {
+    saved = { ...next, state_version: saved.state_version + 1 };
+    return saved;
+  };
+  // A patch that changes nothing commits nothing, but its reply still carries the live settings.
+  const write = (volume_id: number, next: VolumeSettingsView) =>
+    ({ ...(JSON.stringify(next) === JSON.stringify(saved) ? saved : commit(next)), volume_id });
+  const report = makeEpubReport();
+  report.volumes = [1, 2].map((id) => ({
+    ...report.volumes[0]!, volume_id: id, first_node: id, last_node: id, node_ids: [id],
+  }));
+  const client = createMockClient({
+    importManuscript: async () => report,
+    inspectStructure: vi.fn(async () => ({ ...report, state_version: saved.state_version })),
+    checkLibrary: vi.fn(async () => undefined),
+    getVolumeSettings: vi.fn(async (volume_id) => ({ ...saved, volume_id })),
+    setTypography: vi.fn(async (volume_id, patch) => write(volume_id, applyOptimisticTypography(saved, patch))),
+    setImposition: async (volume_id, patch) => write(volume_id, applyOptimisticImposition(saved, patch)),
+    resetSettings: vi.fn(async (volume_id, { typography, imposition }) => {
+      const page = typography?.length ? applyOptimisticTypography(saved, { font_size_pt: 10 }) : saved;
+      return write(volume_id, imposition?.length ? applyOptimisticImposition(page, { duplex_mode: 'duplex' }) : page);
+    }),
+    configureImage: async () => {
+      commit(saved);
+      return { ...makeTestImageDiagnostic(), caption_override: null };
+    },
+    nudgeTrailingPages: async ({ volumeId }) => ({
+      dry_run: false, volume_id: volumeId, state_version: commit(saved).state_version,
+      before_pages: 8, after_pages: 8, before_sheets: 2, after_sheets: 2,
+      before_short_trailing: 1, after_short_trailing: 0,
+      actions: [{
+        node_id: 1, title: 'Chapter 1', before_trailing_lines: 2,
+        leading_delta_pt: -0.5, tracking_em: 0, resolved: true,
+      }],
+    }),
+    // The ink names the pass it was rendered for.
+    imposePdf: vi.fn(async () => ({
+      pdfBytes: new TextEncoder().encode(saved.imposition.duplex_mode), warnings: [], plan: BASE_SIGNATURE_PLAN,
+    })),
+  });
+  const triggerDownload = vi.fn();
+  const handle = createStudioStore({
+    createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload,
+  });
+  const state = handle.store.getState;
+  await state().connectClient();
+  await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+  state().setRibbonTab('print');
+  await state().imposeActiveVolume();
+  return { handle, client, state, triggerDownload, saved: () => saved };
+}
+
+/** Keeps back a reply the engine already computed, the way Local Native can deliver it after later ones. */
+function holdReply<A extends unknown[], R>(call: (...args: A) => Promise<R>, skip = 0) {
+  const action = vi.mocked(call);
+  const answer = action.getMockImplementation()!;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  for (let i = 0; i < skip; i += 1) action.mockImplementationOnce(answer);
+  action.mockImplementationOnce(async (...args) => {
+    const reply = await answer(...args);
+    enter();
+    await released;
+    return reply;
+  });
+  return { entered, release };
+}
+
+const inkedPass = (sheets?: ImposedOutput | null) => sheets && new TextDecoder().decode(sheets.pdfBytes);
 
 describe('Output tracks the accepted book revision', () => {
   it.each([1, undefined])('only retires submitted override fields when clearing %s', async (nodeId) => {
@@ -496,6 +578,269 @@ describe('Output tracks the accepted book revision', () => {
     }
   });
 
+  it('imposes on the first request after an illustration edit leaves the shown settings behind', async () => {
+    const { handle, state, saved } = await openVersionedBook();
+    try {
+      expect(await state().configureImage('figure.png', { grayscale: true })).toBe(true);
+      expect(state().volumeSettings?.state_version).toBeLessThan(saved().state_version);
+      const sheets = await state().imposeActiveVolume();
+      expect(sheets?.state_version).toBe(saved().state_version);
+      expect(selectCurrentSheets(state())).toBe(sheets);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('renders an export again when a reset supersedes the sheets that finished while it waited', async () => {
+    const { handle, client, state, triggerDownload } = await openVersionedBook();
+    const library = holdReply(client.checkLibrary!);
+    const report = holdReply(client.inspectStructure, 1);
+    try {
+      expect(await state().updateImposition({ fold_marks: false })).toBe(true);
+      const exporting = state().requestExportPdf('imposed');
+      await library.entered;
+      await vi.waitFor(() => expect(inkedPass(selectCurrentSheets(state()))).toBe('fronts_only'));
+
+      const resetting = state().resetSettings({ imposition: ['duplex_mode'] });
+      await report.entered;
+      expect(state().volumeSettings?.imposition.duplex_mode).toBe('duplex');
+      library.release();
+      await exporting;
+      await answerPrintCheck(state);
+      expect(triggerDownload.mock.calls.map(([bytes]) => new TextDecoder().decode(bytes))).toEqual(['duplex']);
+
+      report.release();
+      expect(await resetting).toBe(true);
+    } finally {
+      library.release();
+      report.release();
+      handle.dispose();
+    }
+  });
+
+  it('refuses to download confirmed sheets that a reset superseded', async () => {
+    const { handle, client, state, triggerDownload } = await openVersionedBook();
+    const report = holdReply(client.inspectStructure);
+    try {
+      await state().requestExportPdf('imposed');
+      expect(inkedPass(state().exportPreflight?.imposed?.output)).toBe('fronts_only');
+      const resetting = state().resetSettings({ imposition: ['duplex_mode'] });
+      await report.entered;
+      await state().confirmExportPreflight();
+      expect(triggerDownload).not.toHaveBeenCalled();
+      expect(state().exportPreflight).toBeNull();
+      expect(state().toasts.map((toast) => toast.message)).toContain(defaultTranslator.t('toast.exportInterrupted'));
+
+      report.release();
+      expect(await resetting).toBe(true);
+    } finally {
+      report.release();
+      handle.dispose();
+    }
+  });
+
+  it('keeps superseded sheets out of date through a paper thickness write', async () => {
+    const { handle, client, state } = await openVersionedBook();
+    const report = holdReply(client.inspectStructure);
+    try {
+      const resetting = state().resetSettings({ imposition: ['duplex_mode'] });
+      await report.entered;
+      expect(await state().updateImposition({ paper_caliper_mm: 0.2 })).toBe(true);
+      expect(inkedPass(state().imposedOutput)).toBe('fronts_only');
+      expect(selectCurrentSheets(state())).toBeNull();
+
+      report.release();
+      expect(await resetting).toBe(true);
+      await vi.waitFor(() => expect(inkedPass(selectCurrentSheets(state()))).toBe('duplex'));
+    } finally {
+      report.release();
+      handle.dispose();
+    }
+  });
+
+  const retired = { diagnostics: null, compiledPdfBytes: null, imposedOutput: null, compileState: 'idle' };
+  it.each<[string, (c: QuireClient) => ReturnType<typeof holdReply>, (s: StudioStore) => Promise<boolean>, object]>([
+    // Pages measured for the old layout go with the first reply that shows the new one.
+    ['a typography reset', (c) => holdReply(c.resetSettings),
+      (s) => s.resetSettings({ typography: ['font_size_pt'] }), retired],
+    // Studio already shows the typed title, so only the edit's own reply can retire its pages.
+    ['a title edit', (c) => holdReply(c.setTypography),
+      (s) => s.updateTypography({ title: 'Second printing' }, false), {}],
+  ])('never brings back sheets that %s superseded before its reply', async (_, hold, start, onFirstReply) => {
+    const { handle, client, state, saved } = await openVersionedBook();
+    const late = hold(client);
+    try {
+      const old = selectCurrentSheets(state())!;
+      const { fold_marks } = old.imposition;
+      const writing = start(state());
+      await late.entered;
+      expect(saved().state_version).toBeGreaterThan(old.state_version);
+
+      // Toggled twice in Impose Options, the setting ends where it was. The write changes nothing,
+      // and its reply is the first to carry the superseding version.
+      state().setImposeOptionsOpen(true);
+      state().stageImposition({ fold_marks: !fold_marks });
+      state().stageImposition({ fold_marks });
+      state().setImposeOptionsOpen(false);
+      await vi.waitFor(() => expect(state().impositionPending).toBe(false));
+      expect(state().volumeSettings?.state_version).toBe(saved().state_version);
+      expect(selectCurrentSheets(state())).toBeNull();
+      expect(state()).toMatchObject(onFirstReply);
+
+      expect(await state().updateImposition({ paper_caliper_mm: 0.2 })).toBe(true);
+      expect(state().volumeSettings?.paper_caliper_mm).toBe(0.2);
+      expect(selectCurrentSheets(state())).toBeNull();
+      expect(state()).toMatchObject(onFirstReply);
+
+      late.release();
+      expect(await writing).toBe(true);
+      expect(state()).toMatchObject(retired);
+      const sheets = await state().imposeActiveVolume();
+      expect(sheets?.state_version).toBe(saved().state_version);
+      expect(selectCurrentSheets(state())).toBe(sheets);
+    } finally {
+      late.release();
+      handle.dispose();
+    }
+  });
+
+  it.each<[string, TypographyPatch]>([
+    ['a body size', { font_size_pt: 12 }],
+    ['a title', { title: 'Second printing' }],
+  ])('leaves the sheets out of date when a thickness write answers before %s edit the engine took first', async (_, patch) => {
+    const { handle, client, state, saved } = await openVersionedBook();
+    const late = holdReply(client.setTypography);
+    try {
+      const old = selectCurrentSheets(state())!;
+      const writing = state().updateTypography(patch, false);
+      await late.entered;
+
+      expect(await state().updateImposition({ paper_caliper_mm: 0.2 })).toBe(true);
+      expect(saved().state_version).toBe(old.state_version + 2);
+      expect(state().volumeSettings).toMatchObject({
+        state_version: saved().state_version, paper_caliper_mm: 0.2,
+      });
+      expect(selectCurrentSheets(state())).toBeNull();
+
+      late.release();
+      expect(await writing).toBe(true);
+      expect(state()).toMatchObject(retired);
+      const sheets = await state().imposeActiveVolume();
+      expect(sheets?.state_version).toBe(saved().state_version);
+      expect(selectCurrentSheets(state())).toBe(sheets);
+    } finally {
+      late.release();
+      handle.dispose();
+    }
+  });
+
+  it.each<[string, boolean, (c: QuireClient) => Promise<unknown>]>([
+    // The other client writes through the same engine, and this store never hears of it.
+    ['another client changed the book first', true, (c) => c.configureImage('figure.png', { grayscale: true })],
+    ['its reply went missing', false, async (c) => {
+      const write = c.setImposition;
+      vi.spyOn(c, 'setImposition').mockImplementationOnce(async (...args) => {
+        await write(...args);
+        throw new QuireError('offline', 'network_error');
+      });
+    }],
+  ])('imposes again for a thickness write when %s', async (_, accepted, interfere) => {
+    const { handle, client, state, saved } = await openVersionedBook();
+    try {
+      const old = selectCurrentSheets(state())!;
+      await interfere(client);
+      expect(await state().updateImposition({ paper_caliper_mm: 0.2 })).toBe(accepted);
+      expect(state().volumeSettings).toMatchObject({
+        state_version: saved().state_version, paper_caliper_mm: 0.2,
+      });
+      expect(state().imposedOutput?.state_version).toBe(old.state_version);
+      expect(selectCurrentSheets(state())).toBeNull();
+
+      await vi.waitFor(() => expect(selectCurrentSheets(state())?.state_version).toBe(saved().state_version));
+      expect(client.imposePdf).toHaveBeenCalledTimes(2);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  // The title page prints these lines, so they move the pages as much as the layout does.
+  it.each(['title', 'subtitle', 'author_line'] as const)('retires the pages once a print write shows another %s', async (line) => {
+    const { handle, client, state } = await openVersionedBook();
+    try {
+      await client.setTypography(1, { [line]: 'Second printing' });
+      expect(await state().updateImposition({ paper_caliper_mm: 0.2 })).toBe(true);
+      expect(state().volumeSettings?.[line]).toBe('Second printing');
+      expect(state()).toMatchObject(retired);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps the sheets when an unchanged write answers before the engine refuses a queued edit', async () => {
+    const { handle, client, state } = await openVersionedBook();
+    let refuse!: () => void;
+    const refused = new Promise<void>((resolve) => { refuse = resolve; });
+    vi.mocked(client.setTypography).mockImplementationOnce(async () => {
+      await refused;
+      throw new QuireError('Rejected setting', 'invalid_input');
+    });
+    try {
+      const sheets = selectCurrentSheets(state())!;
+      const editing = state().updateTypography({ font_size_pt: 99 }, false);
+      expect(state().volumeSettings?.layout.font_size_pt).toBe(99);
+      expect(await state().updateImposition({ fold_marks: sheets.imposition.fold_marks })).toBe(true);
+      expect(selectCurrentSheets(state())).toBe(sheets);
+      refuse();
+      expect(await editing).toBe(false);
+      expect(selectCurrentSheets(state())).toBe(sheets);
+    } finally {
+      refuse();
+      handle.dispose();
+    }
+  });
+
+  const edit = (s: StudioStore) => s.updateImposition({ duplex_mode: 'duplex' });
+  const reset = (s: StudioStore) => s.resetSettings({ imposition: ['duplex_mode'] });
+  it.each<[string, number, (s: StudioStore) => Promise<unknown>, (s: StudioStore) => Promise<boolean>]>([
+    ['a book switch', 1, (s) => s.selectVolume(2), edit],
+    ['an imposition', 0, async (s) => {
+      await s.configureImage('figure.png', { grayscale: true });
+      return s.imposeActiveVolume();
+    }, reset],
+    ['a recompile', 0, (s) => s.updateTypography({ font_size_pt: 12 }, false, { recompileIfCompiled: true }), edit],
+    ['a short page fix', 0, (s) => s.nudgeTrailingPages({
+      maxLeadingDeltaPt: 0.5, maxTrackingEm: 0.01, dryRun: false,
+    }), edit],
+    ['an opened PDF', 0, (s) => s.importPdf(makeFile('book.pdf', '%PDF-1.7\n')), edit],
+    ['an opened manuscript', 0, (s) => s.importManuscript(makeFile('next.epub', [0x50, 0x4b, 0x03, 0x04])), edit],
+  ])('never rolls a saved setting back to an older read by %s', async (_, earlierReads, start, write) => {
+    const { handle, client, state, saved } = await openVersionedBook();
+    const read = holdReply(client.getVolumeSettings, earlierReads);
+    let report: ReturnType<typeof holdReply> | undefined;
+    try {
+      const started = start(state());
+      await read.entered;
+      report = holdReply(client.inspectStructure);
+      const writing = write(state());
+      await report.entered;
+      const current = { state_version: saved().state_version, imposition: { duplex_mode: 'duplex' } };
+      expect(state().volumeSettings).toMatchObject(current);
+
+      read.release();
+      await started;
+      expect(state().volumeSettings).toMatchObject(current);
+      expect(state().imposedOutput?.imposition.duplex_mode ?? 'duplex').toBe('duplex');
+      expect(inkedPass(state().imposedOutput) ?? 'duplex').toBe('duplex');
+
+      report.release();
+      expect(await writing).toBe(true);
+      expect(state().volumeSettings).toMatchObject(current);
+    } finally {
+      read.release();
+      report?.release();
+      handle.dispose();
+    }
+  });
 });
 
 describe('Dialogs that change the sheets', () => {
@@ -1704,18 +2049,18 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     const pdfBytes = new Uint8Array([37, 80, 68, 70]);
     try {
       handle.store.setState({
-        imposedOutput: {
-          imposition: state().volumeSettings!.imposition,
-          imposition_summary: state().volumeSettings!.imposition_summary,
+        imposedOutput: renderedSheets(state().volumeSettings!, {
           pdfBytes, warnings: [stamp.message, '42.4'], structured_warnings: [stamp, spine(42.4)],
-        },
+        }),
       });
       for (const [caliper, warnings] of [[0.39, [spine(41.3)]], [0.1, []]] as const) {
+        const { volumeSettings } = state();
         vi.mocked(client.setImposition).mockResolvedValueOnce({
-          ...state().volumeSettings!, paper_caliper_mm: caliper, compiled_structured_warnings: [...warnings],
+          ...volumeSettings!, state_version: volumeSettings!.state_version + 1,
+          paper_caliper_mm: caliper, compiled_structured_warnings: [...warnings],
         });
         expect(await state().updateImposition({ paper_caliper_mm: caliper })).toBe(true);
-        expect(state().imposedOutput?.pdfBytes).toBe(pdfBytes);
+        expect(selectCurrentSheets(state())?.pdfBytes).toBe(pdfBytes);
         expect(state().imposedOutput?.structured_warnings).toEqual([stamp, ...warnings]);
         expect(state().imposedOutput?.warnings).toEqual([stamp, ...warnings].map((w) => w.message));
         expect(state().reimposeOwed).toBe(false);
@@ -1734,6 +2079,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
         setImposition: vi.fn(async (_volId, patch) => {
           settings = {
             ...settings,
+            state_version: settings.state_version + 1,
             paper_caliper_mm: patch.paper_caliper_mm ?? settings.paper_caliper_mm,
             imposition: {
               ...settings.imposition,
@@ -1760,13 +2106,11 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
 
       // Simulate an already-imposed Sheets view.
       store.setState({
-        imposedOutput: {
-          imposition: settings.imposition,
-          imposition_summary: settings.imposition_summary,
+        imposedOutput: renderedSheets(settings, {
           pdfBytes: new Uint8Array([37, 80, 68, 70]),
           outputPdfPages: 4,
           warnings: [],
-        },
+        }),
       });
 
       // Manual mode: caliper-only patch must NOT schedule a re-impose.

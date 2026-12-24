@@ -9,12 +9,14 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use zip::ZipArchive;
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 use quire_core::importer::outline::emit_structure_decision_warnings;
 use quire_core::importer::zip_io::{
     ZipIndex, has_zip_magic, read_zip_string, sanitized_filename_stem,
 };
-use quire_core::importer::{ImportContext, ImportError, ImportStructureReason, Importer, ReadSeek};
+use quire_core::importer::{
+    ImportContext, ImportError, ImportStructureReason, Importer, ReadSeek, report_binding_conflict,
+};
 use quire_core::model::{
     AssetStore, PageDirection, SourceFormat, SourceWritingMode, Work, WorkMetadata, is_rtl_language,
 };
@@ -188,7 +190,7 @@ impl DocxImporter {
                         ctx.zip_budget,
                         ctx.warnings,
                     )?;
-                    parse_numbering_xml(&xml, &num_path, ctx.content_budget)?
+                    parse_numbering_xml(&xml, &num_path, &styles, ctx.content_budget)?
                 } else {
                     NumberingTable::default()
                 }
@@ -285,7 +287,7 @@ impl DocxImporter {
                     ctx.zip_budget,
                     ctx.warnings,
                 )?;
-                if header_footer_has_content(&xml, &hf_path, ctx.content_budget)? {
+                if header_footer_has_content(&xml, &hf_path, &styles, ctx.content_budget)? {
                     headers_footers_count = headers_footers_count.saturating_add(1);
                 }
             }
@@ -352,133 +354,177 @@ impl DocxImporter {
         if let Some((truncated, orig_len)) = truncate_title(&work_title) {
             work_title = truncated;
             ctx.warnings
-                .push_structured_summary(StructuredWarning::import_title_truncated(
-                    orig_len,
-                    MAX_TITLE_CHARS,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::EpubTitleTruncated {
+                        original_len: orig_len,
+                        max_len: MAX_TITLE_CHARS,
+                    },
                 ));
         }
 
         // 12. Emit explicit deduplicated dropped/flattened diagnostics (zero silent text loss).
         if has_vba {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_macros_ignored());
+                .push_structured_summary(StructuredWarning::from(WarningDetail::DocxMacrosIgnored));
         }
         if stats.track_insertions > 0 || stats.track_deletions > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_track_changes_resolved(
-                    stats.track_insertions,
-                    stats.track_deletions,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxTrackChangesResolved {
+                        insertions: stats.track_insertions,
+                        deletions: stats.track_deletions,
+                    },
                 ));
         }
         if comments_count > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_comments_omitted(comments_count));
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxCommentsOmitted {
+                        count: comments_count,
+                    },
+                ));
         }
         if headers_footers_count > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_headers_footers_omitted(
-                    headers_footers_count,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxHeadersFootersOmitted {
+                        count: headers_footers_count,
+                    },
                 ));
         }
         if stats.fields_omitted > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_fields_omitted(
-                    stats.fields_omitted,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxFieldsOmitted {
+                        count: stats.fields_omitted,
+                    },
                 ));
         }
         if stats.fields_flattened > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_fields_flattened(
-                    stats.fields_flattened,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxFieldsFlattened {
+                        count: stats.fields_flattened,
+                    },
                 ));
         }
         if stats.links_stripped > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_links_stripped(
-                    stats.links_stripped,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxLinksStripped {
+                        count: stats.links_stripped,
+                    },
                 ));
         }
         if stats.hidden_text_omitted > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_hidden_text_omitted(
-                    stats.hidden_text_omitted,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxHiddenTextOmitted {
+                        count: stats.hidden_text_omitted,
+                    },
                 ));
         }
         if stats.drop_caps_flattened > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_drop_caps_flattened(
-                    stats.drop_caps_flattened,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxDropCapsFlattened {
+                        count: stats.drop_caps_flattened,
+                    },
                 ));
         }
         if stats.bidi_overrides_flattened > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_bidi_overrides_flattened(
-                    stats.bidi_overrides_flattened,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxBidiOverridesFlattened {
+                        count: stats.bidi_overrides_flattened,
+                    },
                 ));
         }
         if stats.text_casing_flattened > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_text_casing_flattened(
-                    stats.text_casing_flattened,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxTextCasingFlattened {
+                        count: stats.text_casing_flattened,
+                    },
                 ));
         }
         if stats.symbols_omitted > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_symbols_omitted(
-                    stats.symbols_omitted,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxSymbolsOmitted {
+                        count: stats.symbols_omitted,
+                    },
                 ));
         }
         if stats.text_boxes_dropped > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_text_boxes_dropped(
-                    stats.text_boxes_dropped,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxTextBoxesDropped {
+                        count: stats.text_boxes_dropped,
+                    },
                 ));
         }
         if stats.shapes_omitted > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_shapes_omitted(
-                    stats.shapes_omitted,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxShapesOmitted {
+                        count: stats.shapes_omitted,
+                    },
                 ));
         }
         if stats.equations_flattened > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_equations_flattened(
-                    stats.equations_flattened,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxEquationsFlattened {
+                        count: stats.equations_flattened,
+                    },
                 ));
         }
         if stats.floating_images_inlined > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_floating_images_inlined(
-                    stats.floating_images_inlined,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxFloatingImagesInlined {
+                        count: stats.floating_images_inlined,
+                    },
                 ));
         }
-        if stats.unsupported_media_count > 0 {
+        if stats.unsupported_media.count > 0 {
             let formats = stats
-                .unsupported_media_formats
+                .unsupported_media
+                .formats
                 .into_iter()
                 .collect::<Vec<_>>()
                 .join(", ");
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_unsupported_media(
-                    formats,
-                    stats.unsupported_media_count,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxUnsupportedMedia {
+                        formats,
+                        count: stats.unsupported_media.count,
+                    },
                 ));
         }
         if stats.complex_tables_simplified > 0 {
-            ctx.warnings.push_structured_summary(
-                StructuredWarning::docx_complex_tables_simplified(stats.complex_tables_simplified),
-            );
+            ctx.warnings
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxComplexTablesSimplified {
+                        count: stats.complex_tables_simplified,
+                    },
+                ));
         }
         if stats.nested_lists_flattened > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_nested_lists_flattened(
-                    stats.nested_lists_flattened,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxNestedListsFlattened {
+                        count: stats.nested_lists_flattened,
+                    },
                 ));
         }
         if stats.strikethrough_flattened > 0 {
             ctx.warnings
-                .push_structured_summary(StructuredWarning::docx_strikethrough_flattened(
-                    stats.strikethrough_flattened,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::DocxStrikethroughFlattened {
+                        count: stats.strikethrough_flattened,
+                    },
                 ));
         }
         emit_structure_decision_warnings(
@@ -495,10 +541,10 @@ impl DocxImporter {
         } else {
             None
         };
-        let source_page_direction = if stats.sect_vertical_rl || stats.sect_rtl_gutter || is_rtl {
-            Some(PageDirection::Rtl)
-        } else {
-            None
+        let source_page_direction = match stats.sect_rtl_gutter {
+            Some(true) => Some(PageDirection::Rtl),
+            Some(false) => Some(PageDirection::Ltr),
+            None => (stats.sect_vertical_rl || is_rtl).then_some(PageDirection::Rtl),
         };
 
         let work = Work {
@@ -516,6 +562,7 @@ impl DocxImporter {
             structure_decision: Some(Box::new(built.decision)),
             ..Work::default()
         };
+        report_binding_conflict(&work, ctx.warnings);
         Ok(work)
     }
 }

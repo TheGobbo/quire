@@ -5,7 +5,7 @@ use base64::Engine as _;
 use unicode_normalization::UnicodeNormalization;
 use zip::ZipArchive;
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::images::{
     ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, manuscript_image, sanitize_mime_essence,
     sanitize_mime_type,
@@ -563,11 +563,14 @@ struct ZipEntryRef {
     central_header_start: u64,
 }
 
-/// Pre-indexed ZIP entries mapping canonical NFC normalized paths to the LAST physical
-/// central-directory occurrence (`central_header_start`), resolving `./`, `..`, and Unicode
-/// NFC/NFD aliases consistently without relying on deduplicated raw-name iteration order.
+/// Pre-indexed ZIP entries preserving exact normalized members (preferring the LAST physical
+/// central-directory occurrence by `central_header_start`) while falling back to Unicode NFC
+/// aliases when no exact member spelling matches.
 pub struct ZipIndex {
-    entries: HashMap<String, ZipEntryRef>,
+    exact: HashMap<String, ZipEntryRef>,
+    /// Populated only for entries whose NFC form differs from their normalized path (e.g. NFD or
+    /// compatibility code points like U+212A Kelvin Sign), keeping ASCII-only archives zero-cost.
+    by_nfc: HashMap<String, ZipEntryRef>,
 }
 
 impl ZipIndex {
@@ -585,7 +588,8 @@ impl ZipIndex {
                 ),
             ));
         }
-        let mut entries: HashMap<String, ZipEntryRef> = HashMap::with_capacity(archive.len());
+        let mut exact: HashMap<String, ZipEntryRef> = HashMap::with_capacity(archive.len());
+        let mut by_nfc: HashMap<String, ZipEntryRef> = HashMap::new();
         let mut warned_dups: HashSet<String> = HashSet::new();
         for idx in 0..archive.len() {
             let Some(Ok(name_cow)) = archive.name_for_index(idx) else {
@@ -608,42 +612,63 @@ impl ZipIndex {
                 .by_index_data(idx)
                 .map(|entry| entry.central_header_start())
                 .unwrap_or(idx as u64);
-            let normalized = normalize_path_cow(&raw_name);
-            let canonical: String = if normalized.is_ascii() {
-                normalized.into_owned()
+            let normalized = normalize_path_cow(&raw_name).into_owned();
+            let nfc_alias = if normalized.is_ascii() {
+                None
             } else {
-                normalized.nfc().collect()
+                let nfc: String = normalized.nfc().collect();
+                (nfc != normalized).then_some(nfc)
             };
             let candidate = ZipEntryRef {
                 index: idx,
                 raw_name,
                 central_header_start,
             };
-            match entries.get_mut(&canonical) {
-                None => {
-                    entries.insert(canonical, candidate);
-                }
-                Some(existing) => {
-                    if warned_dups.insert(canonical) {
-                        let display =
-                            if candidate.central_header_start >= existing.central_header_start {
-                                &candidate.raw_name
-                            } else {
-                                &existing.raw_name
-                            };
-                        warnings.push_structured_with(|| {
-                            StructuredWarning::archive_duplicate_entry(
-                                short_path(display).into_owned(),
-                            )
-                        });
+            let nfc_key = nfc_alias.as_deref().unwrap_or(&normalized);
+            let prior = exact
+                .get(&normalized)
+                .or_else(|| exact.get(nfc_key))
+                .or_else(|| by_nfc.get(nfc_key));
+            if let Some(existing) = prior
+                && warned_dups.insert(nfc_key.to_owned())
+            {
+                let display = if candidate.central_header_start >= existing.central_header_start {
+                    &candidate.raw_name
+                } else {
+                    &existing.raw_name
+                };
+                warnings.push_structured_with(|| {
+                    StructuredWarning::from(WarningDetail::ArchiveDuplicateEntry {
+                        entry: short_path(display).into_owned(),
+                    })
+                });
+            }
+            if let Some(nfc_str) = nfc_alias {
+                match by_nfc.get_mut(&nfc_str) {
+                    None => {
+                        by_nfc.insert(nfc_str, candidate.clone());
                     }
-                    if candidate.central_header_start >= existing.central_header_start {
-                        *existing = candidate;
+                    Some(existing)
+                        if candidate.central_header_start >= existing.central_header_start =>
+                    {
+                        *existing = candidate.clone();
                     }
+                    Some(_) => {}
                 }
             }
+            match exact.get_mut(&normalized) {
+                None => {
+                    exact.insert(normalized, candidate);
+                }
+                Some(existing)
+                    if candidate.central_header_start >= existing.central_header_start =>
+                {
+                    *existing = candidate;
+                }
+                Some(_) => {}
+            }
         }
-        Ok(Self { entries })
+        Ok(Self { exact, by_nfc })
     }
 
     fn resolve_entry(&self, normalized_path: &str) -> Option<&ZipEntryRef> {
@@ -652,16 +677,16 @@ impl ZipIndex {
         if normalized_path.len() > MAX_IMPORT_PATH_BYTES * 4 {
             return None;
         }
-        if let Some(hit) = self.entries.get(normalized_path) {
+        if let Some(hit) = self.exact.get(normalized_path) {
             return Some(hit);
         }
         if normalized_path.is_ascii() {
-            return None;
+            return self.by_nfc.get(normalized_path);
         }
         // Handles both non-ASCII NFD->NFC aliases and non-ASCII characters whose NFC form is pure
         // ASCII (such as U+212A Kelvin Sign `K` -> ASCII `K`).
         let key: String = normalized_path.nfc().collect();
-        self.entries.get(&key)
+        self.exact.get(&key).or_else(|| self.by_nfc.get(&key))
     }
 
     pub fn resolve<'a>(&'a self, normalized_path: &'a str) -> Option<&'a str> {
@@ -671,6 +696,17 @@ impl ZipIndex {
 
     pub fn resolve_index(&self, normalized_path: &str) -> Option<usize> {
         self.resolve_entry(normalized_path).map(|entry| entry.index)
+    }
+
+    /// The one name of the archive member that `normalized_path` reaches, with `/` between its
+    /// parts: links that spell the member in another Unicode form get the same name, so the name
+    /// can be the key of a table. A path that reaches no member keeps its own.
+    pub fn canonical_path(&self, normalized_path: String) -> String {
+        let member = self
+            .resolve(&normalized_path)
+            .filter(|member| *member != normalized_path)
+            .map(normalize_path);
+        member.unwrap_or(normalized_path)
     }
 }
 
@@ -831,7 +867,9 @@ pub fn decode_xml_bytes_owned(raw: Vec<u8>, path: &str, warnings: &mut ImportWar
         Err(err) => {
             let bytes = err.into_bytes();
             warnings.push_structured_with(|| {
-                StructuredWarning::import_legacy_encoding(short_path(path).into_owned())
+                StructuredWarning::from(WarningDetail::EpubLegacyEncoding {
+                    path: short_path(path).into_owned(),
+                })
             });
             decode_windows_1252(&bytes)
         }
@@ -858,7 +896,9 @@ pub fn decode_xml_bytes(raw: &[u8], path: &str, warnings: &mut ImportWarningLog)
     }
     // 4) Non-UTF-8 legacy single-byte encoding (Latin-1 / Windows-1252) -> decode cleanly + warn
     warnings.push_structured_with(|| {
-        StructuredWarning::import_legacy_encoding(short_path(path).into_owned())
+        StructuredWarning::from(WarningDetail::EpubLegacyEncoding {
+            path: short_path(path).into_owned(),
+        })
     });
     decode_windows_1252(body)
 }
@@ -1567,6 +1607,36 @@ mod tests {
         assert!(index.resolve(&huge_non_ascii).is_none());
     }
 
+    /// Every spelling of a member has the name of the member, and a name stays as it is when it is
+    /// looked up again, so it can be a key.
+    #[test]
+    fn every_spelling_of_a_member_has_one_canonical_path() {
+        const NFC: &str = "OEBPS/n\u{f3}tas.xhtml";
+        const NFD: &str = "OEBPS/no\u{301}tas.xhtml";
+        let canonical = |members: &[&str], path: &str| {
+            let entries: Vec<_> = members
+                .iter()
+                .map(|name| (*name, &b"x"[..], zip::CompressionMethod::Stored))
+                .collect();
+            let archive = ZipArchive::new(Cursor::new(make_zip(&entries))).unwrap();
+            let index = ZipIndex::build(&archive, &mut ImportWarningLog::new()).unwrap();
+            let name = index.canonical_path(path.to_string());
+            assert_eq!(index.canonical_path(name.clone()), name);
+            name
+        };
+        for member in [NFC, NFD] {
+            assert_eq!(canonical(&[member], NFC), member);
+            assert_eq!(canonical(&[member], NFD), member);
+            // Two members are two files, each under its own name.
+            assert_eq!(canonical(&[NFC, NFD], member), member);
+        }
+        assert_eq!(
+            canonical(&["OEBPS\\a.xhtml"], "OEBPS/a.xhtml"),
+            "OEBPS/a.xhtml"
+        );
+        assert_eq!(canonical(&["a.xhtml"], "missing.xhtml"), "missing.xhtml");
+    }
+
     #[test]
     fn sniff_zip_container_handles_u32_local_header_overflow_without_panicking() {
         // Direct u32-bound check so 64-bit host tests also verify zero wasm32 usize overflow.
@@ -1767,7 +1837,9 @@ mod tests {
         read_zip_into(&mut archive, &idx, "chapter.xhtml", &mut out, &mut budget).unwrap();
         assert_eq!(out, b"CORRECT");
 
-        // 4. NFC + NFD duplicate emits exactly one warning and resolves to the last occurrence.
+        // 4. Distinct NFC + NFD members emit one collision warning while keeping each exact
+        //    spelling addressable (matching `every_spelling_of_a_member_has_one_canonical_path`),
+        //    and a lone NFD member still resolves via its NFC spelling.
         let nfc_nfd = make_zip(&[
             ("café.xhtml", b"FIRST", zip::CompressionMethod::Stored),
             (
@@ -1780,6 +1852,20 @@ mod tests {
         let mut warnings = ImportWarningLog::new();
         let idx = ZipIndex::build(&archive, &mut warnings).unwrap();
         assert_eq!(warnings.into_structured_vec().len(), 1);
+        assert_eq!(idx.resolve("café.xhtml"), Some("café.xhtml"));
+        assert_eq!(
+            idx.resolve("cafe\u{0301}.xhtml"),
+            Some("cafe\u{0301}.xhtml")
+        );
+        let lone_nfd = make_zip(&[(
+            "cafe\u{0301}.xhtml",
+            b"ONLY",
+            zip::CompressionMethod::Stored,
+        )]);
+        let archive = ZipArchive::new(std::io::Cursor::new(lone_nfd)).unwrap();
+        let mut warnings = ImportWarningLog::new();
+        let idx = ZipIndex::build(&archive, &mut warnings).unwrap();
+        assert!(warnings.into_structured_vec().is_empty());
         assert_eq!(idx.resolve("café.xhtml"), Some("cafe\u{0301}.xhtml"));
 
         // 5. Three-entry alias cycle (`chapter.xhtml`, `./chapter.xhtml`, `chapter.xhtml`):
@@ -1882,7 +1968,8 @@ mod tests {
         assert_eq!(out, b"Prose 2");
 
         // 7. Non-ASCII input whose NFC normalization is pure ASCII (U+212A Kelvin Sign -> `K`)
-        //    must resolve both when colliding with `K.xhtml` and when `K.xhtml` is alone.
+        //    keeps distinct members addressable under their own exact spelling while emitting one
+        //    collision warning, and falls back across spellings when only one member exists.
         let kelvin_then_ascii = make_zip(&[
             ("\u{212A}.xhtml", b"KELVIN", zip::CompressionMethod::Stored),
             ("K.xhtml", b"ASCII_K", zip::CompressionMethod::Stored),
@@ -1891,11 +1978,27 @@ mod tests {
         let mut warnings = ImportWarningLog::new();
         let idx = ZipIndex::build(&archive, &mut warnings).unwrap();
         assert_eq!(warnings.into_structured_vec().len(), 1);
-        assert_eq!(idx.resolve("\u{212A}.xhtml"), Some("K.xhtml"));
+        assert_eq!(idx.resolve("\u{212A}.xhtml"), Some("\u{212A}.xhtml"));
+        assert_eq!(idx.resolve("K.xhtml"), Some("K.xhtml"));
         let mut out = Vec::new();
         let mut budget = ZipBudget::new();
         read_zip_into(&mut archive, &idx, "\u{212A}.xhtml", &mut out, &mut budget).unwrap();
-        assert_eq!(out, b"ASCII_K");
+        assert_eq!(out, b"KELVIN");
+
+        let kelvin_only = make_zip(&[(
+            "\u{212A}.xhtml",
+            b"ONLY_KELVIN",
+            zip::CompressionMethod::Stored,
+        )]);
+        let mut archive = ZipArchive::new(std::io::Cursor::new(kelvin_only)).unwrap();
+        let mut warnings = ImportWarningLog::new();
+        let idx = ZipIndex::build(&archive, &mut warnings).unwrap();
+        assert!(warnings.into_structured_vec().is_empty());
+        assert_eq!(idx.resolve("K.xhtml"), Some("\u{212A}.xhtml"));
+        let mut out = Vec::new();
+        let mut budget = ZipBudget::new();
+        read_zip_into(&mut archive, &idx, "K.xhtml", &mut out, &mut budget).unwrap();
+        assert_eq!(out, b"ONLY_KELVIN");
 
         let ascii_only = make_zip(&[("K.xhtml", b"ONLY_K", zip::CompressionMethod::Stored)]);
         let mut archive = ZipArchive::new(std::io::Cursor::new(ascii_only)).unwrap();

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Read;
 
@@ -13,14 +14,16 @@ use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, parent_dir, percent_decode, read_zip_string,
 };
 use quire_core::importer::{ImportError, ImportStructureReason};
-use quire_core::policy::MAX_NESTING_DEPTH;
+use quire_core::policy::{MAX_DOCX_RELATIONSHIPS, MAX_NESTING_DEPTH};
+
+use crate::styles::{MAX_STYLE_ID_BYTES, ParagraphKind, StyleSheet};
 
 /// Maximum attribute value byte length decoded by `attr_value` (`L5`/`L8`).
 /// Strictly larger than `MAX_IMPORT_PATH_BYTES` (2048) so oversized OPC target paths still
 /// trigger `resolve_opc_target`'s explicit path-limit error.
 pub(crate) const MAX_ATTR_VALUE_BYTES: usize = 4_096;
-/// Maximum relationships parsed per OPC `.rels` part (`L8`).
-const MAX_RELS: usize = 16_384;
+/// Longest relationship ID kept, in UTF-8 bytes (`L5`/`L8`).
+const MAX_REL_ID_BYTES: usize = 256;
 /// Maximum `[Content_Types].xml` entries retained (`L8`).
 const MAX_CONTENT_TYPES: usize = 4_096;
 /// Maximum `dc:creator` entries parsed from `docProps/core.xml` (`L8`).
@@ -94,6 +97,22 @@ pub(crate) fn skip_subtree(
     Ok(())
 }
 
+/// Counts an element written as one empty tag inside `depth` others. It nests as deep as one with an
+/// end tag, so it has the same limit.
+pub(crate) fn count_empty_element(
+    depth: usize,
+    part_path: &str,
+    content_budget: &mut ImportContentBudget,
+) -> Result<(), ImportError> {
+    if depth + 1 > MAX_NESTING_DEPTH {
+        return Err(ImportError::invalid_structure(
+            ImportStructureReason::DocxStructure,
+            format!("{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"),
+        ));
+    }
+    content_budget.add_xml_element()
+}
+
 /// Strips any XML namespace prefix (`w:p` -> `p`).
 #[inline]
 pub(crate) fn local_name(raw: &str) -> &[u8] {
@@ -131,8 +150,37 @@ fn decode_bounded_attr(raw: &str, max_bytes: usize, trim: bool) -> String {
     }
 }
 
-/// Reads an attribute value by local name from a `quick-xml` start/empty tag (bounded to
-/// `MAX_ATTR_VALUE_BYTES`).
+/// Decodes an identifier whole. One that is empty or longer than `max_bytes` is no identifier: a
+/// part of it could name something else.
+fn decode_id(raw: &str, max_bytes: usize, trim: bool) -> Option<String> {
+    let raw = if trim { raw.trim() } else { raw };
+    if raw.len() > MAX_ATTR_VALUE_BYTES {
+        return None;
+    }
+    let id = decode_bounded_attr(raw, MAX_ATTR_VALUE_BYTES, trim);
+    (!id.is_empty() && id.len() <= max_bytes).then_some(id)
+}
+
+/// Finds an attribute on a `quick-xml` start/empty tag, as written in the file. A name with a
+/// prefix has to match whole (`r:id` is not `w:id`), and one without matches under any prefix.
+fn raw_attr<'a>(e: &'a BytesStart<'_>, wanted: &[u8]) -> Result<Option<Cow<'a, str>>, ImportError> {
+    let has_prefix = wanted.contains(&b':');
+    for attr in e.attributes().with_checks(false) {
+        let attr = attr.map_err(|err| ImportError::Parse(format!("XML attribute error: {err}")))?;
+        let key: &str = attr.key.as_ref();
+        let name = if has_prefix {
+            key.as_bytes()
+        } else {
+            local_name(key)
+        };
+        if name == wanted {
+            return Ok(Some(attr.value));
+        }
+    }
+    Ok(None)
+}
+
+/// Reads an attribute value by local name (bounded to `MAX_ATTR_VALUE_BYTES`).
 pub(crate) fn attr_value(
     e: &BytesStart<'_>,
     wanted_local: &[u8],
@@ -146,17 +194,22 @@ pub(crate) fn attr_value_capped(
     wanted_local: &[u8],
     max_bytes: usize,
 ) -> Result<Option<String>, ImportError> {
-    for attr in e.attributes().with_checks(false) {
-        let attr = attr.map_err(|err| ImportError::Parse(format!("XML attribute error: {err}")))?;
-        if local_name(attr.key.as_ref()) == wanted_local {
-            return Ok(Some(decode_bounded_attr(
-                attr.value.as_ref(),
-                max_bytes,
-                false,
-            )));
-        }
-    }
-    Ok(None)
+    let raw = raw_attr(e, wanted_local)?;
+    Ok(raw.map(|raw| decode_bounded_attr(&raw, max_bytes, false)))
+}
+
+/// Reads an attribute value of at most `max_bytes` whole, or the start of a longer one, with
+/// whether it is whole.
+pub(crate) fn attr_start(
+    e: &BytesStart<'_>,
+    wanted_local: &[u8],
+    max_bytes: usize,
+) -> Result<Option<(String, bool)>, ImportError> {
+    let raw = raw_attr(e, wanted_local)?;
+    Ok(raw.map(|raw| match decode_id(&raw, max_bytes, false) {
+        Some(value) => (value, true),
+        None => (decode_bounded_attr(&raw, max_bytes, false), raw.is_empty()),
+    }))
 }
 
 /// Reads an attribute value by local name, trimmed and truncated to at most `max_bytes` UTF-8 bytes.
@@ -165,38 +218,36 @@ pub(crate) fn attr_value_trimmed_capped(
     wanted_local: &[u8],
     max_bytes: usize,
 ) -> Result<Option<String>, ImportError> {
-    for attr in e.attributes().with_checks(false) {
-        let attr = attr.map_err(|err| ImportError::Parse(format!("XML attribute error: {err}")))?;
-        if local_name(attr.key.as_ref()) == wanted_local {
-            return Ok(Some(decode_bounded_attr(
-                attr.value.as_ref(),
-                max_bytes,
-                true,
-            )));
-        }
-    }
-    Ok(None)
+    let raw = raw_attr(e, wanted_local)?;
+    Ok(raw.map(|raw| decode_bounded_attr(&raw, max_bytes, true)))
 }
 
-/// Reads an attribute matching an exact `prefix:local` or `local` name (for `r:id` vs `w:id`).
-pub(crate) fn attr_value_qualified(
+/// Reads an identifier by local name, or `None` when it is empty or longer than `max_bytes`.
+pub(crate) fn attr_id(
     e: &BytesStart<'_>,
-    wanted_prefix: Option<&[u8]>,
     wanted_local: &[u8],
+    max_bytes: usize,
 ) -> Result<Option<String>, ImportError> {
-    for attr in e.attributes().with_checks(false) {
-        let attr = attr.map_err(|err| ImportError::Parse(format!("XML attribute error: {err}")))?;
-        let key = attr.key.as_ref().as_bytes();
-        let (pref, loc) = match key.iter().rposition(|&b| b == b':') {
-            Some(idx) => (Some(&key[..idx]), &key[idx + 1..]),
-            None => (None, key),
-        };
-        if loc == wanted_local && (wanted_prefix.is_none() || pref == wanted_prefix) {
-            return Ok(Some(decode_bounded_attr(
-                attr.value.as_ref(),
-                MAX_ATTR_VALUE_BYTES,
-                false,
-            )));
+    let raw = raw_attr(e, wanted_local)?;
+    Ok(raw.and_then(|raw| decode_id(&raw, max_bytes, false)))
+}
+
+/// Reads an identifier that is a number, which may have spaces around it, as [`attr_id`] does.
+pub(crate) fn attr_id_trimmed(
+    e: &BytesStart<'_>,
+    wanted_local: &[u8],
+    max_bytes: usize,
+) -> Result<Option<String>, ImportError> {
+    let raw = raw_attr(e, wanted_local)?;
+    Ok(raw.and_then(|raw| decode_id(&raw, max_bytes, true)))
+}
+
+/// Reads the ID of a relationship, as [`attr_id`] does, from the first of `names` that the tag has.
+/// When that one is no ID, the names after it do not stand in for it.
+pub(crate) fn rel_id(e: &BytesStart<'_>, names: &[&[u8]]) -> Result<Option<String>, ImportError> {
+    for name in names {
+        if let Some(raw) = raw_attr(e, name)? {
+            return Ok(decode_id(&raw, MAX_REL_ID_BYTES, false));
         }
     }
     Ok(None)
@@ -462,14 +513,21 @@ pub(crate) fn parse_rels_xml(
 }
 
 fn record_relationship(e: &BytesStart<'_>, map: &mut RelMap) -> Result<(), ImportError> {
-    let Some(id) = attr_value_capped(e, b"Id", 256)? else {
+    let Some(id) = attr_id(e, b"Id", MAX_REL_ID_BYTES)? else {
         return Ok(());
     };
-    if !map.by_id.contains_key(&id) && map.by_id.len() >= MAX_RELS {
+    if !map.by_id.contains_key(&id) && map.by_id.len() >= MAX_DOCX_RELATIONSHIPS {
         return Ok(());
     }
-    let Some(raw_target) = attr_value(e, b"Target")? else {
+    let Some(written) = raw_attr(e, b"Target")? else {
         return Ok(());
+    };
+    // A part of a target could name another file. One too long to decode is kept as it is written,
+    // which is more than any path may have, so `resolve_opc_target` refuses it.
+    let raw_target = if written.len() > MAX_ATTR_VALUE_BYTES {
+        truncate_str_bytes(&written, MAX_ATTR_VALUE_BYTES).to_string()
+    } else {
+        decode_bounded_attr(&written, MAX_ATTR_VALUE_BYTES, false)
     };
     let rel_type = attr_value_capped(e, b"Type", 256)?.unwrap_or_default();
     let target_mode = attr_value_capped(e, b"TargetMode", 32)?.unwrap_or_default();
@@ -642,9 +700,7 @@ pub(crate) fn parse_core_properties_xml(
                 };
                 buf.clear();
             }
-            Ok(Event::Empty(_)) => {
-                content_budget.add_xml_element()?;
-            }
+            Ok(Event::Empty(_)) => count_empty_element(depth, part_path, content_budget)?,
             Ok(Event::Text(e)) if active_tag.is_some() => {
                 let cap = match active_tag {
                     Some("title") => MAX_CORE_TITLE_BYTES,
@@ -720,9 +776,20 @@ pub(crate) fn parse_core_properties_xml(
     Ok(props)
 }
 
+/// The characters that an event adds to the text of the element it is in, or `None` for an event
+/// that adds none. Text comes in several events: a character reference is one of its own.
+pub(crate) fn event_text<'e>(event: &'e Event<'_>) -> Option<Cow<'e, str>> {
+    match event {
+        Event::Text(e) => Some(Cow::Borrowed(e.as_ref())),
+        Event::CData(e) => Some(Cow::Borrowed(e.as_ref())),
+        Event::GeneralRef(e) => decode_xml_ref(e).map(Cow::Owned),
+        _ => None,
+    }
+}
+
 /// Decodes standard XML predefined entities (`amp`, `lt`, `gt`, `quot`, `apos`) and numeric
 /// character references (`#NNN`, `#xHHH`) with zero DTD/external entity expansion (`L5`).
-pub(crate) fn decode_xml_ref(e: &quick_xml::events::BytesRef<'_>) -> Option<String> {
+fn decode_xml_ref(e: &quick_xml::events::BytesRef<'_>) -> Option<String> {
     let raw = e.as_ref();
     match raw {
         "amp" => Some("&".to_string()),
@@ -777,7 +844,7 @@ pub(crate) fn count_comments_xml(
                 }
             }
             Ok(Event::Empty(e)) => {
-                content_budget.add_xml_element()?;
+                count_empty_element(depth, part_path, content_budget)?;
                 if local_name(e.name().into_inner()) == b"comment" {
                     count = count.saturating_add(1);
                 }
@@ -791,15 +858,20 @@ pub(crate) fn count_comments_xml(
     Ok(count)
 }
 
-/// Returns `true` when a header or footer XML part contains any non-whitespace text or drawing.
+/// Returns `true` when a header or footer XML part contains any non-whitespace text or drawing
+/// that Quire did not generate.
 pub(crate) fn header_footer_has_content(
     xml: &str,
     part_path: &str,
+    styles: &StyleSheet,
     content_budget: &mut ImportContentBudget,
 ) -> Result<bool, ImportError> {
     let mut reader = Reader::from_str(xml);
     let mut in_text = false;
     let mut depth = 0usize;
+    let mut para_depth = 0usize;
+    // The depth of the generated paragraph that is being read.
+    let mut generated: Option<usize> = None;
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
@@ -813,20 +885,30 @@ pub(crate) fn header_footer_has_content(
                     ));
                 }
                 content_budget.add_xml_element()?;
-                let loc = local_name(e.name().into_inner());
-                if loc == b"t" {
-                    in_text = true;
-                } else if matches!(loc, b"drawing" | b"imagedata" | b"blip") {
-                    return Ok(true);
+                match local_name(e.name().into_inner()) {
+                    _ if generated.is_some() => {}
+                    // What the paragraph was before a tracked change says nothing of its style now.
+                    b"pPrChange" => {
+                        skip_subtree(&mut reader, &mut depth, part_path, content_budget)?;
+                    }
+                    b"p" => para_depth = depth,
+                    b"t" => in_text = true,
+                    b"pStyle" if names_generated_paragraph(&e, styles)? => {
+                        generated = Some(para_depth);
+                    }
+                    b"drawing" | b"imagedata" | b"blip" => return Ok(true),
+                    _ => {}
                 }
             }
             Ok(Event::Empty(e)) => {
-                content_budget.add_xml_element()?;
-                if matches!(
-                    local_name(e.name().into_inner()),
-                    b"drawing" | b"imagedata" | b"blip"
-                ) {
-                    return Ok(true);
+                count_empty_element(depth, part_path, content_budget)?;
+                match local_name(e.name().into_inner()) {
+                    _ if generated.is_some() => {}
+                    b"pStyle" if names_generated_paragraph(&e, styles)? => {
+                        generated = Some(para_depth);
+                    }
+                    b"drawing" | b"imagedata" | b"blip" => return Ok(true),
+                    _ => {}
                 }
             }
             Ok(Event::Text(e)) if in_text => {
@@ -839,6 +921,9 @@ pub(crate) fn header_footer_has_content(
                 if local_name(e.name().into_inner()) == b"t" {
                     in_text = false;
                 }
+                if generated.is_some_and(|start| depth < start) {
+                    generated = None;
+                }
             }
             Ok(Event::Eof) => break,
             Err(_) => break,
@@ -846,6 +931,12 @@ pub(crate) fn header_footer_has_content(
         }
     }
     Ok(false)
+}
+
+fn names_generated_paragraph(e: &BytesStart<'_>, styles: &StyleSheet) -> Result<bool, ImportError> {
+    let id = attr_id(e, b"val", MAX_STYLE_ID_BYTES)?;
+    let kind = id.map(|id| styles.paragraph_kind(&id));
+    Ok(matches!(kind, Some(ParagraphKind::Generated { .. })))
 }
 
 /// Checks whether the DOCX package contains a VBA macro project part (`word/vbaProject.bin`).
@@ -872,4 +963,86 @@ pub(crate) fn load_optional_rels<R: Read + std::io::Seek>(
     let xml = read_zip_string(archive, zip_index, &rels_path, zip_budget, warnings)?;
     let part_dir = parent_dir(part_path);
     parse_rels_xml(&xml, &part_dir, &rels_path, content_budget)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two long identifiers can differ only at their end, so a cut one would name either.
+    #[test]
+    fn an_identifier_is_read_whole_or_not_at_all() {
+        for max_bytes in [16, 64, 256] {
+            for (written, glyph) in [
+                ("a", "a"),
+                ("é", "é"),
+                ("章", "章"),
+                ("𝒜", "𝒜"),
+                ("&amp;", "&"),
+                ("&#x7AE0;", "章"),
+            ] {
+                for count in 0..=max_bytes + 1 {
+                    let raw = written.repeat(count);
+                    let whole = glyph.repeat(count);
+                    let expected = (1..=max_bytes).contains(&whole.len()).then_some(whole);
+
+                    let exact = format!("w:style w:type=\"paragraph\" w:styleId=\"{raw}\"");
+                    let exact = BytesStart::from_content(exact, "w:style".len());
+                    let id = attr_id(&exact, b"styleId", max_bytes).expect("attribute");
+                    assert_eq!(id, expected, "{count} of {written} in {max_bytes} bytes");
+
+                    let spaced = format!("w:numId w:val=\" {raw}  \"");
+                    let spaced = BytesStart::from_content(spaced, "w:numId".len());
+                    let id = attr_id_trimmed(&spaced, b"val", max_bytes).expect("attribute");
+                    assert_eq!(id, expected, "{count} of {written} in {max_bytes} bytes");
+                    assert_eq!(attr_id(&spaced, b"id", max_bytes).expect("attribute"), None);
+                }
+            }
+        }
+    }
+
+    /// The first name that the tag has decides, also when what it holds is no ID.
+    #[test]
+    fn a_relationship_id_comes_from_one_attribute() {
+        // It starts with "r1", and only its end is past the part that a value is cut to.
+        let too_long = format!("r1&#{}50;", "0".repeat(MAX_ATTR_VALUE_BYTES));
+        let names: [&[u8]; 3] = [b"r:id", b"relid", b"id"];
+        for (attributes, expected) in [
+            (r#"r:id="r1" o:relid="r2" id="r3""#, Some("r1")),
+            (r#"id="r3" o:relid="r2" r:id="r1""#, Some("r1")),
+            (r#"w:id="r3" o:relid="r&#50;""#, Some("r2")),
+            (r#"o:id="r3""#, Some("r3")),
+            (r#"r:id="" o:relid="r2""#, None),
+            (&format!(r#"r:id="{too_long}" o:relid="r2""#), None),
+            (r#"r:embed="r1""#, None),
+            ("", None),
+        ] {
+            let tag = format!("v:imagedata {attributes}");
+            let tag = BytesStart::from_content(tag, "v:imagedata".len());
+            let id = rel_id(&tag, &names).expect("attribute");
+            assert_eq!(id.as_deref(), expected, "{attributes:.80}");
+        }
+    }
+
+    /// The same holds for the file that a relationship points at: a part of its path is no path.
+    #[test]
+    fn a_relationship_target_is_read_whole_or_refused() {
+        for (end, expected) in [
+            ("", Some("word/media/a.png")),
+            ("&#46;bak", Some("word/media/a.png.bak")),
+            (&format!("&#{}46;bak", "0".repeat(4_096)), None),
+            (&"&#46;bak".repeat(600), None),
+            (&".bak".repeat(600), None),
+        ] {
+            let tag = format!(r#"Relationship Id="r1" Target="media/a.png{end}""#);
+            let tag = BytesStart::from_content(tag, "Relationship".len());
+            let mut map = RelMap::default();
+            record_relationship(&tag, &mut map).expect("relationship");
+            let RelTarget::Internal(target) = &map.by_id["r1"].target else {
+                panic!("expected a file in the package");
+            };
+            let path = resolve_opc_target("word", target);
+            assert_eq!(path.ok().as_deref(), expected, "{end:.80}");
+        }
+    }
 }

@@ -1,12 +1,16 @@
 use crate::common;
 
+use quire_core::command::CoreOutput;
 use quire_core::edit::{
-    ReplaceOptions, SampleWindow, SmartRule, SmartTypographyOptions, detect_boilerplate,
+    ReplaceOptions, ReplaceReport, SampleWindow, SmartRule, SmartTypographyOptions,
+    detect_boilerplate,
 };
-use quire_core::error::SessionError;
+use quire_core::error::{ErrorCode, ErrorReason, SessionError};
 use quire_core::model::{
     AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Work, WorkMetadata,
 };
+use quire_core::session::QuireSession;
+use serde_json::json;
 
 fn sample_cleanup_work() -> Work {
     Work {
@@ -264,9 +268,11 @@ fn replace_reports_per_node_counts_whole_words_and_pages() {
     let mut session = common::make_session(many_chapter_work(30, 25), false).unwrap();
     let opts = |whole_word: bool, samples: SampleWindow| ReplaceOptions {
         caption_placements: false,
+        own_only: false,
         case_sensitive: true,
         include_titles: false,
         whole_word,
+        regex: false,
         samples,
         skip: None,
         only: None,
@@ -316,6 +322,88 @@ fn replace_reports_per_node_counts_whole_words_and_pages() {
     assert_eq!(
         session.read_chapter(NodeId(30), 0, 1).unwrap().blocks[0].text,
         "Para 0 -- \"one\" and 'two'... then a theme of a day."
+    );
+}
+
+/// A pattern is one more option of the same command: reviewed first, applied as one undo step,
+/// and refused with a typed reason that leaves the book and its history alone.
+#[test]
+fn a_pattern_replace_is_reviewed_applied_and_undone_like_a_literal_one() {
+    let mut session = common::make_session(sample_cleanup_work(), false).unwrap();
+    let replace = |session: &mut QuireSession,
+                   find: &str,
+                   replace: &str,
+                   dry_run: bool|
+     -> Result<ReplaceReport, SessionError> {
+        let command = json!({ "edit_text": { "replace": {
+            "scope_node_ids": [10], "find": find, "replace": replace, "dry_run": dry_run,
+            "options": { "case_sensitive": true, "include_titles": true, "regex": true },
+        } } });
+        match session.execute(serde_json::from_value(command).unwrap())? {
+            CoreOutput::TextReplaced(report) => Ok(report),
+            _ => panic!("edit_text replace returns its report"),
+        }
+    };
+    let titles = |session: &QuireSession| -> Vec<String> {
+        let work = session.project().unwrap().work().unwrap();
+        let nodes = work.reading_order_nodes();
+        nodes.iter().map(|n| n.title.clone()).collect()
+    };
+    let before = titles(&session);
+    let (find, swap) = (r#"^Chapter (\d+) -- "(\w+)"$"#, "$2 ($1)");
+
+    let dry = replace(&mut session, find, swap, true).unwrap();
+    assert_eq!((dry.replacements, dry.dry_run), (2, true));
+    let shown: Vec<_> = dry.samples.iter().map(|s| s.after.clone()).collect();
+    assert_eq!(shown, ["Measurements (1)", "Untouched (2)"]);
+    assert_eq!(
+        (titles(&session), session.undo_depth()),
+        (before.clone(), 0)
+    );
+
+    let version = session.state_version();
+    let done = replace(&mut session, find, swap, false).unwrap();
+    assert_eq!(done.replacements, 2);
+    assert_eq!(done.state_version, version + 1);
+    let after = titles(&session);
+    assert_eq!(after, ["Measurements (1)", "Untouched (2)"]);
+    session.undo().unwrap();
+    assert_eq!((titles(&session), session.undo_depth()), (before, 0));
+    session.redo().unwrap();
+    assert_eq!(titles(&session), after);
+
+    // Equal texts are no edit only when both are literal.
+    let version = session.state_version();
+    assert_eq!(
+        replace(&mut session, "c.f", "c.f", false)
+            .unwrap()
+            .replacements,
+        1
+    );
+    assert_eq!(session.state_version(), version + 1);
+
+    let (version, depth) = (session.state_version(), session.undo_depth());
+    for (find, reason, limit) in [
+        ("Chapter (", ErrorReason::InvalidPattern, None),
+        (
+            r"(?:\w{100}){100}",
+            ErrorReason::PatternTooComplex,
+            Some(quire_core::policy::MAX_REGEX_COMPILED_BYTES as u64),
+        ),
+    ] {
+        for dry_run in [true, false] {
+            let wire = replace(&mut session, find, "", dry_run)
+                .unwrap_err()
+                .to_structured();
+            assert_eq!(wire.code, ErrorCode::InvalidInput, "{find}");
+            assert_eq!((wire.reason, wire.limit), (Some(reason), limit), "{find}");
+            assert!(!wire.message.contains('\n'), "{}", wire.message);
+            assert_eq!(wire.causes.is_empty(), limit.is_some(), "{wire:?}");
+        }
+    }
+    assert_eq!(
+        (session.state_version(), session.undo_depth()),
+        (version, depth)
     );
 }
 

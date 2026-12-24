@@ -218,7 +218,7 @@ export function ReplaceSourceBody({
         <input
           ref={fileInputRef}
           type="file"
-          accept={MANUSCRIPT_ACCEPT}
+          accept={`${MANUSCRIPT_ACCEPT},.zip`}
           disabled={disabled}
           tabIndex={-1}
           aria-label={t('replaceSource.chooseFile')}

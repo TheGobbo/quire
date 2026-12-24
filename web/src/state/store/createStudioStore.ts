@@ -1,6 +1,8 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { createBrowserDraftStore } from '@/client/draftStore';
 import { createQuireClient } from '@/client/factory';
+import { readAutoCheckUpdates } from '@/client/updateCheck';
+import { syncCachedPdfDocuments } from '@/features/canvas/pdfDocuments';
 import { defaultTranslator } from '@/i18n';
 import { createAssetsSlice } from './assetsSlice';
 import { createBookshelfSlice } from './bookshelfSlice';
@@ -13,6 +15,7 @@ import {
   initialSplitToolState,
   isDownloadPathname,
   LEFT_PANE_DRAWER_MAX_WIDTH,
+  MEMORY_PROFILE_VIEW,
   readCompileLimitOverride,
   readMemoryProfile,
   readRibbonCollapsed,
@@ -31,6 +34,7 @@ import { createStructureSlice } from './structureSlice';
 import type {
   I18nBridge,
   SliceSet,
+  StorageLike,
   StoreInternals,
   StudioDeps,
   StudioRuntime,
@@ -40,12 +44,26 @@ import type {
 } from './types';
 import { createUiSlice } from './uiSlice';
 
+export type ReloadBlockReason = 'drafts' | 'save_failed' | 'deleted' | 'busy' | 'unsaved' | 'changed';
+
+export interface ReloadSnapshot {
+  projectGen: number;
+  editRevision: number;
+}
+
+export type ReloadAuthorization =
+  | { ok: true; snapshot: ReloadSnapshot }
+  | { ok: false; reason: ReloadBlockReason; hasTextDrafts: boolean };
+
 export interface StudioStoreHandle {
   store: StoreApi<StudioStore>;
+  localStorage: StorageLike | null;
   setI18n: (i18n: I18nBridge) => void;
   setThemeBridge: (theme: ThemeBridge) => void;
   hasPendingPatches: () => boolean;
   flushBrowserSave: () => Promise<boolean>;
+  authorizeReload: (expected?: ReloadSnapshot) => ReloadAuthorization;
+  prepareForReload: () => Promise<ReloadAuthorization>;
   activate: () => void;
   dispose: () => void;
 }
@@ -108,6 +126,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     draftBlockedByFull: false,
     shelfCapacityFreed: false,
     draftFullWarnedGen: null,
+    nativeLargeDraftWarning: null,
     draftWriteSeq: 0,
     editorWrites: new Set(),
     shelfRefreshSeq: 0,
@@ -115,9 +134,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     imposeTimer: null,
     imposeSeq: 0,
     exportRequestSeq: 0,
-    previewDebounceTimer: null,
-    previewInFlight: false,
-    previewFollowUp: null,
     spotlightTimer: null,
     typoPendingByVol: new Map(),
     typoInFlight: false,
@@ -129,11 +145,10 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     impWaiters: [],
     compiledByVol: new Map(),
     importSeq: 0,
-    spreadNavSeq: 0,
-    lastSyncedSpreadSeq: 0,
     textNavSeq: 0,
-    lastSyncedTextSeq: 0,
-    lastNavSource: null,
+    navAuthority: null,
+    lastImposedMeta: null,
+    bookOpeningUntouched: true,
     textScrollToken: 0,
     textReadingBlockByNode: new Map(),
     textDraftBases: new Map(),
@@ -167,11 +182,16 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
   let clearPendingPatchesFn: () => void = () => {};
   let flushBrowserSave!: () => Promise<boolean>;
   let hasPendingPatchesFn: () => boolean = () => false;
+  let browserAutosavesFn: () => boolean = () => false;
+  let pendingBookWritesFn: () => Promise<void> | null = () => null;
+  let withBusyFn!: <T>(label: string, fn: () => Promise<T>, kind?: 'structural' | 'preview') => Promise<T>;
   let onDocRotatedFn: (newDocId: string) => void = () => {};
 
   const store = createStore<StudioStore>()((set, get) => {
     const sliceSet: SliceSet = set;
-    const selection = createSelectionController(set, get);
+    const selection = createSelectionController(set, get, () => {
+      rt.navAuthority = null;
+    });
     // Cross-slice internal calls populated synchronously before any action can run.
     const internals = {} as StoreInternals;
     const h = createRuntimeHelpers(sliceSet, get, rt, deps, selection, internals);
@@ -179,6 +199,9 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     clearPendingPatchesFn = h.clearPendingPatches;
     flushBrowserSave = h.flushBrowserSave;
     hasPendingPatchesFn = h.hasPendingPatches;
+    browserAutosavesFn = h.browserAutosaves;
+    pendingBookWritesFn = h.pendingBookWrites;
+    withBusyFn = h.withBusy;
     onDocRotatedFn = (newDocId: string) => {
       if (rt.disposed) return;
       h.cancelDraftSnapshot();
@@ -199,6 +222,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     };
 
     const render = createRenderSlice(sliceSet, get, rt, deps, h, internals, selection);
+    internals.cancelQueuedPreview = render.cancelQueuedPreview;
     internals.refreshQuickPreview = render.refreshQuickPreview;
     internals.previewSettled = render.previewSettled;
     internals.scheduleQuickPreview = render.scheduleQuickPreview;
@@ -296,6 +320,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       impositionPending: false,
       activeModal: null,
       settingsOpen: false,
+      formatGuideOpen: false,
       themeWrite: null,
       bookshelfOpen: false,
       editTool: initialEditToolState(),
@@ -344,6 +369,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
       structuralBusyLabel: null,
       previewBusyLabel: null,
+      quickPreviewPending: false,
       structuralBusy: false,
       busyLabel: null,
       previewSpreadPage: 1,
@@ -362,6 +388,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       settingsFocus: null,
       dismissedOversize: null,
       latestRelease: null,
+      autoCheckUpdates: readAutoCheckUpdates(deps.localStorage),
       memoryProfile: readMemoryProfile(deps.localStorage),
       maxCompilePagesOverride: readCompileLimitOverride(deps.localStorage),
       lastGroupedNode: null,
@@ -400,9 +427,9 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       deleteBlock: trackEdit(editor.actions.deleteBlock),
       deleteBlocks: trackEdit(editor.actions.deleteBlocks),
       replaceText: trackEdit(
-        (opts) => opts.dryRun
-          ? editor.actions.replaceText(opts)
-          : h.textWrites.rewrite('all', () => editor.actions.replaceText(opts)),
+        (opts, onPatternFault) => opts.dryRun
+          ? editor.actions.replaceText(opts, onPatternFault)
+          : h.textWrites.rewrite('all', () => editor.actions.replaceText(opts, onPatternFault)),
         { preview: (opts) => !!opts.dryRun },
       ),
       applySmartTypography: trackEdit(
@@ -421,6 +448,16 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       nudgeTrailingPages: trackEdit(layout.actions.nudgeTrailingPages, { preview: (opts) => opts.dryRun }),
       ...render.actions,
     };
+  });
+  store.subscribe((s, previous) => {
+    if (s.compiledPdfBytes !== previous.compiledPdfBytes ||
+        s.imposedOutput?.pdfBytes !== previous.imposedOutput?.pdfBytes ||
+        s.memoryProfile !== previous.memoryProfile) {
+      syncCachedPdfDocuments(
+        [s.compiledPdfBytes, s.imposedOutput?.pdfBytes],
+        MEMORY_PROFILE_VIEW[s.memoryProfile].maxPdfPixels,
+      );
+    }
   });
   // Pages turn, chapters open and books recompile through many actions. One rule covers them all,
   // so a mark never comes back with a spread the reader has already left.
@@ -441,8 +478,125 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
   };
   attachDocRotation();
 
+  const authorizeReload = (expected?: ReloadSnapshot): ReloadAuthorization => {
+    const s = store.getState();
+    const textDraftCount = Object.keys(s.textDrafts).length;
+    const hasDrafts = textDraftCount > 0 || s.detachedTextDrafts.length > 0;
+    if (rt.disposed || s.serverStopped) {
+      return { ok: false, reason: 'busy', hasTextDrafts: textDraftCount > 0 };
+    }
+    if (
+      expected &&
+      (s.projectGen !== expected.projectGen || rt.editRevision !== expected.editRevision)
+    ) {
+      return {
+        ok: false,
+        reason: hasDrafts ? 'drafts' : 'changed',
+        hasTextDrafts: textDraftCount > 0,
+      };
+    }
+    if (hasDrafts) {
+      return { ok: false, reason: 'drafts', hasTextDrafts: textDraftCount > 0 };
+    }
+    if (
+      rt.opening ||
+      rt.explicitSave ||
+      pendingBookWritesFn() ||
+      hasPendingPatchesFn() ||
+      s.openingProject ||
+      s.savingProject
+    ) {
+      return { ok: false, reason: 'busy', hasTextDrafts: false };
+    }
+    if (s.structure) {
+      if (browserAutosavesFn()) {
+        if (s.browserSave === 'deleted') {
+          return { ok: false, reason: 'deleted', hasTextDrafts: false };
+        }
+        if (s.browserSave === 'failed') {
+          return { ok: false, reason: 'save_failed', hasTextDrafts: false };
+        }
+        if (s.browserSave !== 'saved' || rt.editRevision !== rt.savedRevision) {
+          return { ok: false, reason: 'unsaved', hasTextDrafts: false };
+        }
+      } else if (s.hasUnsavedChanges || rt.editRevision !== rt.savedRevision) {
+        return { ok: false, reason: 'unsaved', hasTextDrafts: false };
+      }
+    }
+    return {
+      ok: true,
+      snapshot: { projectGen: s.projectGen, editRevision: rt.editRevision },
+    };
+  };
+
+  const prepareForReload = async (): Promise<ReloadAuthorization> => {
+    const startGen = store.getState().projectGen;
+    const saving = rt.explicitSave;
+    const pending = pendingBookWritesFn();
+    if (pending) await pending;
+    const confirmed = !saving || (await saving);
+    const afterWait = store.getState();
+    if (rt.disposed || afterWait.serverStopped) {
+      return { ok: false, reason: 'busy', hasTextDrafts: false };
+    }
+    const textDraftCount = Object.keys(afterWait.textDrafts).length;
+    const hasDrafts = textDraftCount > 0 || afterWait.detachedTextDrafts.length > 0;
+    if (afterWait.projectGen !== startGen) {
+      return {
+        ok: false,
+        reason: hasDrafts ? 'drafts' : 'changed',
+        hasTextDrafts: textDraftCount > 0,
+      };
+    }
+    if (hasDrafts) {
+      return { ok: false, reason: 'drafts', hasTextDrafts: textDraftCount > 0 };
+    }
+    if (afterWait.structure && browserAutosavesFn()) {
+      if (afterWait.browserSave === 'deleted' && !hasPendingPatchesFn()) {
+        return { ok: false, reason: 'deleted', hasTextDrafts: false };
+      }
+      if (!confirmed && afterWait.browserSave === 'failed') {
+        return { ok: false, reason: 'save_failed', hasTextDrafts: false };
+      }
+      const needsFlush =
+        afterWait.browserSave !== 'saved' ||
+        rt.editRevision !== rt.savedRevision ||
+        hasPendingPatchesFn() ||
+        Boolean(pendingBookWritesFn());
+      if (needsFlush) {
+        const flushed = await withBusyFn(
+          deps.i18n.t('busy.browserSave'),
+          flushBrowserSave,
+          'structural',
+        );
+        if (!flushed) {
+          const afterFlush = store.getState();
+          const draftsAfter = Object.keys(afterFlush.textDrafts).length;
+          if (draftsAfter > 0 || afterFlush.detachedTextDrafts.length > 0) {
+            return { ok: false, reason: 'drafts', hasTextDrafts: draftsAfter > 0 };
+          }
+          if (afterFlush.projectGen !== startGen) {
+            return { ok: false, reason: 'changed', hasTextDrafts: false };
+          }
+          if (afterFlush.browserSave === 'deleted') {
+            return { ok: false, reason: 'deleted', hasTextDrafts: false };
+          }
+          if (afterFlush.browserSave === 'failed') {
+            return { ok: false, reason: 'save_failed', hasTextDrafts: false };
+          }
+          if (hasPendingPatchesFn() || pendingBookWritesFn() || rt.opening || rt.explicitSave) {
+            return { ok: false, reason: 'busy', hasTextDrafts: false };
+          }
+          return { ok: false, reason: 'save_failed', hasTextDrafts: false };
+        }
+      }
+    }
+    return authorizeReload({ projectGen: startGen, editRevision: rt.editRevision });
+  };
+
   return {
     store,
+    localStorage: deps.localStorage,
     setI18n: (i18n: I18nBridge) => {
       deps.i18n = i18n;
     },
@@ -451,12 +605,15 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     },
     flushBrowserSave,
     hasPendingPatches: () => !!rt.explicitSave || hasPendingPatchesFn() || rt.editorWrites.size > 0 || rt.bookChanges > 0,
+    authorizeReload,
+    prepareForReload,
     activate: () => {
       rt.disposed = false;
       attachDocRotation();
     },
     dispose: () => {
       rt.disposed = true;
+      syncCachedPdfDocuments([]);
       unsubDocRotation?.();
       unsubDocRotation = null;
       clearTimersFn();

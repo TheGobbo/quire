@@ -1,8 +1,11 @@
 mod capacity;
+mod finder;
 pub mod markup;
 mod neighbors;
 pub(crate) mod repair;
 pub mod replace;
+mod run_plan;
+mod samples;
 mod scoped_captions;
 pub mod smarten;
 mod splice;
@@ -19,8 +22,9 @@ use crate::model::{
     normalize_preformatted, preformatted_plain_text, validate_text_field,
 };
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::SpecError;
+use crate::pattern::PatternError;
 
 const PLAIN_NEWLINE_ERR: &str = "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break";
 
@@ -30,6 +34,7 @@ pub(crate) enum EditError {
     Markup(MarkupParseError),
     InvalidInput(String),
     Spec(SpecError),
+    Pattern(PatternError),
     ArchiveFull(usize),
 }
 
@@ -40,6 +45,7 @@ impl EditError {
             Self::Markup(err) => err.to_string(),
             Self::InvalidInput(msg) => msg,
             Self::Spec(err) => err.to_string(),
+            Self::Pattern(err) => err.into_message(),
             Self::ArchiveFull(bytes) => format!(
                 "edit would grow the project past the {} MiB project archive limit",
                 bytes / (1024 * 1024)
@@ -66,6 +72,12 @@ impl From<SpecError> for EditError {
     }
 }
 
+impl From<PatternError> for EditError {
+    fn from(err: PatternError) -> Self {
+        Self::Pattern(err)
+    }
+}
+
 pub use crate::model::normalize_inlines;
 pub use crate::structure::SplitChapterUnavailableReason;
 pub(crate) use capacity::EditBudget;
@@ -74,11 +86,12 @@ pub use markup::{
     parse_inlines_markup,
 };
 pub(crate) use neighbors::chapter_neighbors;
-pub(crate) use replace::replace_text_with_budget;
 pub use replace::{
-    ChangeOccurrence, DiffMark, DiffSegment, MAX_SAMPLE_LIMIT, NodeMatchCount, ReplaceOptions,
-    ReplaceReport, SampleLocationKind, SampleWindow, TypographyDiffSample, replace_text,
+    ChangeOccurrence, DiffMark, DiffRun, DiffSegment, MAX_SAMPLE_LIMIT, NodeMatchCount,
+    ReplaceOptions, ReplaceReport, SampleLocationKind, SampleWindow, TypographyDiffSample,
+    replace_text,
 };
+pub(crate) use replace::{nodes_in_scope, replace_text_with_budget, search_text};
 pub use smarten::{
     NodeTypographyCount, RuleSamplePair, SmartRule, SmartTypographyOptions, TypographyCleanReport,
     apply_smart_typography, smarten_text, smarten_text_for_lang,
@@ -852,8 +865,12 @@ pub(super) fn masked_paired_image_at<'a>(
 
 fn masked_caption_warning(asset_id: &AssetId, reason: CaptionMaskReason) -> StructuredWarning {
     match reason {
-        CaptionMaskReason::Override => StructuredWarning::edit_caption_masked(asset_id.0.clone()),
-        CaptionMaskReason::Hidden => StructuredWarning::edit_caption_hidden(asset_id.0.clone()),
+        CaptionMaskReason::Override => StructuredWarning::from(WarningDetail::EditCaptionMasked {
+            asset_id: asset_id.0.clone(),
+        }),
+        CaptionMaskReason::Hidden => StructuredWarning::from(WarningDetail::EditCaptionHidden {
+            asset_id: asset_id.0.clone(),
+        }),
     }
 }
 
@@ -1206,5 +1223,9 @@ fn suspected_boilerplate_reason_with_sample(
     None
 }
 
+#[cfg(test)]
+mod pattern_tests;
+#[cfg(test)]
+mod preview_tests;
 #[cfg(test)]
 mod tests;

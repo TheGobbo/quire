@@ -4,7 +4,8 @@ import { useI18n } from '@/i18n';
 import { ruleAwaitsText } from '@/state/store/helpers';
 import { type ProofingTool, useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import {
-  QButton, type QDialogActions, QPendingSpinner, QSegmentedControl, QWindowedList, type QWindowedListHandle,
+  QButton, type QDialogActions, QPendingSpinner, QScrollCue, QSegmentedControl, QWindowedList,
+  type QWindowedListHandle, useVerticalScrollEdges,
 } from '@/ui';
 import { ChevronDown, ChevronRight, RefreshCw } from '@/ui/icons';
 import { EditScope } from './EditScope';
@@ -31,7 +32,8 @@ export interface ProofingReviewBodyProps<T extends ProofingTool> {
 }
 
 interface FrameProps extends Omit<ProofingReviewBodyProps<ProofingTool>, 'onClose'> {
-  hasFindings: boolean;
+  rulesOpen: boolean;
+  setRulesOpen: (open: boolean) => void;
   refreshing: boolean;
   onRescan: () => void;
   intro?: ReactNode;
@@ -65,15 +67,15 @@ function ProofingRescanButton({ tool, refreshing, onRescan }: Pick<FrameProps, '
 }
 
 export function ProofingReviewFrame({
-  tool, hasFindings, slots, refreshing, onRescan, intro, scopeNote, rules, rulesSummary,
+  tool, rulesOpen, setRulesOpen, slots, refreshing, onRescan, intro, scopeNote, rules, rulesSummary,
   primaryAction, children, preview, showingPreview, setPreview,
 }: FrameProps) {
   const { t } = useI18n();
   const setProofingTool = useStudioSelector((s) => s.setProofingTool);
   const { compact, header, footer, mobileSwitcher, dialog, applying } = slots;
-  const [expanded, setRulesOpen] = useState<boolean>();
-  const rulesOpen = expanded ?? (tool === 'find' || (!compact && !hasFindings));
   const body = useRef<HTMLDivElement>(null);
+  const settings = useRef<HTMLDivElement>(null);
+  const { canScrollBottom } = useVerticalScrollEdges(settings);
   useEffect(() => {
     const dialog = body.current?.closest<HTMLElement>('[role="dialog"]');
     if (!dialog) return;
@@ -93,7 +95,7 @@ export function ProofingReviewFrame({
     };
     dialog.addEventListener('keydown', find);
     return () => dialog.removeEventListener('keydown', find);
-  }, [setProofingTool, setPreview, applying, tool, slots.dialog]);
+  }, [setProofingTool, setPreview, setRulesOpen, applying, tool, slots.dialog]);
 
   return (
     <>
@@ -128,25 +130,28 @@ export function ProofingReviewFrame({
         <div className={styles.columns}>
           <div className={styles.reviewBody} hidden={compact && showingPreview}>
             <div className={styles.settings}>
-              {intro}
-              <div className={styles.scopeRow}>
-                <EditScope />
-                {scopeNote}
+              <div ref={settings} className={styles.settingsScroll}>
+                {intro}
+                <div className={styles.scopeRow}>
+                  <EditScope />
+                  {scopeNote}
+                </div>
+                <button
+                  type="button"
+                  className={styles.reviewRuleLineBtn}
+                  data-testid="btn-edit-open-rules"
+                  aria-expanded={rulesOpen}
+                  onClick={() => setRulesOpen(!rulesOpen)}
+                >
+                  {rulesOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  {t('edit.rulesHeading')}
+                  <span className={styles.reviewRuleSummary} title={rulesSummary}>{rulesSummary}</span>
+                </button>
+                {rulesOpen && (
+                  <div onFocusCapture={() => setRulesOpen(true)}>{rules}</div>
+                )}
               </div>
-              <button
-                type="button"
-                className={styles.reviewRuleLineBtn}
-                data-testid="btn-edit-open-rules"
-                aria-expanded={rulesOpen}
-                onClick={() => setRulesOpen(!rulesOpen)}
-              >
-                {rulesOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                {t('edit.rulesHeading')}
-                <span className={styles.reviewRuleSummary} title={rulesSummary}>{rulesSummary}</span>
-              </button>
-              {rulesOpen && (
-                <div onFocusCapture={() => setRulesOpen(true)}>{rules}</div>
-              )}
+              <QScrollCue visible={canScrollBottom} />
             </div>
             {children}
           </div>
@@ -171,7 +176,7 @@ export function ProofingDraftsNote({ dialog }: { dialog: QDialogActions }) {
     <QButton
       variant="ghost"
       size="xs"
-      className={styles.reviewDraftsBtn}
+      className={styles.reviewNoticeBtn}
       testId="edit-panel-drafts-note"
       onClick={() => dialog.requestCloseAnd(() => {
         patchEditTool({ findQuery: '' });

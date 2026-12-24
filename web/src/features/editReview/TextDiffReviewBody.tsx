@@ -1,47 +1,54 @@
 import { ChevronDown, ChevronRight, Image as ImageIcon, Type } from '@/ui/icons';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { humanizeError } from '@/client/humanizeError';
 import type {
+  ChangeOccurrence,
+  QuireError,
   ReplaceReport,
   ReplaceTextOptions,
+  SampleWindow,
   SmartTypographyOptions,
   TypographyCleanReport,
   TypographyDiffSample,
 } from '@/client/types';
 import { ToolIntro } from '@/features/panels/ToolIntro';
 import { useI18n } from '@/i18n';
-import { findNodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QBadge, QButton, QCheckbox, QPendingSpinner, type CheckboxMeta, useSingleFlightDryRun } from '@/ui';
 import {
   buildChapterMarks,
-  buildContainerPathMap,
+  buildNodeLabels,
   buildOccurrenceList,
   buildReviewGroups,
+  chapterOccurrences,
   collectOccurrenceKeys,
   excludedReviewNodes,
   extractSampleOccurrences,
-  fetchAllSamplePages,
   isGlyphChange,
+  occurrenceKey,
+  occurrencesByNode,
+  ownScope,
   parseOccurrenceKey,
   pruneSkippedKeysForNodes,
   type ReviewGroupRow,
   type ReviewTreeRow,
+  type SamplePage,
   sameReviewSelection,
   sharedCaptionNodes,
-  skippedNodeIds,
   SMART_RULES,
+  titlesLeftBlank,
+  undrawnChanges,
+  unlistedChanges,
   visibleWhitespace,
 } from './editReviewModel';
 import { useEditScopeIds, useReviewSummary } from './EditScope';
 import { EditRulesPane } from './EditRulesPane';
 import { ProofingPreview } from './ProofingPreview';
 import { type ProofingReviewBodyProps, ProofingDraftsNote, ProofingReviewFrame, ProofingReviewList } from './ProofingReviewFrame';
-import { useReviewList, useReviewRange, useRevealHit } from './proofingReviewHooks';
+import { useReviewList, useReviewRange, useReviewRules, useRevealHit } from './proofingReviewHooks';
+import { useReviewSamples } from './useReviewSamples';
 import styles from './EditReview.module.css';
 
-const GROUP_PAGE_SIZE = 20;
-/** The core's sample window cap: whole-node reads (marks, skip validation) page at this size. */
-const NODE_PAGE_SIZE = 200;
 const GROUP_ROW_HEIGHT = 38;
 const CHANGE_ROW_HEIGHT = 36;
 
@@ -65,14 +72,14 @@ interface FindScanData {
   rescanScope: RescanScope;
 }
 
-type ScanData = (SmartScanData | FindScanData) & { silent: boolean };
-
-interface LoadedNodePage {
-  scanKey: string;
-  samples: TypographyDiffSample[];
-  total: number;
-  loading: boolean;
+/** The engine refused the pattern itself, so there is nothing to review. */
+interface FaultyFindData {
+  kind: 'fault';
+  query: FindQuery;
+  fault: QuireError;
 }
+
+type ScanData = (SmartScanData | FindScanData | FaultyFindData) & { silent: boolean };
 
 const isGroupRow = (row: ReviewTreeRow) => row.kind === 'group';
 
@@ -123,11 +130,10 @@ export function TextDiffReviewBody({
   const requestRescan = useCallback(() => setManualRescan((n) => n + 1), []);
   const list = useReviewList(activeNodeId);
   const { openNodes, toggleGroup, revealGroup, listRef, preview, setPreview } = list;
-  const [nodePages, setNodePages] = useState<Record<number, LoadedNodePage>>({});
   const lastRescanTokenRef = useRef(editTool.rescanToken);
   const lastManualRescanRef = useRef(0);
   const pendingRescanScopeRef = useRef<Set<number> | 'all' | null>(null);
-  const validatedScanKeyRef = useRef<string>('');
+  const checkedScanRef = useRef<ScanData | null>(null);
 
   const mountedRef = useRef(true);
   useLayoutEffect(() => {
@@ -138,7 +144,7 @@ export function TextDiffReviewBody({
   }, []);
 
   const {
-    enabledRules, findQuery, replaceText: replacement, caseSensitive, wholeWord, includeTitles,
+    enabledRules, findQuery, replaceText: replacement, caseSensitive, wholeWord, regex, includeTitles,
     rescanToken, rescanNodeId,
   } = editTool;
   const request = useMemo(() => {
@@ -151,14 +157,14 @@ export function TextDiffReviewBody({
     return {
       mode,
       query: {
-        scopeNodeIds, find: findQuery, replace: replacement, caseSensitive, wholeWord, includeTitles,
+        scopeNodeIds, find: findQuery, replace: replacement, caseSensitive, wholeWord, regex, includeTitles,
         captionPlacements: true,
       },
       rescanToken,
     } as const;
   }, [
     structure, scopeNodeIds, mode, enabledRules, findQuery, replacement, caseSensitive, wholeWord,
-    includeTitles, rescanToken,
+    regex, includeTitles, rescanToken,
   ]);
 
   const dryRun = useSingleFlightDryRun<
@@ -184,11 +190,13 @@ export function TextDiffReviewBody({
           rescanScope: arg.rescanScope,
         };
       }
+      let fault: QuireError | undefined;
       const report = await replaceText({
         ...arg.query,
         dryRun: true,
         samples: { limit: 0 },
-      });
+      }, (error) => { fault = error; });
+      if (fault) return { kind: 'fault', silent: arg.silent, query: arg.query, fault };
       if (!report) return null;
       return {
         kind: 'find',
@@ -247,7 +255,12 @@ export function TextDiffReviewBody({
   }, [mode, request, rescanToken, rescanNodeId, manualRescan, run, reset, cancel]);
 
   // Matching only the first ID cannot distinguish a book from its opening chapter.
-  const scan = request && dryRun.data?.query === request.query ? dryRun.data : null;
+  const reply = request && dryRun.data?.query === request.query ? dryRun.data : null;
+  const scan = reply?.kind === 'fault' ? null : reply;
+  // The next keystroke's answer replaces the fault, so it does not blink while that scan runs.
+  const fault = findQuery && regex && dryRun.data?.kind === 'fault'
+    ? humanizeError(dryRun.data.fault, t).message : undefined;
+  const faultLabel = fault && t('edit.patternFault');
 
   useReviewSummary(scan?.silent ? undefined : scan?.report);
 
@@ -266,188 +279,76 @@ export function TextDiffReviewBody({
     [groups, structure],
   );
   const sharedCaptions = useMemo(() => sharedCaptionNodes(images), [images]);
-  const groupById = useMemo(() => new Map(groups.map((g) => [g.nodeId, g])), [groups]);
+  const groupIds = useMemo(() => new Set(groups.map((g) => g.nodeId)), [groups]);
+  // The tree has every title in full. A report cuts long ones short, and an untitled chapter has none there.
+  const labels = useMemo(() => buildNodeLabels(structure?.tree ?? []), [structure?.tree]);
 
   const fetchNodeSamples = useCallback(
     async (
       nodeId: number,
-      offset: number,
-      limit = GROUP_PAGE_SIZE,
-    ): Promise<{ samples: TypographyDiffSample[]; total: number } | null> => {
+      window: SampleWindow,
+      skip?: ChangeOccurrence[],
+    ): Promise<SamplePage<TypographyDiffSample> | null> => {
       if (!scan) return null;
-      if (!groupById.has(nodeId)) return { samples: [], total: 0 };
-      // Narrowing a scan can expand a part or require extra caption overrides.
-      const keepScope = groupById.get(nodeId)?.isContainer || sharedCaptions.has(nodeId);
-      const scopeNodeIds = keepScope ? scan.query.scopeNodeIds : [nodeId];
-      let res: TypographyCleanReport | ReplaceReport | null;
-      if (scan.kind === 'smart') {
-        if (scan.query.rules && scan.query.rules.length === 0) return { samples: [], total: 0 };
-        res = await applySmartTypography({
-          ...scan.query,
-          scopeNodeIds,
-          dryRun: true,
-          samples: { node_id: nodeId, offset, limit },
-        });
-      } else {
-        res = await replaceText({
-          ...scan.query,
-          scopeNodeIds,
-          dryRun: true,
-          samples: { node_id: nodeId, offset, limit },
-        });
-      }
-      if (!res || res.state_version !== scan.state_version) return null;
-      return {
-        samples: res.samples,
-        total: res.samples_total ?? res.samples.length,
+      const options = {
+        // Narrowing a scan can require extra caption overrides.
+        ...(!sharedCaptions.has(nodeId) && ownScope(nodeId)),
+        dryRun: true,
+        samples: { ...window, node_id: nodeId },
+        skip,
       };
+      const res = scan.kind === 'smart'
+        ? await applySmartTypography({ ...scan.query, ...options })
+        : await replaceText({ ...scan.query, ...options });
+      if (!res || res.state_version !== scan.state_version) return null;
+      return { samples: res.samples, total: res.samples_total ?? res.samples.length };
     },
-    [scan, groupById, sharedCaptions, applySmartTypography, replaceText],
+    [scan, sharedCaptions, applySmartTypography, replaceText],
   );
-
-  // Prune stale occurrence skip keys whenever a fresh scan/rescan finishes, rebuilding the valid
-  // occurrence key set for every affected node so shifted or vanished skips never target wrong matches.
-  useEffect(() => {
-    if (!scan || !scanKey) return;
-    const validationKey = `${scanKey}:${scan.rescanScope === 'all' ? 'all' : scan.rescanScope?.join(',') ?? ''}`;
-    if (validatedScanKeyRef.current === validationKey) return;
-    validatedScanKeyRef.current = validationKey;
-
-    const currentSkipped = storeApi.getState().editTool.skippedKeys;
-    if (currentSkipped.length === 0) return;
-
-    const nodesWithSkips = skippedNodeIds(currentSkipped);
-    const scopeSet =
-      scan.rescanScope === 'all' || scan.rescanScope === null
-        ? null
-        : new Set(scan.rescanScope);
-
-    const immediateEmpty = new Map<number, ReadonlySet<string>>();
-    const toValidate: number[] = [];
-    for (const nid of nodesWithSkips) {
-      if (!groupById.has(nid)) {
-        immediateEmpty.set(nid, new Set());
-      } else if (scopeSet === null || scopeSet.has(nid)) {
-        toValidate.push(nid);
-      }
-    }
-
-    const resolveChapterTitle = (nodeId: number): string | null =>
-      groupById.get(nodeId)?.title ??
-      (structure ? findNodeDisplayTitle(structure.tree, nodeId) : null);
-
-    if (immediateEmpty.size > 0) {
-      const pruned = pruneSkippedKeysForNodes(
-        storeApi.getState().editTool.skippedKeys,
-        immediateEmpty,
-      );
-      if (pruned.prunedCount > 0) {
-        patchEditTool({
-          skippedKeys: pruned.nextSkipped,
-          skipsResetChapter: resolveChapterTitle(pruned.prunedNodeIds[0]),
-        });
-      }
-    }
-
-    if (toValidate.length === 0) return;
-    let cancelled = false;
-    void (async () => {
-      const validByNode = new Map<number, ReadonlySet<string> | null>();
-      for (const nid of toValidate) {
-        const allSamples = await fetchAllSamplePages(
-          (offset) => fetchNodeSamples(nid, offset, NODE_PAGE_SIZE),
-          () => cancelled || !mountedRef.current,
-        );
-        if (cancelled || !mountedRef.current) return;
-        if (allSamples) {
-          validByNode.set(nid, collectOccurrenceKeys(allSamples));
-        }
-      }
-      if (cancelled || !mountedRef.current || validByNode.size === 0) return;
-      const latestSkipped = storeApi.getState().editTool.skippedKeys;
-      const pruned = pruneSkippedKeysForNodes(latestSkipped, validByNode);
-      if (pruned.prunedCount > 0) {
-        patchEditTool({
-          skippedKeys: pruned.nextSkipped,
-          skipsResetChapter: resolveChapterTitle(pruned.prunedNodeIds[0]),
-        });
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [scan, scanKey, groupById, structure, fetchNodeSamples, patchEditTool, storeApi]);
 
   const selected = editTool.currentOccurrenceKey && parseOccurrenceKey(editTool.currentOccurrenceKey);
   const [edge, setEdge] = useState<{ nodeId: number; last: boolean; scanKey: string }>();
   const target = edge?.scanKey === scanKey ? edge : null;
-  const previewId = selected && groupById.has(selected.node_id) ? selected.node_id
-    : target && groupById.has(target.nodeId) ? target.nodeId
-    : activeNodeId !== null && groupById.has(activeNodeId) ? activeNodeId : groups[0]?.nodeId ?? null;
+  const previewId = selected && groupIds.has(selected.node_id) ? selected.node_id
+    : target && groupIds.has(target.nodeId) ? target.nodeId
+    : activeNodeId !== null && groupIds.has(activeNodeId) ? activeNodeId : groups[0]?.nodeId ?? null;
   useEffect(() => {
     if (previewId !== null) revealGroup(previewId);
   }, [previewId, revealGroup]);
 
-  // Load samples for every open chapter group whenever scanKey or openNodes changes.
-  useEffect(() => {
-    if (!scan || !scanKey) return;
-    let cancelled = false;
-    const toLoad = groups
-      .map((g) => g.nodeId)
-      .filter((nid) => {
-        if (!openNodes.has(nid) || nid === previewId) return false;
-        const existing = nodePages[nid];
-        return !existing || existing.scanKey !== scanKey;
-      });
-    if (toLoad.length === 0) return;
+  const { chapters, settled, loadMore } = useReviewSamples({
+    scanKey, groups, openNodes, previewId, skippedKeys: editTool.skippedKeys, read: fetchNodeSamples,
+  });
 
-    for (const nodeId of toLoad) {
-      void fetchNodeSamples(nodeId, 0).then((page) => {
-        if (cancelled || !mountedRef.current || !page) return;
-        setNodePages((prev) => ({
-          ...prev,
-          [nodeId]: {
-            scanKey,
-            samples: page.samples,
-            total: page.total,
-            loading: false,
-          },
-        }));
-      });
+  // A fresh scan forgets the unticked changes it no longer finds in the chapters it is for.
+  useEffect(() => {
+    if (!scan || !settled || checkedScanRef.current === scan) return;
+    checkedScanRef.current = scan;
+    const { rescanScope } = scan;
+    const found = new Map<number, ReadonlySet<string>>();
+    for (const nodeId of occurrencesByNode(editTool.skippedKeys).keys()) {
+      const chapter = chapters.find((c) => c.nodeId === nodeId);
+      if (chapter && rescanScope !== null && rescanScope !== 'all' && !rescanScope.includes(nodeId)) continue;
+      found.set(nodeId, collectOccurrenceKeys(chapter?.samples ?? []));
     }
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scanKey, openNodes, groups, fetchNodeSamples, previewId]);
-
-  const page = previewId !== null ? nodePages[previewId] : undefined;
-  const samples = page?.scanKey === scanKey ? page.samples : undefined;
-  const complete = samples !== undefined && samples.length === page?.total;
-  // Read all occurrences only for the chapter in the preview. Its list and paper share samples.
-  useEffect(() => {
-    if (!scanKey || previewId === null || complete) return;
-    let cancelled = false;
-    void fetchAllSamplePages(
-      (offset) => fetchNodeSamples(previewId, offset, NODE_PAGE_SIZE),
-      () => cancelled,
-    ).then((samples) => {
-      if (cancelled || !samples) return;
-      setNodePages((prev) => ({
-        ...prev,
-        [previewId]: { scanKey, samples, total: samples.length, loading: false },
-      }));
+    const pruned = pruneSkippedKeysForNodes(editTool.skippedKeys, found);
+    if (pruned.prunedCount === 0) return;
+    const nodeId = pruned.prunedNodeIds[0]!;
+    patchEditTool({
+      skippedKeys: pruned.nextSkipped,
+      skipsResetChapter: labels.get(nodeId)?.title ?? groups.find((g) => g.nodeId === nodeId)?.title ?? null,
     });
-    return () => { cancelled = true; };
-  }, [scanKey, previewId, fetchNodeSamples, complete]);
+  }, [scan, settled, chapters, groups, labels, editTool.skippedKeys, patchEditTool]);
 
-  const hits = useMemo(() => complete ? samples.flatMap(extractSampleOccurrences) : [], [complete, samples]);
+  const groupIndex = chapters.findIndex((c) => c.nodeId === previewId);
+  const chapter = chapters[groupIndex];
+  const samples = chapter?.samples;
+  const complete = samples !== undefined && chapter?.remaining === 0;
+  const hits = useMemo(() => complete ? chapterOccurrences(samples) : [], [complete, samples]);
   const chosen = hits.findIndex((item) => item.key === editTool.currentOccurrenceKey);
   const hitIndex = chosen >= 0 ? chosen : target?.last ? hits.length - 1 : 0;
   const hit = hits[hitIndex];
-  const groupIndex = groups.findIndex((g) => g.nodeId === previewId);
-  const preceding = groups.slice(0, groupIndex).reduce((sum, g) => sum + g.count, 0);
+  const preceding = chapters.slice(0, groupIndex).reduce((sum, c) => sum + c.count, 0);
   const pick = (key: string) => {
     patchEditTool({ currentOccurrenceKey: key });
     list.arrive();
@@ -462,12 +363,11 @@ export function TextDiffReviewBody({
     patchEditTool({ currentOccurrenceKey: null });
   };
   const skippedSet = useMemo(() => new Set(editTool.skippedKeys), [editTool.skippedKeys]);
+  const emptied = scan?.kind === 'find' ? scan.report.emptied_titles : undefined;
+  const blankTitles = useMemo(() => titlesLeftBlank(emptied, editTool.skippedKeys), [emptied, editTool.skippedKeys]);
   const marks = useMemo(() => buildChapterMarks(samples ?? [], previewId, hit?.key ?? null, skippedSet),
     [samples, previewId, hit?.key, skippedSet]);
-  const containerPaths = useMemo(
-    () => buildContainerPathMap(structure?.tree ?? []),
-    [structure?.tree],
-  );
+  const undrawn = useMemo(() => new Map(samples?.map((s) => [s.block_index, undrawnChanges(s)])), [samples]);
   const chapterMetricsMap = useMemo(() => {
     const map = new Map<number, string>();
     for (const c of diagnostics?.chapters ?? []) {
@@ -481,92 +381,47 @@ export function TextDiffReviewBody({
     return map;
   }, [diagnostics?.chapters, t]);
 
-  // Build flattened virtualized tree rows (`group` / `loading` / `change` / `more`).
+  // Build flattened virtualized tree rows (`group` / `loading` / `change` / `unlisted` / `more`).
   const treeRows = useMemo<ReviewTreeRow[]>(() => {
     const rows: ReviewTreeRow[] = [];
-    const skippedCounts = new Map<number, number>();
-    for (const key of skippedSet) {
-      const id = parseOccurrenceKey(key)?.node_id;
-      if (id !== undefined) skippedCounts.set(id, (skippedCounts.get(id) ?? 0) + 1);
-    }
-    for (const g of groups) {
-      const open = openNodes.has(g.nodeId);
-      const skippedInGroup = skippedCounts.get(g.nodeId) ?? 0;
+    for (const { nodeId, title, count, skipped, samples, loading, remaining } of chapters) {
+      const open = openNodes.has(nodeId);
+      const label = labels.get(nodeId);
       rows.push({
         kind: 'group',
-        key: `group-${g.nodeId}`,
-        nodeId: g.nodeId,
-        title: g.title,
-        count: g.count,
-        skippedInGroup,
+        key: `group-${nodeId}`,
+        nodeId,
+        title: label?.title ?? title,
+        count,
+        skippedInGroup: skipped,
         open,
-        containerPath: containerPaths.get(g.nodeId) ?? null,
+        containerPath: label?.path ?? null,
       });
       if (!open) continue;
-      const page = nodePages[g.nodeId];
-      if (!page || page.scanKey !== scanKey) {
-        rows.push({ kind: 'loading', key: `loading-${g.nodeId}`, nodeId: g.nodeId });
-        continue;
-      }
-      for (const sample of page.samples) {
+      for (const sample of samples ?? []) {
         const occs = extractSampleOccurrences(sample);
+        const count = unlistedChanges(sample);
+        const blanksTitle = sample.block_index == null && occs.length + count === 1 && !!emptied?.includes(nodeId);
         for (const item of occs) {
           rows.push({
             kind: 'change',
             key: `change-${item.key}`,
             item,
+            blanksTitle,
             skipped: skippedSet.has(item.key),
           });
         }
+        if (count > 0) {
+          rows.push({ kind: 'unlisted', key: `unlisted-${nodeId}-${sample.block_index ?? 'title'}`, count });
+        }
       }
-      if (page.loading) {
-        rows.push({ kind: 'loading', key: `loading-${g.nodeId}`, nodeId: g.nodeId });
-      } else if (page.samples.length < page.total) {
-        rows.push({
-          kind: 'more',
-          key: `more-${g.nodeId}`,
-          nodeId: g.nodeId,
-          remaining: page.total - page.samples.length,
-        });
-      }
+      if (!samples || loading) rows.push({ kind: 'loading', key: `loading-${nodeId}`, nodeId });
+      else if (remaining > 0) rows.push({ kind: 'more', key: `more-${nodeId}`, nodeId, remaining });
     }
     return rows;
-  }, [groups, openNodes, nodePages, scanKey, skippedSet, containerPaths]);
+  }, [chapters, openNodes, skippedSet, labels, emptied]);
 
   useRevealHit(list, treeRows.findIndex((row) => row.kind === 'change' && row.item.key === hit?.key));
-
-  const loadMoreForNode = useCallback(
-    async (nodeId: number) => {
-      const cur = nodePages[nodeId];
-      if (!cur || cur.loading) return;
-      setNodePages((prev) => ({
-        ...prev,
-        [nodeId]: { ...cur, loading: true },
-      }));
-      const fetched = await fetchNodeSamples(nodeId, cur.samples.length);
-      if (!mountedRef.current) return;
-      if (fetched) {
-        setNodePages((prev) => {
-          const latest = prev[nodeId];
-          if (!latest || latest.scanKey !== scanKey) return prev;
-          return {
-            ...prev,
-            [nodeId]: {
-              scanKey,
-              samples: [...latest.samples, ...fetched.samples],
-              total: fetched.total,
-              loading: false,
-            },
-          };
-        });
-      } else {
-        setNodePages((prev) =>
-          prev[nodeId]?.scanKey === scanKey ? { ...prev, [nodeId]: { ...cur, loading: false } } : prev,
-        );
-      }
-    },
-    [nodePages, fetchNodeSamples, scanKey],
-  );
 
   const { range, resetAnchor } = useReviewRange(treeRows, scanKey);
   const toggleSkipOccurrence = (key: string, include: boolean, meta?: CheckboxMeta) => {
@@ -576,19 +431,17 @@ export function TextDiffReviewBody({
   };
 
   const scanCurrent = scan !== null && !dryRun.pending;
+  // Apply writes what the list and the paper show, never a selection they have yet to catch up with.
+  const canApply = scanCurrent && settled && !applying;
   const refreshing = dryRun.pending && treeRows.length > 0;
 
-  const totalRawChanges = scan
-    ? scan.kind === 'smart'
-      ? scan.report.substitutions
-      : scan.report.replacements
-    : 0;
+  const totalRawChanges = chapters.reduce((sum, c) => sum + c.count, 0);
   const totalItems = scan
     ? scan.kind === 'smart'
       ? (scan.report.samples_total ?? scan.report.blocks_modified + scan.report.titles_modified)
       : (scan.report.samples_total ?? 0)
     : null;
-  const skippedCount = editTool.skippedKeys.length;
+  const skippedCount = chapters.reduce((sum, c) => sum + c.skipped, 0);
   const includedCount = Math.max(0, totalRawChanges - skippedCount);
 
   const runApply = useCallback(
@@ -623,60 +476,31 @@ export function TextDiffReviewBody({
 
   const applyScope = useCallback(
     (targetNodeId: number | undefined, closeAfter: boolean) => {
-      if (!scan || !scanCurrent) return;
-      const target = targetNodeId === undefined ? null : groupById.get(targetNodeId);
-      if (targetNodeId !== undefined && !target) return;
-
-      void runApply(async () => {
-        const options = { expectedStateVersion: scan.state_version, dryRun: false };
+      if (!scan || !canApply) return;
+      void runApply(() => {
+        // A review can list only a part of the changes, so it names the ones to leave out.
         const skip = buildOccurrenceList(editTool.skippedKeys, targetNodeId);
-        let selection;
-        if (target?.isContainer) {
-          // Apply exactly the group's own rows with the same scope as the preview.
-          const samples = await fetchAllSamplePages(
-            (offset) => fetchNodeSamples(target.nodeId, offset, NODE_PAGE_SIZE),
-            () => !mountedRef.current || storeApi.getState().projectGen !== projectGen,
-          );
-          if (!samples) return null;
-          const included = [...collectOccurrenceKeys(samples)].filter((key) => !skippedSet.has(key));
-          const only = buildOccurrenceList(included, target.nodeId);
-          if (!only.length) return null;
-          selection = { only };
-        } else {
-          selection = {
-            scopeNodeIds: target ? [target.nodeId] : scan.query.scopeNodeIds,
-            skip: skip.length > 0 ? skip : undefined,
-          };
-        }
+        const options = {
+          ...(targetNodeId !== undefined && ownScope(targetNodeId)),
+          skip: skip.length > 0 ? skip : undefined,
+          expectedStateVersion: scan.state_version,
+          dryRun: false,
+        };
         return scan.kind === 'smart'
-          ? applySmartTypography({ ...scan.query, ...selection, ...options })
-          : replaceText({ ...scan.query, ...selection, ...options });
+          ? applySmartTypography({ ...scan.query, ...options })
+          : replaceText({ ...scan.query, ...options });
       }).then((res) => {
         if (!res || !mountedRef.current || targetNodeId !== undefined) return;
         patchEditTool({ skippedKeys: [], skipsResetChapter: null });
         if (closeAfter) onClose();
       });
     },
-    [
-      scan,
-      scanCurrent,
-      editTool.skippedKeys,
-      groupById,
-      projectGen,
-      fetchNodeSamples,
-      skippedSet,
-      runApply,
-      applySmartTypography,
-      replaceText,
-      storeApi,
-      patchEditTool,
-      onClose,
-    ],
+    [scan, canApply, editTool.skippedKeys, runApply, applySmartTypography, replaceText, patchEditTool, onClose],
   );
 
   const applySingleOccurrence = useCallback(
     (itemKey: string) => {
-      if (!scan || !scanCurrent) return;
+      if (!scan || !canApply) return;
       const occ = parseOccurrenceKey(itemKey);
       if (!occ) return;
 
@@ -697,12 +521,13 @@ export function TextDiffReviewBody({
         });
       });
     },
-    [scan, scanCurrent, runApply, applySmartTypography, replaceText],
+    [scan, canApply, runApply, applySmartTypography, replaceText],
   );
 
   const renderGroupRow = (row: Extract<ReviewTreeRow, { kind: 'group' }>, isSticky = false) => {
     const pageRange = chapterMetricsMap.get(row.nodeId) ?? null;
     const chapterIncluded = Math.max(0, row.count - row.skippedInGroup);
+    const blank = blankTitles.includes(row.nodeId);
     return (
       <div
         className={styles.groupRow}
@@ -735,7 +560,8 @@ export function TextDiffReviewBody({
         <QButton
           variant="ghost"
           size="xs"
-          disabled={applying || !scanCurrent || chapterIncluded === 0}
+          disabled={!canApply || chapterIncluded === 0 || blank}
+          title={blank ? t('edit.blankTitlesTip') : undefined}
           ariaLabel={t('common.colonPair', { a: t('common.apply'), b: row.title })}
           testId={isSticky ? undefined : `edit-group-apply-${row.nodeId}`}
           onClick={() => applyScope(row.nodeId, false)}
@@ -759,6 +585,7 @@ export function TextDiffReviewBody({
     const flags: string[] = [];
     if (editTool.caseSensitive) flags.push('Aa');
     if (editTool.wholeWord) flags.push('ab');
+    if (editTool.regex) flags.push('.*');
     if (editTool.includeTitles) flags.push('T');
     const pairText = `${visibleWhitespace(editTool.findQuery)} → ${visibleWhitespace(editTool.replaceText)}`;
     return flags.length > 0 ? `${pairText} · ${flags.join(' ')}` : pairText;
@@ -769,6 +596,7 @@ export function TextDiffReviewBody({
     editTool.replaceText,
     editTool.caseSensitive,
     editTool.wholeWord,
+    editTool.regex,
     editTool.includeTitles,
     t,
     formatNumber,
@@ -777,18 +605,16 @@ export function TextDiffReviewBody({
   const includesExcluded = excluded.size > 0 && treeRows.some(
     (row) => row.kind === 'group' && excluded.has(row.nodeId) && row.skippedInGroup < row.count,
   );
+  const rules = useReviewRules(mode, slots.compact, treeRows.length > 0);
   const title = t(mode === 'smart' ? 'edit.smartTypography' : 'edit.findReplace');
-  const applyDisabled =
-    (mode === 'find' && !editTool.findQuery) ||
-    includedCount === 0 ||
-    applying ||
-    !scanCurrent;
+  const applyDisabled = (mode === 'find' && !editTool.findQuery) || includedCount === 0 || !canApply
+    || blankTitles.length > 0;
 
   return (
     <ProofingReviewFrame
       slots={slots}
       tool={mode}
-      hasFindings={treeRows.length > 0}
+      {...rules}
       showingPreview={preview}
       setPreview={setPreview}
       preview={
@@ -798,12 +624,14 @@ export function TextDiffReviewBody({
           visible={!slots.compact || preview}
           hit={hit}
           version={scan?.state_version}
-          position={preceding + hitIndex + 1}
+          position={preceding + (hit?.position ?? 0)}
           total={totalRawChanges}
           pending={dryRun.pending || (previewId !== null && !complete)}
+          fault={slots.compact ? fault : faultLabel}
           busy={applying || !scanCurrent}
           excluded={skippedSet}
           marks={marks}
+          undrawn={undrawn}
           onPick={pick}
           onToggle={toggleSkipOccurrence}
           onStep={step}
@@ -817,14 +645,15 @@ export function TextDiffReviewBody({
           <span className={styles.excludedNote} role="status">{t('edit.includesExcluded')}</span>
         )
       }
-      rules={<EditRulesPane tool={mode} report={scan?.report} pending={dryRun.pending} />}
+      rules={<EditRulesPane tool={mode} report={scan?.report} fault={fault} pending={dryRun.pending} />}
       rulesSummary={ruleLineSummary}
       primaryAction={
         <QButton
           variant="primary"
           size="sm"
           disabled={applyDisabled}
-          title={includedCount === 0 ? t('edit.noChanges') : undefined}
+          title={blankTitles.length > 0 ? t('edit.blankTitlesTip')
+            : includedCount === 0 ? faultLabel ?? (scan ? t('edit.noChanges') : undefined) : undefined}
           testId={mode === 'smart' ? 'btn-smart-apply' : 'btn-replace-apply'}
           onClick={() => applyScope(undefined, editTool.scope === 'manuscript' && skippedCount === 0)}
         >
@@ -847,6 +676,22 @@ export function TextDiffReviewBody({
               </QBadge>
             )}
           </>
+        )}
+        {blankTitles.length > 0 && (
+          <span role="status">
+            <QButton
+              variant="ghost"
+              size="xs"
+              className={styles.reviewNoticeBtn}
+              title={t('edit.blankTitlesTip')}
+              testId="edit-blank-titles-note"
+              onClick={() => pick(occurrenceKey(blankTitles[0], null, 0))}
+            >
+              {tp('edit.blankTitles', blankTitles.length, {
+                chapter: labels.get(blankTitles[0])?.title ?? groups.find((g) => g.nodeId === blankTitles[0])?.title ?? '',
+              })}
+            </QButton>
+          </span>
         )}
         {editTool.skipsResetChapter && (
           <span className={styles.reviewStatusNote} role="status" data-testid="edit-skips-reset-note">
@@ -874,7 +719,9 @@ export function TextDiffReviewBody({
         isGroupRow={isGroupRow}
         renderStickyGroup={(row) => row.kind === 'group' && renderGroupRow(row, true)}
         empty={
-          dryRun.pending ? (
+          fault ? (
+            rules.rulesOpen ? faultLabel : fault
+          ) : dryRun.pending ? (
             <QPendingSpinner pending variant="inline" label={t('common.loading')} />
           ) : mode === 'find' && !editTool.findQuery ? (
             t('edit.findPlaceholder')
@@ -893,6 +740,13 @@ export function TextDiffReviewBody({
               </div>
             );
           }
+          if (row.kind === 'unlisted') {
+            return (
+              <div className={`${styles.moreRow} ${styles.unlisted}`}>
+                {t('replaceSource.moreOmitted', { count: formatNumber(row.count, 0) })}
+              </div>
+            );
+          }
           if (row.kind === 'more') {
             return (
               <div className={styles.moreRow}>
@@ -900,7 +754,7 @@ export function TextDiffReviewBody({
                   variant="ghost"
                   size="xs"
                   testId={`edit-group-more-${row.nodeId}`}
-                  onClick={() => void loadMoreForNode(row.nodeId)}
+                  onClick={() => void loadMore(row.nodeId)}
                 >
                   {t('edit.showMore')} ({formatNumber(row.remaining, 0)})
                 </QButton>
@@ -908,7 +762,7 @@ export function TextDiffReviewBody({
             );
           }
 
-          const { item, skipped } = row;
+          const { item, skipped, blanksTitle } = row;
           const isCurrent = hit?.key === item.key;
           const useGlyph = isGlyphChange(item.before, item.after);
           const before = visibleWhitespace(item.before);
@@ -1009,7 +863,8 @@ export function TextDiffReviewBody({
                 <QButton
                   variant="ghost"
                   size="xs"
-                  disabled={applying || !scanCurrent}
+                  disabled={!canApply || blanksTitle}
+                  title={blanksTitle ? t('edit.blankTitlesTip') : undefined}
                   testId={`edit-occ-apply-${item.nodeId}-${item.blockIndex ?? 'title'}-${item.ordinal}`}
                   onClick={() => applySingleOccurrence(item.key)}
                 >

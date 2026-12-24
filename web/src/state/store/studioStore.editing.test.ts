@@ -4,6 +4,7 @@ import { createVirtualBrowser } from '@/client/testBrowserStorage';
 import { QuireError, type HistoryScope } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import { LEFT_PANE_DRAWER_MAX_WIDTH } from './helpers';
+import { renderedSheets } from './renderedSheets';
 import type { StudioStore } from './types';
 import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic, makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
 import {
@@ -68,6 +69,42 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       await state().requestExportPdf('reading');
       if (state().exportPreflight) await state().confirmExportPreflight();
       expect(triggerDownload.mock.calls[0]?.[0]).toEqual(new Uint8Array([version]));
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('hands a refused pattern to the search that asked, and raises a notice for anyone else', async () => {
+    const fault = new QuireError('not valid', 'invalid_input', {
+      reason: 'invalid_pattern', causes: ['unclosed group'],
+    });
+    const client = createMockClient();
+    vi.mocked(client.replaceText).mockRejectedValue(fault);
+    const handle = createStudioStore({ createClient: async () => client, localStorage: null, sessionStorage: null });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      const search = {
+        find: '(', replace: '', regex: true, caseSensitive: false, includeTitles: true, dryRun: true,
+      };
+      const onPatternFault = vi.fn();
+      const { toasts } = state();
+      expect(await state().replaceText(search, onPatternFault)).toBeNull();
+      expect(onPatternFault.mock.calls).toEqual([[fault]]);
+      expect(state().toasts).toBe(toasts);
+      expect(state().lastError).toBeNull();
+
+      expect(await state().replaceText(search)).toBeNull();
+      expect(state().toasts.at(-1)).toMatchObject({
+        tone: 'danger', message: 'This pattern is not a valid regular expression (unclosed group).',
+      });
+
+      // Any other refusal is not the pattern's, so the search does not hide it.
+      vi.mocked(client.replaceText).mockRejectedValue(new QuireError('fixed pages', 'unsupported_for_pdf'));
+      expect(await state().replaceText(search, onPatternFault)).toBeNull();
+      expect(onPatternFault).toHaveBeenCalledTimes(1);
+      expect(state().toasts).toHaveLength(toasts.length + 2);
     } finally {
       handle.dispose();
     }
@@ -1190,14 +1227,12 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         warnings: [],
         structured_warnings: [],
       },
-      imposedOutput: {
-        imposition: settings.imposition,
-        imposition_summary: settings.imposition_summary,
+      imposedOutput: renderedSheets(settings, {
         pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
         warnings: [],
         outputPdfPages: 4,
         plan,
-      },
+      }),
     });
 
     // Source page 2 is outside page_range "9-16" -> stays on sheet index 0 and reports out of range.
@@ -1306,11 +1341,9 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
           warnings: [],
           structured_warnings: [],
         },
-        imposedOutput: {
-          imposition: settings.imposition,
-          imposition_summary: settings.imposition_summary,
+        imposedOutput: renderedSheets(settings, {
           pdfBytes: PDF, warnings: [], outputPdfPages: 4, plan: BASE_SIGNATURE_PLAN,
-        },
+        }),
         reimposeOwed: false,
         impositionPending: false,
       });
@@ -1361,7 +1394,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         handle.store.setState({ compiledPdfBytes: pdf });
         await state().selectNode(2);
         expect(state()).toMatchObject({
-          canvasView: 'imposed', ribbonTab: 'print', selectedNodeId: 2, activeSpreadPage: STALE_PAGE,
+          canvasView: 'imposed', ribbonTab: 'print', selectedNodeId: 2, activeSpreadPage: 7,
         });
         expect(state().activeSheetIndex).not.toBe(0);
         expect(client.previewChapterSvg).not.toHaveBeenCalled();
@@ -1900,6 +1933,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     }));
     const replaceText = vi.fn(async (opts: { dryRun?: boolean }) => ({
       dry_run: Boolean(opts.dryRun),
+      matches: 1,
       replacements: 1,
       affected_nodes: [1],
       by_node: [{ node_id: 1, title: 'Chapter 1', count: 1, is_container: false }],

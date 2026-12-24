@@ -10,13 +10,13 @@ use crate::impose::{
 };
 use crate::model::bounds::{BOUNDS, IntBound, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
-    AddedPagePosition, AssetId, Block, CreepMode, DropCapStyle, LayoutSpec, NodeId,
-    PageArtworkFraming, PageSizeMode, PhysicalBook, ProjectSource, Work, checked_language_tag,
-    format_f64_compact, normalize_hex_color, validate_text_field,
+    AddedPagePosition, Block, CreepMode, DropCapStyle, LayoutSpec, NodeId, PageArtworkFraming,
+    PageSizeMode, PhysicalBook, ProjectSource, Work, checked_language_tag, format_f64_compact,
+    normalize_hex_color, ornament_id, validate_text_field,
 };
 use crate::structure::{
     build_book_pages_sequence, estimate_volume_pagination, subtitles,
-    unassigned_non_boilerplate_nodes_excluding, volume_printing_dividers,
+    unassigned_non_boilerplate_nodes_excluding, volume_divider_ids,
 };
 use crate::trace::Stopwatch;
 use crate::typeset::{
@@ -254,10 +254,7 @@ pub(super) fn apply_typography_patch(
         next.layout.chapter_after_space_mm = v;
     }
     if let Some(v) = patch.chapter_heading_ornament_asset {
-        next.layout.chapter_heading_ornament_asset = v.and_then(|aid| {
-            let trimmed = aid.0.trim().to_string();
-            (!trimmed.is_empty()).then_some(AssetId(trimmed))
-        });
+        next.layout.chapter_heading_ornament_asset = v.and_then(ornament_id);
     }
     if let Some(v) = patch.chapter_heading_ornament_position {
         next.layout.chapter_heading_ornament_position = v;
@@ -383,6 +380,18 @@ pub(super) fn apply_typography_patch(
             }
         }
     }
+    for (ornament, change) in [
+        (
+            &mut next.layout.title_page_ornament,
+            patch.title_page_ornament,
+        ),
+        (&mut next.layout.divider_ornament, patch.divider_ornament),
+        (&mut next.layout.end_page_ornament, patch.end_page_ornament),
+    ] {
+        if let Some(change) = change {
+            ornament.apply_patch(change);
+        }
+    }
     if let Some(v) = patch.include_end_page {
         next.layout.include_end_page = v;
     }
@@ -408,7 +417,12 @@ pub(super) fn apply_typography_patch(
     }
     if let Some(mut pages) = patch.added_pages {
         let continued = project.containers_continued_in(vol.id);
-        let printing_dividers = volume_printing_dividers(work, vol, &continued);
+        let printing_dividers = volume_divider_ids(
+            vol,
+            &work.node_map(),
+            &work.ancestor_containers_map(),
+            &continued,
+        );
         let mut used_ids: std::collections::HashSet<String> = pages
             .iter()
             .map(|p| p.id.trim().to_string())
@@ -925,6 +939,7 @@ impl QuireSession {
         );
         let book_pages = build_book_pages_sequence(
             work,
+            &project.custom_assets,
             &candidate,
             &continued,
             &numbers,
@@ -1210,28 +1225,27 @@ impl QuireSession {
                     let raw_node = work
                         .find_node(cid)
                         .ok_or(SessionError::NodeNotFound(cid.0))?;
-                    if raw_node.children.is_empty() || !raw_node.blocks.is_empty() {
+                    if raw_node.children.is_empty() {
                         return Err(SessionError::InvalidInput(format!(
                             "node {} is not a container with a divider page",
                             cid.0
                         )));
                     }
-                    if project.containers_continued_in(volume_id).contains(&cid) {
+                    let continued = project.containers_continued_in(volume_id);
+                    if continued.contains(&cid) {
                         return Err(SessionError::InvalidInput(format!(
                             "node {} is continued from an earlier physical volume and has no divider page in volume {volume_id}",
                             cid.0
                         )));
                     }
-                    let vol_expanded = work
-                        .expand_node_ids(&vol.node_ids)
-                        .map_err(SessionError::InvalidInput)?;
-                    let expanded = work
-                        .expand_node_ids(&[cid])
-                        .map_err(SessionError::InvalidInput)?;
-                    if !allow_unassigned && !expanded.iter().any(|leaf| vol_expanded.contains(leaf))
-                    {
+                    let prints_here = || {
+                        let ancestors = work.ancestor_containers_map();
+                        volume_divider_ids(vol, &work.node_map(), &ancestors, &continued)
+                            .contains(&cid)
+                    };
+                    if !allow_unassigned && !prints_here() {
                         return Err(SessionError::InvalidInput(format!(
-                            "node {} is not assigned to physical volume {volume_id}",
+                            "node {} has no divider page in physical volume {volume_id}",
                             cid.0
                         )));
                     }

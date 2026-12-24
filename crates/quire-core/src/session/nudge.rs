@@ -299,9 +299,11 @@ impl QuireSession {
             }
             let improves = diag.short_trailing_pages.len() < before.short_trailing_pages.len();
             if same_page && !improves {
-                structured_warnings.push(StructuredWarning::nudge_same_page_skipped(
-                    before.short_trailing_pages.len(),
-                    diag.short_trailing_pages.len(),
+                structured_warnings.push(StructuredWarning::from(
+                    WarningDetail::NudgeSamePageSkipped {
+                        before_count: before.short_trailing_pages.len(),
+                        after_count: diag.short_trailing_pages.len(),
+                    },
                 ));
             }
             if stable

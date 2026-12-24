@@ -1,4 +1,5 @@
 import type { QuireClient } from '@/client/types';
+import { compileLandingPage, selectionPageInput, targetPageForSelection } from '@/features/canvas/readingSync';
 import { chapterLocation } from '@/state/structureTree';
 import { cacheCompiledVolume, MEMORY_PROFILE_VIEW, STUDIO_READ_CHAPTER_OPTS } from './helpers';
 import { renderedSheets, showSheets } from './renderedSheets';
@@ -26,19 +27,55 @@ export function createBookNavigation(
     if (!selection.isVolumePickCurrent(pick)) return get().projectGen === pick.gen;
     const seq = ++rt.imposeSeq;
     const unchanged = h.captureOutput();
-    const current = () => seq === rt.imposeSeq && unchanged();
+    let settingsVersion: number | undefined;
+    const current = () =>
+      seq === rt.imposeSeq &&
+      unchanged() &&
+      (settingsVersion === undefined ||
+        (get().volumeSettings?.volume_id === pick.volumeId &&
+          get().volumeSettings?.state_version === settingsVersion));
     set({ compileState: 'imposing' });
     try {
       await prepare(current);
       if (!current()) return get().projectGen === pick.gen;
       const settings = get().volumeSettings;
+      if (settings) {
+        settingsVersion = settings.state_version;
+        if (!current()) return get().projectGen === pick.gen;
+      }
       const imposed = settings ? renderedSheets(settings, await client.imposePdf(pick.volumeId)) : null;
       if (!current()) return get().projectGen === pick.gen;
+      const curState = get();
+      const leafId = curState.selectedNodeId !== null
+        ? chapterLocation(curState.structure, curState.selectedNodeId).leafId
+        : curState.activeChapter?.node_id ?? null;
+      const readingBlock = leafId !== null ? (rt.textReadingBlockByNode.get(leafId) ?? 0) : 0;
+      let sheetResolved = false;
       set((s) => ({
         compiledPdfBytes: s.memoryProfile === 'low_memory' ? null : s.compiledPdfBytes,
-        ...showSheets(s, imposed),
+        ...showSheets(s, imposed, {
+          readingBlock,
+          navAuthority: rt.navAuthority,
+          bookOpeningUntouched: rt.bookOpeningUntouched,
+          onResolved: (res) => {
+            sheetResolved = res.sheetResolved;
+          },
+        }),
         compileState: 'ready',
       }));
+      if (imposed?.plan) {
+        rt.lastImposedMeta = {
+          volumeId: pick.volumeId,
+          plan: imposed.plan,
+          imposition: imposed.imposition,
+          outputPdfPages: imposed.outputPdfPages,
+          stale: false,
+        };
+      }
+      if (rt.navAuthority?.volumeId === pick.volumeId && sheetResolved) {
+        rt.navAuthority.synced.imposed = true;
+        rt.navAuthority.synced.spread = true;
+      }
       return true;
     } catch (err) {
       if (!current()) return get().projectGen === pick.gen;
@@ -48,7 +85,7 @@ export function createBookNavigation(
     } finally {
       const s = get();
       if (!rt.disposed && seq === rt.imposeSeq && h.isStillActive(pick.gen, pick.volumeId) &&
-          s.compileState === 'imposing' && !unchanged()) {
+          s.compileState === 'imposing' && !current()) {
         // Do not wait for the opening task from inside itself. Only retry sheets for
         // an already compiled book, and leave a newer request in charge of its state.
         const settings = s.volumeSettings;
@@ -93,11 +130,15 @@ export function createBookNavigation(
     }
     // A repeated click keeps the switch that owns the settings, cache check and first sheets.
     if (sameBook && loadingVolume && selection.isPickCurrent(loadingVolume)) {
+      rt.navAuthority = null;
+      rt.bookOpeningUntouched = true;
       set({ activeSpreadPage: 1, previewSpreadPage: 1, activeSheetIndex: 0 });
       return null;
     }
     // Returning to the start of a loaded book only supersedes the chapter pick.
     if (sameBook && cur.volumeSettings && (cur.compiledPdfBytes || cur.imposedOutput)) {
+      rt.navAuthority = null;
+      rt.bookOpeningUntouched = true;
       const pick = selection.pick({
         volumeId,
         ...(firstNode !== null ? { nodeId: firstNode } : {}),
@@ -147,6 +188,11 @@ export function createBookNavigation(
       !cur.isPdfProject && cur.memoryProfile !== 'low_memory'
         ? rt.compiledByVol.get(volumeId)
         : undefined;
+    const pickedPage = cachedTarget && targetNode !== undefined
+      ? targetPageForSelection(selectionPageInput(cur, {
+          nodeId: targetNode, diagnostics: cachedTarget.diagnostics,
+        }))?.page
+      : undefined;
     let started: SelectionPick | null = null;
     const opened = await h.runAction(
       async (client) => {
@@ -155,6 +201,13 @@ export function createBookNavigation(
           rt.imposeTimer = null;
         }
         rt.imposeSeq += 1;
+        if (targetNode === undefined || !sameBook) {
+          rt.navAuthority = null;
+        }
+        if (!sameBook) {
+          rt.lastImposedMeta = null;
+        }
+        rt.bookOpeningUntouched = targetNode === undefined;
         // Publish the destination and its book together. A direct chapter pick
         // owns its own text and preview reads once the book is ready.
         const pick = selection.pick({
@@ -174,7 +227,7 @@ export function createBookNavigation(
             imposedOutput: null,
             reimposeOwed: false,
             compileState: cachedTarget ? 'ready' : 'idle',
-            activeSpreadPage: cachedTarget?.activeSpreadPage ?? 1,
+            activeSpreadPage: pickedPage ?? cachedTarget?.activeSpreadPage ?? 1,
             activeSheetIndex: 0,
           }),
         });
@@ -231,18 +284,37 @@ export function createBookNavigation(
           return loadInitialSheets(client, pick, async (current) => {
             const compiled = await client.compileBook(volumeId, { fetchPdf: false });
             if (!current()) return;
+            const s = get();
+            const leafId = s.selectedNodeId !== null
+              ? chapterLocation(s.structure, s.selectedNodeId).leafId
+              : s.activeChapter?.node_id ?? null;
+            const landingPage = compileLandingPage({
+              ...selectionPageInput(s, {
+                diagnostics: compiled.diagnostics,
+                readingBlock: leafId !== null ? (rt.textReadingBlockByNode.get(leafId) ?? 0) : 0,
+                includePreviewOffset: true,
+              }),
+              volumeId,
+              activeSpreadPage: s.activeSpreadPage,
+              preservePage: false,
+              openingUntouched: rt.bookOpeningUntouched,
+            });
             cacheCompiledVolume(
               rt.compiledByVol,
               volumeId,
               {
                 diagnostics: compiled.diagnostics,
                 compiledPdfBytes: compiled.pdfBytes,
-                activeSpreadPage: 1,
+                activeSpreadPage: landingPage,
               },
-              get().memoryProfile,
-              get().isPdfProject,
+              s.memoryProfile,
+              s.isPdfProject,
             );
-            set({ diagnostics: compiled.diagnostics, compiledPdfBytes: compiled.pdfBytes });
+            set({
+              diagnostics: compiled.diagnostics,
+              compiledPdfBytes: compiled.pdfBytes,
+              activeSpreadPage: landingPage,
+            });
             const compiledSettings = await client.getVolumeSettings(volumeId);
             if (!current()) return;
             set({ volumeSettings: h.withQueuedOptimistic(volumeId, compiledSettings) });
@@ -264,8 +336,8 @@ export function createBookNavigation(
           }
           return true;
         }
+        const previewPick = selection.beginPreview({ pick, volumeId });
         try {
-          const previewPick = selection.beginPreview({ pick, volumeId });
           const previewPages = MEMORY_PROFILE_VIEW[get().memoryProfile].previewPages;
           const prev = await client.previewChapterSvg(
             volumeId,
@@ -279,7 +351,7 @@ export function createBookNavigation(
             extra: { previewSpreadPage: (prev.page_offset ?? 0) + 1 },
           });
         } catch {
-          selection.showForPick(pick, { preview: null });
+          selection.showForPick(previewPick, { preview: null });
         }
         return true;
       },

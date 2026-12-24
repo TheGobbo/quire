@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { humanizeError } from '@/client/humanizeError';
-import { type AssetBatchRow, QuireError } from '@/client/types';
+import { type AssetBatchDpi, type AssetBatchRow, QuireError } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioSelector } from '@/state/studioStore';
 import { type CheckboxMeta, useRangeSelection, useSingleFlightDryRun } from '@/ui';
@@ -33,7 +33,10 @@ function initialSelection(report: Selection['report'], previous?: Selection): Se
   return { report, matches, ids };
 }
 
-/** Staging prices all matches. Any subset needs its own archive projection, including metadata. */
+/**
+ * Staging measures all matches. Any subset needs its own archive projection, including metadata, and
+ * its own print resolutions: one replacement can decide whether another illustration still prints.
+ */
 export function useReplacementSelection({ report, stale, invalidate }: ReplaceAllBatch) {
   const { t } = useI18n();
   const client = useStudioSelector((s) => s.client);
@@ -45,10 +48,10 @@ export function useReplacementSelection({ report, stale, invalidate }: ReplaceAl
   const { range, resetAnchor } = useRangeSelection(orderedIds, report);
   const all = matches.size > 0 && selectedIds.size === matches.size;
   const request = useMemo(() => {
-    if (!client || !report || !selectedIds.size || all || stale) return null;
+    if (!client || !report || !matches.size || all || stale) return null;
     return { client, report, ids: Array.from(selectedIds) };
-  }, [client, report, selectedIds, all, stale]);
-  const { data, pending, error, run, reset } = useSingleFlightDryRun({
+  }, [client, report, matches, selectedIds, all, stale]);
+  const { data, pending, error, run, cancel, reset } = useSingleFlightDryRun({
     generation,
     onError: (err) => { if (err instanceof QuireError) invalidate(err.code); },
     execute: async (check: NonNullable<typeof request>) => {
@@ -60,20 +63,31 @@ export function useReplacementSelection({ report, stale, invalidate }: ReplaceAl
       if (result.batch_id !== batch_id || result.state_version !== state_version) {
         throw new QuireError('', 'stale_preview');
       }
-      return { check, over: result.over_limit_bytes };
+      return {
+        check,
+        over: result.over_limit_bytes,
+        dpi: new Map(result.dpi.map((row) => [row.asset_id, row])),
+      };
     },
   });
   useEffect(() => {
     if (request) run(request);
+    // A stale review keeps the readings it showed last.
+    else if (stale) cancel();
     else reset();
-  }, [request, generation, run, reset]);
+  }, [request, generation, stale, run, cancel, reset]);
 
   const failure = request && !pending && error ? humanizeError(error, t) : null;
   const over = all ? report?.over_limit_bytes
     : data?.check === request && !pending && !error ? data.over : null;
+  // While a check runs, the rows keep the readings of the one before it.
+  const measured = !all && data?.check.report === report ? data.dpi : null;
   return {
     selectedIds,
     all,
+    /** Print resolution of a row's illustration now, and with its new file next to the selected ones. */
+    dpiOf: (row: AssetBatchRow): Omit<AssetBatchDpi, 'asset_id'> =>
+      (row.matched_asset_id && measured?.get(row.matched_asset_id)) || row,
     setAll: (checked: boolean) => {
       resetAnchor();
       setSelection({ report, matches, ids: checked ? new Set(orderedIds) : new Set() });

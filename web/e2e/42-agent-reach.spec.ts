@@ -221,7 +221,7 @@ const RIBBON_REACH: ReadonlyArray<{ was: string; reach: (agent: Agent) => Promis
       const dialog = await openExport(agent);
       for (const [format, submit] of [
         ['EPUB 3.3', 'Export EPUB 3'],
-        ['Word / Affinity', 'Export .docx'],
+        ['Word manuscript', 'Export .docx'],
         ['Markdown', 'Export Markdown'],
         ['Typst source', 'Export Typst'],
       ] as const) {
@@ -284,7 +284,7 @@ test.describe('Agent reach from the ribbon', () => {
     const agent = new Agent(page);
     const dialog = await openExport(agent);
     expect(await agent.exportButton()).toBe('Export .quire');
-    for (const format of ['Reading PDF', 'EPUB 3.3', 'Word / Affinity', 'Markdown', 'Typst source']) {
+    for (const format of ['Reading PDF', 'EPUB 3.3', 'Word manuscript', 'Markdown', 'Typst source']) {
       const refused = await agent.tryAct([{ ref: dialog, action: 'press', args: [format] }]);
       expect(refused.ok, format).toBe(false);
       expect(refused.error?.message, format).toMatch(/disabled/);

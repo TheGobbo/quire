@@ -1,8 +1,13 @@
+mod book_layout;
+mod generated;
+
 use std::io::{Cursor, Write};
 
 use quire_core::diagnostics::{ImportSplitRule, WarningDetail};
 use quire_core::importer::{Importer, ImporterRegistry, StructurePolicy};
-use quire_core::model::{AssetId, Block, Inline, NodeKind, PageDirection, SourceFormat, TextAlign};
+use quire_core::model::{
+    AssetId, Block, Inline, LiteraryNode, NodeKind, PageDirection, SourceFormat, TextAlign, Work,
+};
 use quire_import_docx::DocxImporter;
 use zip::write::SimpleFileOptions;
 
@@ -2550,6 +2555,208 @@ fn docx_import_direct_jc_overrides_quire_align_style() {
     );
 }
 
+/// Imports a chapter of four paragraphs that get `inherited` from `level` of their style chain, and
+/// returns their alignments. The first `aligned` of them also carry `direct` themselves.
+fn import_four_paragraphs(
+    rtl: bool,
+    level: &str,
+    inherited: Option<&str>,
+    direct: &str,
+    aligned: usize,
+) -> Vec<Option<TextAlign>> {
+    let set_at = |wanted: &str| match inherited {
+        Some(jc) if level == wanted => format!("<w:pPr><w:jc w:val=\"{jc}\"/></w:pPr>"),
+        _ => String::new(),
+    };
+    let mut builder = DocxBuilder::new();
+    builder.set_styles(&format!(
+        r#"
+        <w:docDefaults><w:pPrDefault>{}</w:pPrDefault></w:docDefaults>
+        <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>{}</w:style>
+        <w:style w:type="paragraph" w:styleId="BodyText">
+          <w:name w:val="Body Text"/><w:basedOn w:val="Normal"/>{}
+        </w:style>
+        "#,
+        set_at("docDefaults"),
+        set_at("Normal"),
+        set_at("BodyText"),
+    ));
+    let bidi = if rtl { "<w:bidi/>" } else { "" };
+    let body: String = (0..4)
+        .map(|n| {
+            let jc = if n < aligned {
+                format!("<w:jc w:val=\"{direct}\"/>")
+            } else {
+                String::new()
+            };
+            format!(
+                "<w:p><w:pPr><w:pStyle w:val=\"BodyText\"/>{bidi}{jc}</w:pPr>\
+                 <w:r><w:t>Paragraph {n}.</w:t></w:r></w:p>"
+            )
+        })
+        .collect();
+    let work = DocxImporter
+        .import(&builder.build_with_body(&body))
+        .expect("import aligned paragraphs");
+    assert_eq!(work.tree.len(), 1);
+    work.tree[0]
+        .blocks
+        .iter()
+        .map(|block| match block {
+            Block::Paragraph { align, .. } => *align,
+            other => panic!("expected a paragraph: {other:?}"),
+        })
+        .collect()
+}
+
+/// The edge where lines start, the two ways to ask for it, and the far edge in OOXML.
+const READING_EDGES: [(bool, TextAlign, [&str; 2], &str); 2] = [
+    (false, TextAlign::Left, ["left", "start"], "right"),
+    (true, TextAlign::Right, ["right", "start"], "left"),
+];
+
+#[test]
+fn docx_alignment_set_against_the_style_stays_on_every_paragraph_that_has_it() {
+    for (rtl, edge, names, far) in READING_EDGES {
+        let far_edge = if rtl {
+            TextAlign::Left
+        } else {
+            TextAlign::Right
+        };
+        for (inherited, kept) in [
+            ("both", None),
+            ("center", Some(TextAlign::Center)),
+            (far, Some(far_edge)),
+        ] {
+            for level in ["docDefaults", "Normal", "BodyText"] {
+                for direct in names {
+                    for aligned in 0..=4 {
+                        let expected: Vec<Option<TextAlign>> = (0..4)
+                            .map(|n| if n < aligned { Some(edge) } else { kept })
+                            .collect();
+                        assert_eq!(
+                            import_four_paragraphs(rtl, level, Some(inherited), direct, aligned),
+                            expected,
+                            "{aligned} of 4 set {direct} over {inherited} from {level}, rtl {rtl}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn docx_start_edge_restated_across_a_document_is_its_default_alignment() {
+    for (rtl, edge, names, _) in READING_EDGES {
+        for direct in names {
+            // The styles say nothing: the edge is the default where most paragraphs ask for it.
+            for aligned in 0..=4 {
+                let expected: Vec<Option<TextAlign>> = (0..4)
+                    .map(|n| (aligned <= 2 && n < aligned).then_some(edge))
+                    .collect();
+                assert_eq!(
+                    import_four_paragraphs(rtl, "Normal", None, direct, aligned),
+                    expected,
+                    "{aligned} of 4 set {direct}, rtl {rtl}"
+                );
+            }
+            // The styles already say so.
+            for inherited in names {
+                for level in ["docDefaults", "Normal", "BodyText"] {
+                    for aligned in 0..=4 {
+                        assert_eq!(
+                            import_four_paragraphs(rtl, level, Some(inherited), direct, aligned),
+                            [None; 4],
+                            "{aligned} of 4 set {direct} over {inherited} from {level}, rtl {rtl}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn docx_alignment_overrides_stay_on_their_own_paragraphs_in_any_structure() {
+    use quire_core::model::LiteraryNode;
+    use quire_core::testkit::run_seeded;
+
+    // Body text is justified. `Flush` paragraphs are left by their style, which is most of every
+    // book below, so their alignment is its default. The `Kept` ones are left against the style.
+    const STYLES: &str = r#"
+        <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+          <w:name w:val="Normal"/><w:pPr><w:jc w:val="both"/></w:pPr>
+        </w:style>
+        <w:style w:type="paragraph" w:styleId="Flush">
+          <w:name w:val="Flush"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="left"/></w:pPr>
+        </w:style>"#;
+    const FLUSH: &str =
+        r#"<w:p><w:pPr><w:pStyle w:val="Flush"/></w:pPr><w:r><w:t>Flush.</w:t></w:r></w:p>"#;
+    const KEPT: &str =
+        r#"<w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:t>Kept.</w:t></w:r></w:p>"#;
+    const OTHERS: [&str; 7] = [
+        r#"<w:p><w:r><w:t>Justified.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="Quote"/><w:jc w:val="left"/></w:pPr><w:r><w:t>Quoted.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>* * *</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading3"/><w:jc w:val="left"/></w:pPr><w:r><w:t>Subheading</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="SourceCode"/></w:pPr><w:r><w:t>code</w:t></w:r></w:p>"#,
+        r#"<w:tbl><w:tr><w:tc><w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:t>Cell.</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+    ];
+
+    fn check_paragraphs(nodes: &[LiteraryNode], kept: &mut usize) {
+        for node in nodes {
+            for block in &node.blocks {
+                let Block::Paragraph { content, align } = block else {
+                    continue;
+                };
+                let words = collect_plain(content);
+                let expected = (words == "Kept.").then_some(TextAlign::Left);
+                assert_eq!(*align, expected, "{words}");
+                *kept += usize::from(words == "Kept.");
+            }
+            check_paragraphs(&node.children, kept);
+        }
+    }
+
+    run_seeded("docx_alignment_overrides", 96, |_seed, rng| {
+        let (part, chapter) = *rng.choose(&[
+            ("Heading1", "Heading2"),
+            ("QuirePart", "QuireChapter"),
+            ("Heading1", "Heading1"),
+        ]);
+        let mut blocks = Vec::new();
+        let mut expected = 0usize;
+        for _ in 0..rng.range(24) {
+            if rng.bool_pct(40) {
+                blocks.push(KEPT.to_string());
+                expected += 1;
+            } else {
+                blocks.push(rng.choose(&OTHERS).to_string());
+            }
+        }
+        blocks.extend(std::iter::repeat_n(FLUSH.to_string(), blocks.len() + 1));
+        for style in [part, chapter] {
+            for _ in 0..rng.range(4) {
+                blocks.push(format!(
+                    "<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p>"
+                ));
+            }
+        }
+        rng.shuffle(&mut blocks);
+
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(STYLES);
+        let work = DocxImporter
+            .import(&builder.build_with_body(&blocks.concat()))
+            .expect("import mixed structure");
+        let mut kept = 0usize;
+        check_paragraphs(&work.tree, &mut kept);
+        assert_eq!(kept, expected, "{:?}", work.tree);
+    });
+}
+
 #[test]
 fn docx_deep_tree_quire_heading2_and_3_roundtrip_cleanly() {
     use quire_core::export::docx::export_docx;
@@ -2831,6 +3038,134 @@ fn docx_roundtrip_preserves_vertical_rl_and_rtl_page_direction() {
             Some(PageDirection::Rtl),
             "Strict OOXML textDirection={strict_val} must set PageDirection::Rtl"
         );
+    }
+}
+
+/// A section can bind vertical text on the left. One that names no side is bound on the right.
+#[test]
+fn docx_vertical_book_keeps_the_side_it_is_bound_on() {
+    use quire_core::export::docx::export_docx;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::model::{Project, SourceWritingMode};
+    use quire_core::testkit::book_diff::assert_same_book;
+
+    let section =
+        |gutter: &str| format!(r#"<w:sectPr><w:textDirection w:val="tbRl"/>{gutter}</w:sectPr>"#);
+    for (gutters, side) in [
+        ([""; 2], PageDirection::Rtl),
+        ([r#"<w:rtlGutter/>"#; 2], PageDirection::Rtl),
+        ([r#"<w:rtlGutter w:val="0"/>"#; 2], PageDirection::Ltr),
+        ([r#"<w:rtlGutter w:val="false"/>"#, ""], PageDirection::Ltr),
+        (
+            [r#"<w:rtlGutter/>"#, r#"<w:rtlGutter w:val="0"/>"#],
+            PageDirection::Rtl,
+        ),
+    ] {
+        let mut builder = DocxBuilder::new();
+        builder.set_core_props(Some("Neko"), None, Some("ja"));
+        builder.set_styles(standard_styles_xml());
+        let [first, last] = gutters.map(section);
+        let docx = builder.build_with_body(&format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p>
+            <w:p><w:pPr>{first}</w:pPr><w:r><w:t>First section.</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Last section.</w:t></w:r></w:p>{last}"#
+        ));
+        let work = DocxImporter.import(&docx).expect("import docx");
+        assert_eq!(work.source_page_direction, Some(side), "{gutters:?}");
+        assert_eq!(
+            work.source_writing_mode,
+            Some(SourceWritingMode::VerticalRl)
+        );
+
+        let project = Project::from_work(work.clone());
+        assert_eq!(project.volumes[0].layout.page_direction, side);
+        let args = ExportManuscriptArgs::new(ExportManuscriptFormat::Docx);
+        let exported = export_docx(&project, &args).expect("export docx");
+        let reimported = DocxImporter.import(&exported.bytes).expect("reimport docx");
+        assert_same_book(&work, &reimported);
+    }
+}
+
+/// A book bound on the right can read from left to right, as a translated manga does. The side of
+/// the spine sets the margins and leaves the text as it is.
+#[test]
+fn docx_right_bound_book_keeps_its_left_to_right_text() {
+    use quire_core::export::docx::export_docx;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::model::{NodeId, Project, SourceWritingMode, TextDirection};
+    use quire_core::testkit::book_diff::assert_same_book;
+    use std::io::Read;
+
+    let export = |project: &Project| {
+        let args = ExportManuscriptArgs::new(ExportManuscriptFormat::Docx);
+        export_docx(project, &args).expect("export docx").bytes
+    };
+    let part = |docx: &[u8], name: &str| {
+        let mut zip = zip::ZipArchive::new(Cursor::new(docx)).expect("open docx");
+        let mut xml = String::new();
+        let mut file = zip.by_name(name).expect("part");
+        file.read_to_string(&mut xml).expect("UTF-8");
+        xml
+    };
+    /// The left and right margin of page 1, which `w:mirrorMargins` swaps on even pages.
+    fn margins(document: &str) -> [&str; 2] {
+        let (_, page) = document.split_once("<w:pgMar ").expect("margins");
+        ["w:left=\"", "w:right=\""].map(|side| {
+            let (_, value) = page.split_once(side).expect("side");
+            value.split('"').next().expect("value")
+        })
+    }
+
+    for language in ["en", "ja"] {
+        let mut work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "One".into(),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text("Read me from the left.".into())]),
+                    Block::list(true, vec![vec![Inline::Text("Then me.".into())]]),
+                ],
+                children: Vec::new(),
+            }],
+            source_writing_mode: Some(SourceWritingMode::HorizontalLtr),
+            next_node_id: Some(2),
+            ..Work::default()
+        };
+        work.metadata.title = "Bound on the right".into();
+        work.metadata.language = Some(language.into());
+
+        // The layout or the file that the book came from can put the spine on the right.
+        let left_bound = Project::from_work(work.clone());
+        let mut by_layout = left_bound.clone();
+        by_layout.volumes[0].layout.page_direction = PageDirection::Rtl;
+        work.source_page_direction = Some(PageDirection::Rtl);
+        let by_source = Project::from_work(work.clone());
+
+        let left_document = part(&export(&left_bound), "word/document.xml");
+        let [inner, outer] = margins(&left_document);
+        assert_ne!(inner, outer);
+        for right_bound in [by_source, by_layout] {
+            let docx = export(&right_bound);
+            let document = part(&docx, "word/document.xml");
+            assert_eq!(margins(&document), [outer, inner], "{language}");
+            assert!(document.contains("<w:rtlGutter/>"), "{language}");
+            assert!(part(&docx, "word/settings.xml").contains("<w:mirrorMargins/>"));
+            for name in ["word/document.xml", "word/styles.xml"] {
+                for mark in ["<w:bidi/>", "<w:rtl/>", "<w:textDirection"] {
+                    assert!(
+                        !part(&docx, name).contains(mark),
+                        "{language} {name} {mark}"
+                    );
+                }
+            }
+
+            let reimported = DocxImporter.import(&docx).expect("reimport docx");
+            assert_same_book(&work, &reimported);
+            let layout = &Project::from_work(reimported).volumes[0].layout;
+            assert_eq!(layout.page_direction, PageDirection::Rtl, "{language}");
+            assert_eq!(layout.text_direction, TextDirection::Ltr, "{language}");
+        }
     }
 }
 
@@ -3209,6 +3544,1412 @@ fn docx_empty_headings_ordered_list_starts_and_page_breaks() {
             ..
         }
     ));
+}
+
+/// A list style that applies `w:num` `num_id`, as Word writes one.
+fn numbering_style(style_id: &str, num_id: usize) -> String {
+    format!(
+        r#"<w:style w:type="numbering" w:customStyle="1" w:styleId="{style_id}">
+          <w:name w:val="{style_id}"/>
+          <w:pPr><w:numPr><w:numId w:val="{num_id}"/></w:numPr></w:pPr>
+        </w:style>"#
+    )
+}
+
+fn list_paragraph(num_id: usize, ilvl: usize, text: &str) -> String {
+    format!(
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{ilvl}"/><w:numId w:val="{num_id}"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+    )
+}
+
+/// A chapter title that is in a list too.
+fn list_heading(num_id: usize, ilvl: usize, title: &str) -> String {
+    list_paragraph(num_id, ilvl, title).replace("<w:pPr>", r#"<w:pPr><w:pStyle w:val="Heading1"/>"#)
+}
+
+/// The paragraph with its mark deleted under Track Changes.
+fn with_deleted_mark(paragraph: &str) -> String {
+    paragraph.replace(
+        "</w:pPr>",
+        r#"<w:rPr><w:del w:id="1" w:author="ed"/></w:rPr></w:pPr>"#,
+    )
+}
+
+/// A level that counts from 1. `extra` goes between its number format and its text.
+fn numbering_level(ilvl: usize, format: &str, extra: &str, text: &str) -> String {
+    format!(
+        r#"<w:lvl w:ilvl="{ilvl}"><w:start w:val="1"/><w:numFmt w:val="{format}"/>{extra}<w:lvlText w:val="{text}"/></w:lvl>"#
+    )
+}
+
+/// `w:num` 1, whose definition holds `levels`.
+fn numbering_list(levels: &str) -> String {
+    format!(
+        r#"<w:abstractNum w:abstractNumId="1">{levels}</w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>"#
+    )
+}
+
+fn import_with_numbering(numbering: &str, body: &str) -> Work {
+    let mut builder = DocxBuilder::new();
+    builder.set_styles(standard_styles_xml());
+    builder.set_numbering(numbering);
+    DocxImporter
+        .import(&builder.build_with_body(body))
+        .expect("import a numbered document")
+}
+
+/// The titles, headings and list items of a book in reading order, with the numbers they show.
+fn numbered_lines(nodes: &[LiteraryNode]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for node in nodes {
+        lines.push(node.title.clone());
+        for block in &node.blocks {
+            match block {
+                Block::Heading { content, .. } => lines.push(collect_plain(content)),
+                Block::List {
+                    ordered,
+                    items,
+                    start,
+                    list_style,
+                } => lines.extend(items.iter().enumerate().map(|(n, item)| {
+                    let number = Block::list_item_prefix(*ordered, *start, *list_style, n);
+                    number + &collect_plain(item)
+                })),
+                _ => {}
+            }
+        }
+        lines.extend(numbered_lines(&node.children));
+    }
+    lines
+}
+
+/// A run that holds the picture of the relationship `rel_id`.
+fn picture_run(rel_id: &str) -> String {
+    format!(
+        r#"<w:r><w:drawing><wp:inline><wp:docPr id="1" name="Plate"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="{rel_id}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+    )
+}
+
+#[test]
+fn docx_named_list_styles_give_their_levels_to_lists_and_headings() {
+    use quire_core::model::OrderedListStyle;
+
+    let styles = [
+        numbering_style("Steps", 1),
+        numbering_style("Dots", 2),
+        numbering_style("Chapters", 3),
+        r#"<w:style w:type="paragraph" w:styleId="Heading1">
+          <w:name w:val="heading 1"/>
+          <w:pPr><w:numPr><w:numId w:val="13"/></w:numPr><w:outlineLvl w:val="0"/></w:pPr>
+        </w:style>"#
+            .to_string(),
+    ];
+    let numbering = r#"
+      <w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/><w:styleLink w:val="Steps"/>
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1."/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="1"><w:styleLink w:val="Dots"/>
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="-"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="2"><w:styleLink w:val="Chapters"/>
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="Chapter %1:"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="10"><w:multiLevelType w:val="multilevel"/><w:numStyleLink w:val="Steps"/></w:abstractNum>
+      <w:abstractNum w:abstractNumId="11"><w:numStyleLink w:val="Dots"/></w:abstractNum>
+      <w:abstractNum w:abstractNumId="12"><w:numStyleLink w:val="Chapters"/></w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+      <w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>
+      <w:num w:numId="11"><w:abstractNumId w:val="10"/></w:num>
+      <w:num w:numId="12"><w:abstractNumId w:val="11"/></w:num>
+      <w:num w:numId="13"><w:abstractNumId w:val="12"/></w:num>
+      <w:num w:numId="14"><w:abstractNumId w:val="10"/>
+        <w:lvlOverride w:ilvl="0"><w:startOverride w:val="4"/></w:lvlOverride>
+      </w:num>"#;
+    let heading = |title: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>{title}</w:t></w:r></w:p>"#
+        )
+    };
+    let body = [
+        heading("Setup"),
+        list_paragraph(11, 0, "Unpack"),
+        list_paragraph(11, 1, "Check"),
+        list_paragraph(12, 0, "Note"),
+        heading("Use"),
+        list_paragraph(14, 0, "Start late"),
+    ];
+    let mut builder = DocxBuilder::new();
+    builder.set_styles(&styles.concat());
+    builder.set_numbering(numbering);
+    let work = DocxImporter
+        .import(&builder.build_with_body(&body.concat()))
+        .expect("import named list styles");
+
+    let titles: Vec<&str> = work.tree.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(titles, ["Chapter 1: Setup", "Chapter 2: Use"]);
+    let item = |text: &str| vec![vec![Inline::Text(text.into())]];
+    assert_eq!(
+        work.tree[0].blocks,
+        [
+            Block::ordered_list(item("Unpack"), None, Some(OrderedListStyle::UpperRoman)),
+            Block::ordered_list(item("Check"), None, Some(OrderedListStyle::LowerAlpha)),
+            Block::list(false, item("Note")),
+        ]
+    );
+    assert_eq!(
+        work.tree[1].blocks,
+        [Block::ordered_list(
+            item("Start late"),
+            Some(4),
+            Some(OrderedListStyle::UpperRoman)
+        )]
+    );
+}
+
+#[test]
+fn docx_lists_read_the_same_through_list_styles_as_from_their_own_definitions() {
+    use quire_core::testkit::{SeededRng, book_diff::assert_same_book, run_seeded};
+
+    fn level(rng: &mut SeededRng, ilvl: usize) -> String {
+        let start = 1 + rng.range(6);
+        let format = rng.choose(&["decimal", "lowerLetter", "upperRoman", "bullet", "none"]);
+        let text = rng.choose(&["%1.", "%1.%2", "Part %1", "%2)", ""]);
+        let restart = rng.choose(&["", "<w:lvlRestart w:val=\"0\"/>"]);
+        format!(
+            "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"{start}\"/><w:numFmt w:val=\"{format}\"/>\
+             {restart}<w:lvlText w:val=\"{text}\"/></w:lvl>"
+        )
+    }
+
+    run_seeded("docx_named_list_styles", 96, |_seed, rng| {
+        const LEVELS: usize = 3;
+        let definitions: Vec<String> = (0..3)
+            .map(|_| (0..LEVELS).map(|ilvl| level(rng, ilvl)).collect())
+            .collect();
+        let lists: Vec<(usize, String)> = (0..5)
+            .map(|_| {
+                let mut overrides = String::new();
+                for ilvl in 0..LEVELS {
+                    if rng.bool_pct(40) {
+                        let mut inner = String::new();
+                        if rng.bool_pct(70) {
+                            let start = 1 + rng.range(9);
+                            inner.push_str(&format!("<w:startOverride w:val=\"{start}\"/>"));
+                        }
+                        if rng.bool_pct(30) {
+                            inner.push_str(&level(rng, ilvl));
+                        }
+                        overrides.push_str(&format!(
+                            "<w:lvlOverride w:ilvl=\"{ilvl}\">{inner}</w:lvlOverride>"
+                        ));
+                    }
+                }
+                (rng.range(definitions.len()), overrides)
+            })
+            .collect();
+        let body: String = (0..12 + rng.range(20))
+            .map(|n| {
+                let (num_id, ilvl) = (1 + rng.range(lists.len()), rng.range(LEVELS));
+                match rng.range(5) {
+                    0 => format!("<w:p><w:r><w:t>Between {n}.</w:t></w:r></w:p>"),
+                    1 => list_heading(num_id, ilvl, &format!("Title {n}")),
+                    _ => list_paragraph(num_id, ilvl, &format!("Item {n}")),
+                }
+            })
+            .collect();
+
+        // Each `w:num` of the document finds its levels `styles_between` list styles away.
+        let import = |styles_between: usize| {
+            let mut sheet = standard_styles_xml().to_string();
+            let mut abstract_nums = String::new();
+            let mut nums = String::new();
+            for (d, levels) in definitions.iter().enumerate() {
+                for hop in 0..=styles_between {
+                    let id = 100 * (d + 1) + hop;
+                    let name = |hop: usize| format!("List{d}Style{hop}");
+                    let owns = if hop < styles_between {
+                        // The style `hop` applies this `w:num`, and the next definition links to it.
+                        sheet.push_str(&numbering_style(&name(hop), id));
+                        nums.push_str(&format!(
+                            "<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"{id}\"/></w:num>"
+                        ));
+                        format!("<w:styleLink w:val=\"{}\"/>", name(hop))
+                    } else {
+                        String::new()
+                    };
+                    let content = match hop {
+                        0 => format!("{owns}{levels}"),
+                        _ => format!("<w:numStyleLink w:val=\"{}\"/>", name(hop - 1)),
+                    };
+                    abstract_nums.push_str(&format!(
+                        "<w:abstractNum w:abstractNumId=\"{id}\">{content}</w:abstractNum>"
+                    ));
+                }
+            }
+            for (n, (d, overrides)) in lists.iter().enumerate() {
+                let id = 100 * (d + 1) + styles_between;
+                nums.push_str(&format!(
+                    "<w:num w:numId=\"{}\"><w:abstractNumId w:val=\"{id}\"/>{overrides}</w:num>",
+                    n + 1
+                ));
+            }
+            let mut builder = DocxBuilder::new();
+            builder.set_styles(&sheet);
+            builder.set_numbering(&format!("{abstract_nums}{nums}"));
+            DocxImporter
+                .import(&builder.build_with_body(&body))
+                .expect("import lists")
+        };
+        let own_levels = import(0);
+        for styles_between in 1..=3 {
+            assert_same_book(&own_levels, &import(styles_between));
+        }
+    });
+}
+
+#[test]
+fn docx_list_styles_that_link_in_a_circle_keep_the_list() {
+    for (first, second) in [("A", "A"), ("A", "B")] {
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(&format!(
+            "{}{}",
+            numbering_style("A", if first == second { 1 } else { 2 }),
+            numbering_style("B", 1)
+        ));
+        builder.set_numbering(&format!(
+            r#"<w:abstractNum w:abstractNumId="1"><w:numStyleLink w:val="{first}"/></w:abstractNum>
+            <w:abstractNum w:abstractNumId="2"><w:numStyleLink w:val="{second}"/></w:abstractNum>
+            <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+            <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>"#
+        ));
+        let body = [
+            list_paragraph(1, 0, "One"),
+            list_paragraph(1, 0, "Two"),
+            list_heading(1, 0, "Title"),
+            "<w:p><w:r><w:t>Text.</w:t></w:r></w:p>".to_string(),
+        ];
+        let work = DocxImporter
+            .import(&builder.build_with_body(&body.concat()))
+            .expect("import circular list styles");
+        assert_eq!(
+            work.tree[0].blocks,
+            [Block::list(
+                false,
+                vec![
+                    vec![Inline::Text("One".into())],
+                    vec![Inline::Text("Two".into())]
+                ]
+            )]
+        );
+        assert_eq!(work.tree[1].title, "Title");
+    }
+}
+
+/// Word keeps the level of a heading style in the list, so that the style names only the list.
+#[test]
+fn docx_headings_are_on_the_level_that_names_their_style() {
+    const LIST: &str = r#"<w:numPr><w:numId w:val="1"/></w:numPr>"#;
+    let levels = [
+        numbering_level(0, "decimal", r#"<w:pStyle w:val="Heading1"/>"#, "%1"),
+        numbering_level(1, "decimal", r#"<w:pStyle w:val="Heading2"/>"#, "%1.%2"),
+    ]
+    .concat();
+    let through_a_list_style = format!(
+        r#"{}
+        <w:abstractNum w:abstractNumId="2"><w:styleLink w:val="Outline"/>{levels}</w:abstractNum>
+        <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>"#,
+        numbering_list(r#"<w:numStyleLink w:val="Outline"/>"#)
+    );
+    // Only the last paragraph sets a level of its own, which goes before the one of its style.
+    let own_level = LIST.replace("<w:numPr>", r#"<w:numPr><w:ilvl w:val="1"/>"#);
+    let titles = [
+        ("Heading1", "One", None),
+        ("Heading2", "Two", None),
+        ("Heading1", "Three", None),
+        ("Scene", "Four", None),
+        ("Scene", "Five", None),
+        ("Heading2", "Six", None),
+        ("Heading1", "Seven", None),
+        ("Heading1", "Eight", Some(own_level.as_str())),
+    ];
+    for numbering in [numbering_list(&levels), through_a_list_style] {
+        for (in_style, in_paragraph) in [(LIST, ""), ("", LIST)] {
+            let heading_style = |n: usize| {
+                format!(
+                    r#"<w:style w:type="paragraph" w:styleId="Heading{n}">
+                      <w:name w:val="heading {n}"/>
+                      <w:pPr>{in_style}<w:outlineLvl w:val="{}"/></w:pPr>
+                    </w:style>"#,
+                    n - 1
+                )
+            };
+            let styles = [
+                heading_style(1),
+                heading_style(2),
+                r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Scene">
+                  <w:name w:val="Scene"/><w:basedOn w:val="Heading2"/>
+                </w:style>"#
+                    .to_string(),
+                numbering_style("Outline", 2),
+            ];
+            let body: String = titles
+                .iter()
+                .map(|(style, title, own_level)| {
+                    let list = own_level.unwrap_or(in_paragraph);
+                    format!(
+                        r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>{list}</w:pPr><w:r><w:t>{title}</w:t></w:r></w:p>
+                        <w:p><w:r><w:t>Text.</w:t></w:r></w:p>"#
+                    )
+                })
+                .collect();
+            let mut builder = DocxBuilder::new();
+            builder.set_styles(&styles.concat());
+            builder.set_numbering(&numbering);
+            let work = DocxImporter
+                .import(&builder.build_with_body(&body))
+                .expect("import numbered headings");
+            assert_eq!(
+                numbered_lines(&work.tree),
+                [
+                    "1 One",
+                    "1.1 Two",
+                    "2 Three",
+                    "2.1 Four",
+                    "2.2 Five",
+                    "2.3 Six",
+                    "3 Seven",
+                    "3.1 Eight"
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn docx_headings_and_list_paragraphs_of_one_list_count_together() {
+    let numbering = numbering_list(&numbering_level(0, "decimal", "", "%1"));
+    let title = |text: &str| list_heading(1, 0, text);
+    let item = |text: &str| list_paragraph(1, 0, text);
+
+    let body = [title("First"), item("Step"), title("Second")].concat();
+    assert_eq!(
+        numbered_lines(&import_with_numbering(&numbering, &body).tree),
+        ["1 First", "2. Step", "3 Second"]
+    );
+
+    // The list goes on after a title that took one of its numbers.
+    let body = [
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Start</w:t></w:r></w:p>"#
+            .to_string(),
+        item("a"),
+        item("b"),
+        title("Middle"),
+        item("c"),
+        item("d"),
+    ]
+    .concat();
+    assert_eq!(
+        numbered_lines(&import_with_numbering(&numbering, &body).tree),
+        ["Start", "1. a", "2. b", "3 Middle", "4. c", "5. d"]
+    );
+}
+
+/// `w:lvlRestart` holds the last level, counted from 1, that makes a deeper one start again.
+#[test]
+fn docx_heading_levels_start_again_only_after_the_levels_the_list_names() {
+    let restart = |level: usize| format!(r#"<w:lvlRestart w:val="{level}"/>"#);
+    let two = [0, 1, 0, 1].as_slice();
+    let three = [0, 1, 2, 1, 2, 0, 1, 2].as_slice();
+    for (outline, of_the_deepest, expected) in [
+        (two, String::new(), "1 1.1 2 2.1"),
+        (two, restart(0), "1 1.1 2 2.2"),
+        (three, String::new(), "1 1.1 1.1.1 1.2 1.2.1 2 2.1 2.1.1"),
+        (three, restart(2), "1 1.1 1.1.1 1.2 1.2.1 2 2.1 2.1.1"),
+        (three, restart(1), "1 1.1 1.1.1 1.2 1.2.2 2 2.1 2.1.1"),
+        (three, restart(0), "1 1.1 1.1.1 1.2 1.2.2 2 2.1 2.1.3"),
+    ] {
+        let deepest = *outline.iter().max().expect("levels");
+        let levels: String = (0..=deepest)
+            .map(|ilvl| {
+                let extra = if ilvl == deepest {
+                    &*of_the_deepest
+                } else {
+                    ""
+                };
+                let text: Vec<String> = (1..=ilvl + 1).map(|n| format!("%{n}")).collect();
+                numbering_level(ilvl, "decimal", extra, &text.join("."))
+            })
+            .collect();
+        let body: String = outline
+            .iter()
+            .map(|&ilvl| list_heading(1, ilvl, ""))
+            .collect();
+        let work = import_with_numbering(&numbering_list(&levels), &body);
+        assert_eq!(
+            numbered_lines(&work.tree).join(" "),
+            expected,
+            "{of_the_deepest}"
+        );
+    }
+}
+
+/// The number of a paragraph follows from the ones before it in the same list, whatever they hold:
+/// it is one more for each on its level since the last that made the level start again.
+#[test]
+fn docx_every_paragraph_that_the_book_keeps_counts_in_its_list() {
+    use quire_core::testkit::run_seeded;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Title,
+        Item,
+        Cell,
+        Picture,
+        Caption,
+        Prose,
+        EmptyItem,
+        DeletedTitle,
+    }
+    struct Level {
+        start: usize,
+        /// The list sets `start` in place of its definition.
+        overridden: bool,
+        is_bullet: bool,
+        restart: Option<usize>,
+    }
+    const LEVELS: usize = 4;
+
+    /// A table with the paragraph in its first cell, or in a table inside that cell.
+    fn in_a_cell(paragraph: String, nested: bool) -> String {
+        let table = |cell: &str| {
+            let side = "<w:p><w:r><w:t>Side</w:t></w:r></w:p>";
+            format!("<w:tbl><w:tr><w:tc>{cell}</w:tc><w:tc>{side}</w:tc></w:tr></w:tbl>")
+        };
+        if nested {
+            table(&format!("{}<w:p/>", table(&paragraph)))
+        } else {
+            table(&paragraph)
+        }
+    }
+
+    run_seeded("docx_numbers_of_a_shared_list", 160, |_seed, rng| {
+        let lists: Vec<Vec<Level>> = (0..2)
+            .map(|_| {
+                (0..LEVELS)
+                    .map(|_| Level {
+                        start: 1 + rng.range(5),
+                        overridden: rng.bool_pct(30),
+                        is_bullet: rng.bool_pct(20),
+                        restart: rng.bool_pct(50).then(|| rng.range(LEVELS + 1)),
+                    })
+                    .collect()
+            })
+            .collect();
+        let (mut definitions, mut nums) = (String::new(), String::new());
+        for (list, levels) in lists.iter().enumerate() {
+            let id = list + 1;
+            let (mut inner, mut overrides) = (String::new(), String::new());
+            for (ilvl, level) in levels.iter().enumerate() {
+                let format = if level.is_bullet { "bullet" } else { "decimal" };
+                let restart = level
+                    .restart
+                    .map_or(String::new(), |k| format!(r#"<w:lvlRestart w:val="{k}"/>"#));
+                let start = if level.overridden {
+                    overrides.push_str(&format!(
+                        r#"<w:lvlOverride w:ilvl="{ilvl}"><w:startOverride w:val="{}"/></w:lvlOverride>"#,
+                        level.start
+                    ));
+                    90
+                } else {
+                    level.start
+                };
+                inner.push_str(
+                    &numbering_level(ilvl, format, &restart, &format!("%{}", ilvl + 1)).replace(
+                        r#"<w:start w:val="1"/>"#,
+                        &format!(r#"<w:start w:val="{start}"/>"#),
+                    ),
+                );
+            }
+            definitions.push_str(&format!(
+                r#"<w:abstractNum w:abstractNumId="{id}">{inner}</w:abstractNum>"#
+            ));
+            nums.push_str(&format!(
+                r#"<w:num w:numId="{id}"><w:abstractNumId w:val="{id}"/>{overrides}</w:num>"#
+            ));
+        }
+
+        // The number of the last of `counted`, or `None` for a bullet.
+        let number = |counted: &[(usize, usize)]| {
+            let &(list, ilvl) = counted.last().expect("a counted paragraph");
+            let level = &lists[list][ilvl];
+            let starts_again = |shallower: usize| level.restart.is_none_or(|k| shallower < k);
+            let on_this_level = counted
+                .iter()
+                .rev()
+                .filter(|(other, _)| *other == list)
+                .take_while(|(_, other)| *other >= ilvl || !starts_again(*other))
+                .filter(|(_, other)| *other == ilvl)
+                .count();
+            (!level.is_bullet).then(|| level.start + on_this_level - 1)
+        };
+
+        let mut body = String::from(
+            r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Start</w:t></w:r></w:p>"#,
+        );
+        let mut expected = vec!["Start".to_string()];
+        let mut counted: Vec<(usize, usize)> = Vec::new();
+        for n in 0..16 + rng.range(24) {
+            let kind = *rng.choose(&[
+                Kind::Title,
+                Kind::Title,
+                Kind::Item,
+                Kind::Item,
+                Kind::Item,
+                Kind::Cell,
+                Kind::Picture,
+                Kind::Caption,
+                Kind::Prose,
+                Kind::EmptyItem,
+                Kind::DeletedTitle,
+            ]);
+            let (list, ilvl) = (rng.range(lists.len()), rng.range(LEVELS));
+            let paragraph = |text: &str| list_paragraph(list + 1, ilvl, text);
+            let picture = picture_run("rPlate");
+            body.push_str(&match kind {
+                Kind::Title => list_heading(list + 1, ilvl, &format!("Title {n}")),
+                Kind::Item => paragraph(&format!("Item {n}")),
+                Kind::Cell => in_a_cell(paragraph("Cell"), rng.bool_pct(40)),
+                Kind::Picture => paragraph("").replace("<w:r><w:t></w:t></w:r>", &picture),
+                Kind::Caption => {
+                    let caption = paragraph("Caption")
+                        .replace("<w:pPr>", r#"<w:pPr><w:pStyle w:val="Caption"/>"#);
+                    format!("<w:p>{picture}</w:p>{caption}")
+                }
+                Kind::Prose => format!("<w:p><w:r><w:t>Between {n}.</w:t></w:r></w:p>"),
+                Kind::EmptyItem => match rng.range(3) {
+                    0 => paragraph(""),
+                    tables => in_a_cell(paragraph(""), tables == 2),
+                },
+                Kind::DeletedTitle => with_deleted_mark(&list_heading(list + 1, ilvl, "")),
+            });
+            if !matches!(kind, Kind::Prose | Kind::EmptyItem | Kind::DeletedTitle) {
+                counted.push((list, ilvl));
+            }
+            if matches!(kind, Kind::Title | Kind::Item) {
+                expected.push(match (kind, number(&counted)) {
+                    (Kind::Title, Some(number)) => format!("{number} Title {n}"),
+                    (Kind::Title, None) => format!("Title {n}"),
+                    (_, Some(number)) => format!("{number}. Item {n}"),
+                    (_, None) => format!("• Item {n}"),
+                });
+            }
+        }
+
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(standard_styles_xml());
+        builder.set_numbering(&format!("{definitions}{nums}"));
+        builder.add_entry("word/media/plate.png", tiny_png());
+        builder.add_doc_rel("rPlate", TRANS_IMAGE_REL, "media/plate.png", false);
+        let work = DocxImporter
+            .import(&builder.build_with_body(&body))
+            .expect("import a shared list");
+        assert_eq!(numbered_lines(&work.tree), expected);
+    });
+}
+
+/// Only a number that the list writes gives an empty heading its title. Without one the heading
+/// stays untitled, and the book shows a label in its own language.
+#[test]
+fn docx_empty_headings_without_a_number_to_show_stay_untitled() {
+    const TEXT: &str = "<w:p><w:r><w:t>Text.</w:t></w:r></w:p>";
+    let level = |format: &str, text: &str| numbering_list(&numbering_level(0, format, "", text));
+    let heading = list_heading(1, 0, "");
+    let import = |numbering: Option<&str>, headings: &[&str]| {
+        let mut builder = DocxBuilder::new();
+        builder.set_core_props(Some("Livro"), None, Some("pt-BR"));
+        builder.set_styles(&format!(
+            "{}{}",
+            standard_styles_xml(),
+            numbering_style("Circle", 1)
+        ));
+        if let Some(numbering) = numbering {
+            builder.set_numbering(numbering);
+        }
+        let body: String = headings.iter().flat_map(|h| [*h, TEXT]).collect();
+        DocxImporter
+            .import(&builder.build_with_body(&body))
+            .expect("import empty headings")
+    };
+    let untitled = |work: &Work| {
+        let decision = work.structure_decision.as_ref().expect("structure");
+        let warned = work.import_warnings.iter().any(|w| w.contains("untitled"));
+        assert_eq!(warned, decision.untitled_chapters > 0);
+        decision.untitled_chapters
+    };
+
+    for (why, numbering) in [
+        ("no numbering part", None),
+        (
+            "no such list",
+            Some(level("decimal", "%1").replace("<w:num w:numId=\"1\"", "<w:num w:numId=\"2\"")),
+        ),
+        (
+            "a list without a definition",
+            Some(r#"<w:num w:numId="1"><w:abstractNumId w:val="9"/></w:num>"#.to_string()),
+        ),
+        ("a definition without levels", Some(numbering_list(""))),
+        (
+            "a definition without this level",
+            Some(numbering_list(&numbering_level(1, "decimal", "", "%2"))),
+        ),
+        (
+            "a list style that links to itself",
+            Some(numbering_list(r#"<w:numStyleLink w:val="Circle"/>"#)),
+        ),
+        ("a level that shows no number", Some(level("none", ""))),
+        ("a bullet", Some(level("bullet", "•"))),
+        ("a blank number", Some(level("decimal", " "))),
+    ] {
+        let work = import(numbering.as_deref(), &[&heading, &heading]);
+        assert_eq!(numbered_lines(&work.tree), ["", ""], "{why}");
+        assert_eq!(untitled(&work), 2, "{why}");
+        let titles = work.resolved_titles();
+        let shown = work.tree.iter().map(|node| titles[&node.id].as_str());
+        assert_eq!(Vec::from_iter(shown), ["Capítulo 1", "Capítulo 2"], "{why}");
+    }
+
+    // A heading deleted together with its mark is not in the book, and takes no number.
+    let deleted = with_deleted_mark(&heading);
+    let numbering = level("decimal", "Chapter %1");
+    for headings in [
+        [&heading, &heading].as_slice(),
+        &[&heading, &deleted, &heading],
+    ] {
+        let headings: Vec<&str> = headings.iter().map(|h| h.as_str()).collect();
+        let work = import(Some(&numbering), &headings);
+        assert_eq!(numbered_lines(&work.tree), ["Chapter 1", "Chapter 2"]);
+        assert_eq!(untitled(&work), 0);
+    }
+}
+
+/// Two long style IDs can differ only at the end. One that is too long to keep names nothing,
+/// where the start of it would name another style.
+#[test]
+fn docx_styles_with_ids_too_long_to_keep_never_stand_for_another() {
+    use quire_core::model::OrderedListStyle;
+
+    // One ID of 255 bytes, and two of 258 bytes that start with it.
+    let ids = |glyph: &str| {
+        let kept = glyph.repeat(85);
+        [kept.clone(), format!("{kept}一"), format!("{kept}二")]
+    };
+    let (paragraphs, runs, lists) = (ids("章"), ids("字"), ids("表"));
+    assert_eq!(
+        [255, 258, 258],
+        [0, 1, 2].map(|n: usize| paragraphs[n].len())
+    );
+
+    let mut numbering = String::new();
+    for (n, format) in ["upperRoman", "decimal", "lowerLetter"].iter().enumerate() {
+        let (own, linked, style) = (1 + n, 11 + n, &lists[n]);
+        let level = numbering_level(0, format, "", "%1.");
+        numbering.push_str(&format!(
+            r#"<w:abstractNum w:abstractNumId="{own}"><w:styleLink w:val="{style}"/>{level}</w:abstractNum>
+            <w:abstractNum w:abstractNumId="{linked}"><w:numStyleLink w:val="{style}"/></w:abstractNum>
+            <w:num w:numId="{own}"><w:abstractNumId w:val="{own}"/></w:num>
+            <w:num w:numId="{linked}"><w:abstractNumId w:val="{linked}"/></w:num>"#
+        ));
+    }
+    let paragraph = |style: &str, run_style: &str, text: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr><w:r><w:rPr><w:rStyle w:val="{run_style}"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let body: String = (0..3)
+        .flat_map(|n| {
+            [
+                paragraph(&paragraphs[n], &runs[n], "Styled"),
+                paragraph(&format!("Based{n}"), "", "Based"),
+                list_paragraph(11 + n, 0, "Item"),
+            ]
+        })
+        .collect();
+
+    let item = || vec![vec![Inline::Text("Item".into())]];
+    let text = |s: &str| Inline::Text(s.into());
+    let plain = [
+        Block::paragraph(vec![text("Styled")]),
+        Block::paragraph(vec![text("Based")]),
+        Block::list(false, item()),
+    ];
+    let centered = |content| Block::aligned_paragraph(vec![content], Some(TextAlign::Center));
+    let kept = [
+        centered(Inline::Strong(vec![text("Styled")])),
+        centered(text("Based")),
+        Block::ordered_list(item(), None, Some(OrderedListStyle::UpperRoman)),
+    ];
+    let expected = [kept, plain.clone(), plain].concat();
+
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut styles = standard_styles_xml().to_string();
+        for n in order {
+            let (jc, mark) = [("center", "b"), ("right", "i"), ("both", "vanish")][n];
+            styles.push_str(&format!(
+                r#"<w:style w:type="paragraph" w:styleId="{}"><w:name w:val="P{n}"/><w:pPr><w:jc w:val="{jc}"/></w:pPr></w:style>
+                <w:style w:type="paragraph" w:styleId="Based{n}"><w:name w:val="B{n}"/><w:basedOn w:val="{}"/></w:style>
+                <w:style w:type="character" w:styleId="{}"><w:name w:val="R{n}"/><w:rPr><w:{mark}/></w:rPr></w:style>
+                {}"#,
+                paragraphs[n],
+                paragraphs[n],
+                runs[n],
+                numbering_style(&lists[n], 1 + n)
+            ));
+        }
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(&styles);
+        builder.set_numbering(&numbering);
+        let work = DocxImporter
+            .import(&builder.build_with_body(&body))
+            .expect("import long style IDs");
+        assert_eq!(work.tree[0].blocks, expected, "{order:?}");
+    }
+}
+
+/// The same holds for the lists, pictures and notes of a document.
+#[test]
+fn docx_lists_pictures_and_notes_with_ids_too_long_to_keep_never_stand_for_another() {
+    let digits = |count: usize| "1234567890".repeat(7)[..count].to_string();
+    let [kept_list, long_list] = [16, 17].map(digits);
+    let [kept_note, long_note] = [64, 65].map(digits);
+    let [kept_picture, long_picture] = [256, 257].map(|count| "r".repeat(count));
+    let other_png = {
+        let mut out = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(3, 3, image::Rgb([200, 0, 0]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .expect("encode png");
+        out.into_inner()
+    };
+
+    for kept_first in [true, false] {
+        let in_order = |kept: String, long: String| {
+            if kept_first {
+                kept + &long
+            } else {
+                long + &kept
+            }
+        };
+        let num = |id: &str, definition: usize| {
+            format!(r#"<w:num w:numId="{id}"><w:abstractNumId w:val="{definition}"/></w:num>"#)
+        };
+        let note = |id: &str, text: &str| {
+            format!(
+                r#"<w:footnote w:id="{id}"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:footnote>"#
+            )
+        };
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(standard_styles_xml());
+        builder.set_numbering(&format!(
+            r#"<w:abstractNum w:abstractNumId="1">{}</w:abstractNum>
+            <w:abstractNum w:abstractNumId="2">{}</w:abstractNum>{}"#,
+            numbering_level(0, "decimal", "", "%1."),
+            numbering_level(0, "bullet", "", "•"),
+            in_order(num(&kept_list, 1), num(&long_list, 2)),
+        ));
+        builder.add_entry(
+            "word/footnotes.xml",
+            format!(
+                r#"<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{}</w:footnotes>"#,
+                in_order(note(&kept_note, "Kept."), note(&long_note, "Other."))
+            ),
+        );
+        builder.add_doc_rel("rNotes", TRANS_FOOTNOTES_REL, "footnotes.xml", false);
+        builder.add_entry("word/media/kept.png", tiny_png());
+        builder.add_entry("word/media/other.png", other_png.clone());
+        let mut pictures = [(&kept_picture, "kept"), (&long_picture, "other")];
+        if !kept_first {
+            pictures.reverse();
+        }
+        for (id, name) in pictures {
+            builder.add_doc_rel(id, TRANS_IMAGE_REL, &format!("media/{name}.png"), false);
+        }
+
+        let mut body = String::new();
+        for (list, picture, note) in [
+            (&kept_list, &kept_picture, &kept_note),
+            (&long_list, &long_picture, &long_note),
+        ] {
+            let list = list.parse().expect("list ID");
+            body.push_str(&format!(
+                r#"{}<w:p>{}</w:p><w:p><w:r><w:t>Noted</w:t></w:r><w:r><w:footnoteReference w:id="{note}"/></w:r></w:p>"#,
+                list_paragraph(list, 0, "Line"),
+                picture_run(picture),
+            ));
+        }
+        let work = DocxImporter
+            .import(&builder.build_with_body(&body))
+            .expect("import long IDs");
+
+        let text = |s: &str| Inline::Text(s.into());
+        let blocks = &work.tree[0].blocks;
+        assert_eq!(blocks.len(), 5, "{blocks:?}");
+        assert_eq!(
+            blocks[0],
+            Block::ordered_list(
+                vec![vec![text("Line")]],
+                None,
+                Some(quire_core::model::OrderedListStyle::Decimal)
+            )
+        );
+        let Block::Image { asset_id, .. } = &blocks[1] else {
+            panic!("expected the picture: {blocks:?}");
+        };
+        let picture = work.assets.get(asset_id).expect("asset");
+        assert_eq!(picture.bytes, tiny_png());
+        let noted = Inline::Footnote(vec![text("Kept.")]);
+        assert_eq!(blocks[2], Block::paragraph(vec![text("Noted"), noted]));
+        assert_eq!(blocks[3], Block::paragraph(vec![text("Line")]));
+        assert_eq!(blocks[4], Block::paragraph(vec![text("Noted")]));
+        let warnings = &work.structured_import_warnings;
+        let is_missing_image =
+            |detail: &WarningDetail| matches!(detail, WarningDetail::ImportMissingImage { .. });
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.detail.as_ref().is_some_and(is_missing_image)),
+            "{warnings:?}"
+        );
+        assert!(
+            work.import_warnings
+                .iter()
+                .any(|w| w.contains("unresolved footnote reference")),
+            "{:?}",
+            work.import_warnings
+        );
+    }
+}
+
+/// A picture that names no usable relationship is reported once. It never takes the picture of the
+/// relationship that its ID only starts with.
+#[test]
+fn docx_pictures_without_a_usable_id_are_reported_once() {
+    // An ID that starts with one the document has. Its end is past the part that a value is cut to.
+    let too_long = |id: &str| format!("{id}&#{}50;", "0".repeat(4_096));
+    let long = too_long("r1");
+    let drawing = |blips: &str| {
+        format!(
+            r#"<w:drawing><wp:inline><wp:docPr id="1" descr="A map&#10;&#10;of the coast"/><a:graphic><a:graphicData><pic:pic><pic:blipFill>{blips}</pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#
+        )
+    };
+    let unnamed = |blip: &str| format!(r#"<w:drawing><wp:inline>{blip}</wp:inline></w:drawing>"#);
+    let vml = |data: &str| format!(r#"<w:pict><v:shape>{data}</v:shape></w:pict>"#);
+    let svg =
+        |id: &str| format!(r#"<a:extLst><a:ext><asvg:svgBlip r:embed="{id}"/></a:ext></a:extLst>"#);
+    let (map, blip, data) = (
+        Some("A map of the coast"),
+        Some("a:blip"),
+        Some("v:imagedata"),
+    );
+    for (picture, reported) in [
+        (drawing(r#"<a:blip r:embed="r1"/>"#), None),
+        (drawing(r#"<a:blip/>"#), map),
+        (drawing(r#"<a:blip r:embed=""/>"#), map),
+        (drawing(r#"<a:blip r:embed="" r:link=""/>"#), map),
+        (drawing(&format!(r#"<a:blip r:embed="{long}"/>"#)), map),
+        (drawing(&format!(r#"<a:blip r:link="{long}"/>"#)), map),
+        (
+            drawing(&format!(r#"<a:blip r:embed="">{}</a:blip>"#, svg(&long))),
+            map,
+        ),
+        // One that can be used is enough.
+        (
+            drawing(&format!(r#"<a:blip r:embed="r1">{}</a:blip>"#, svg(""))),
+            None,
+        ),
+        (
+            drawing(&format!(r#"<a:blip r:embed="">{}</a:blip>"#, svg("r1"))),
+            None,
+        ),
+        (unnamed(r#"<a:blip/>"#), blip),
+        (unnamed(r#"<a:blip r:embed=""/>"#), blip),
+        (vml(r#"<v:imagedata r:id="r1"/>"#), None),
+        (vml(r#"<v:imagedata o:relid="r1"/>"#), None),
+        (vml(r#"<v:imagedata/>"#), data),
+        (vml(r#"<v:imagedata r:id=""/>"#), data),
+        (
+            vml(r#"<v:imagedata r:id="" o:title="Coast"/>"#),
+            Some("Coast"),
+        ),
+        (vml(&format!(r#"<v:imagedata r:id="{long}"/>"#)), data),
+        (vml(&format!(r#"<v:imagedata o:relid="{long}"/>"#)), data),
+    ] {
+        let mut builder = DocxBuilder::new();
+        builder.add_entry("word/media/other.png", tiny_png());
+        builder.add_doc_rel("r1", TRANS_IMAGE_REL, "media/other.png", false);
+        let docx = builder.build_with_body(&format!(
+            r#"<w:p><w:r><w:t>Before.</w:t></w:r></w:p><w:p><w:r>{picture}</w:r></w:p>"#
+        ));
+        let work = DocxImporter.import(&docx).expect("import docx");
+        let pictures = work.tree[0]
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Image { .. }))
+            .count();
+        assert_eq!(pictures, usize::from(reported.is_none()), "{picture:.300}");
+        let missing: Vec<&str> = work
+            .structured_import_warnings
+            .iter()
+            .filter_map(|w| match &w.detail {
+                Some(WarningDetail::ImportMissingImage { image_path, .. }) => {
+                    Some(image_path.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(missing, Vec::from_iter(reported), "{picture:.300}");
+    }
+}
+
+/// The same holds for the notes: a reference without a usable ID takes no other note, and says so.
+#[test]
+fn docx_note_references_without_a_usable_id_are_reported_once() {
+    let long = format!("1&#{}50;", "0".repeat(4_096));
+    let (found, plain) = ("Text[Another note.]", "Text");
+    for (kind, rel, id, text, reported) in [
+        ("footnote", TRANS_FOOTNOTES_REL, "1", found, None),
+        ("footnote", TRANS_FOOTNOTES_REL, "2", plain, Some(Some("2"))),
+        ("footnote", TRANS_FOOTNOTES_REL, "", plain, Some(None)),
+        ("footnote", TRANS_FOOTNOTES_REL, &long, plain, Some(None)),
+        ("endnote", TRANS_ENDNOTES_REL, "1", found, None),
+        ("endnote", TRANS_ENDNOTES_REL, "2", plain, Some(Some("2"))),
+        ("endnote", TRANS_ENDNOTES_REL, "", plain, Some(None)),
+        ("endnote", TRANS_ENDNOTES_REL, &long, plain, Some(None)),
+        // The separators that Word adds are no notes.
+        ("footnote", TRANS_FOOTNOTES_REL, "0", plain, None),
+        ("endnote", TRANS_ENDNOTES_REL, "-1", plain, None),
+    ] {
+        let mut builder = DocxBuilder::new();
+        builder.add_entry(
+            "word/notes.xml",
+            format!(
+                r#"<w:{kind}s xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:{kind} w:id="1"><w:p><w:r><w:t>Another note.</w:t></w:r></w:p></w:{kind}></w:{kind}s>"#
+            ),
+        );
+        builder.add_doc_rel("rNotes", rel, "notes.xml", false);
+        let docx = builder.build_with_body(&format!(
+            r#"<w:p><w:r><w:t>Text</w:t></w:r><w:r><w:{kind}Reference w:id="{id}"/></w:r></w:p>"#
+        ));
+        let work = DocxImporter.import(&docx).expect("import docx");
+        let Block::Paragraph { content, .. } = &work.tree[0].blocks[0] else {
+            panic!("expected a paragraph: {:?}", work.tree);
+        };
+        assert_eq!(collect_plain(content), text, "{kind} {id:.40}");
+        let unresolved: Vec<WarningDetail> = work
+            .structured_import_warnings
+            .into_iter()
+            .filter_map(|w| w.detail)
+            .filter(|d| matches!(d, WarningDetail::DocxUnresolvedNote { .. }))
+            .collect();
+        let expected = reported.map(|id| WarningDetail::DocxUnresolvedNote {
+            endnote: kind == "endnote",
+            id: id.map(String::from),
+        });
+        assert_eq!(unresolved, Vec::from_iter(expected), "{kind} {id:.40}");
+    }
+}
+
+/// What the import says about the pictures that it left out.
+fn lost_pictures(work: &Work) -> Vec<&str> {
+    work.structured_import_warnings
+        .iter()
+        .filter_map(|w| match &w.detail {
+            Some(WarningDetail::ImportMissingImage { image_path, .. }) => Some(image_path.as_str()),
+            Some(WarningDetail::ImportRemoteImageOmitted { url, .. }) => Some(url.as_str()),
+            _ => w
+                .message
+                .contains("unreadable image")
+                .then_some("unreadable"),
+        })
+        .collect()
+}
+
+fn count_pictures(work: &Work) -> usize {
+    let blocks = work.tree.iter().flat_map(|n| &n.blocks);
+    blocks.filter(|b| matches!(b, Block::Image { .. })).count()
+}
+
+/// The formats of the pictures that the import could not show, and how many there are.
+fn unsupported_pictures(work: &Work) -> Option<(&str, usize)> {
+    work.structured_import_warnings
+        .iter()
+        .find_map(|w| match &w.detail {
+            Some(WarningDetail::DocxUnsupportedMedia { formats, count }) => {
+                Some((formats.as_str(), *count))
+            }
+            _ => None,
+        })
+}
+
+const REMOTE_PICTURE: &str = "https://example.com/map.png";
+
+fn drawing(uri: &str, blip: &str) -> String {
+    format!(
+        r#"<w:drawing><wp:inline><wp:docPr id="1" descr="A map"/><a:graphic><a:graphicData uri="{uri}"><pic:pic><pic:blipFill><a:blip {blip}/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#
+    )
+}
+
+fn picture(blip: &str) -> String {
+    drawing("picture", blip)
+}
+
+fn vml_picture(id: &str) -> String {
+    format!(r#"<w:pict><v:shape><v:imagedata {id}/></v:shape></w:pict>"#)
+}
+
+/// One `mc:AlternateContent` that holds `forms`, the last of them as its `mc:Fallback`.
+fn alternate(forms: &[String]) -> String {
+    let (fallback, choices) = forms.split_last().expect("a fallback");
+    let choices: String = choices
+        .iter()
+        .map(|form| format!(r#"<mc:Choice Requires="wps">{form}</mc:Choice>"#))
+        .collect();
+    format!(
+        "<mc:AlternateContent>{choices}<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"
+    )
+}
+
+fn in_run(content: &str) -> String {
+    format!("<w:r>{content}</w:r>")
+}
+
+fn in_paragraph(content: &str) -> String {
+    format!("<w:p>{content}</w:p>")
+}
+
+/// One body for each place where `forms`, each the content of a run, can stand as the forms of one
+/// thing: inside a run, between runs, and between paragraphs.
+fn alternate_at_every_level(forms: &[String]) -> [String; 3] {
+    let runs: Vec<String> = forms.iter().map(|form| in_run(form)).collect();
+    let paragraphs: Vec<String> = runs.iter().map(|run| in_paragraph(run)).collect();
+    [
+        in_paragraph(&in_run(&alternate(forms))),
+        in_paragraph(&alternate(&runs)),
+        alternate(&paragraphs),
+    ]
+}
+
+/// Imports `body` with one relationship for each way that a picture can turn out.
+fn import_with_pictures(body: &str) -> Work {
+    let mut builder = DocxBuilder::new();
+    builder.add_entry("word/media/good.png", tiny_png());
+    builder.add_entry("word/media/bad.png", b"no picture".to_vec());
+    builder.add_entry("word/media/map.emf", b"EMF_BYTES".to_vec());
+    builder.add_doc_rel("rGood", TRANS_IMAGE_REL, "media/good.png", false);
+    builder.add_doc_rel("rBad", TRANS_IMAGE_REL, "media/bad.png", false);
+    builder.add_doc_rel("rEmf", TRANS_IMAGE_REL, "media/map.emf", false);
+    builder.add_doc_rel("rGone", TRANS_IMAGE_REL, "media/gone.png", false);
+    builder.add_doc_rel("rRemote", TRANS_IMAGE_REL, REMOTE_PICTURE, true);
+    DocxImporter
+        .import(&builder.build_with_body(body))
+        .expect("import docx")
+}
+
+/// Word writes one picture in several forms for older readers. It is lost only when no form gives
+/// it, and is then reported once, wherever in the paragraph the forms stand.
+#[test]
+fn docx_picture_in_several_forms_is_reported_once_when_every_form_fails() {
+    const GONE: &str = "word/media/gone.png";
+    let forms = |choice: &str, fallback: &str| alternate(&[choice.into(), fallback.into()]);
+    let good = r#"r:embed="rGood""#;
+    let gone = r#"r:embed="rGone""#;
+    let vml = vml_picture;
+    let good_vml = vml(r#"r:id="rGood""#);
+    for (choice, fallback, pictures, lost) in [
+        // The second form gives the picture that the first one lacks.
+        (picture(""), good_vml.clone(), 1, vec![]),
+        (picture(gone), good_vml.clone(), 1, vec![]),
+        (picture(r#"r:embed="rBad""#), good_vml.clone(), 1, vec![]),
+        (picture(r#"r:link="rRemote""#), good_vml.clone(), 1, vec![]),
+        (
+            drawing("wordprocessingGroup", ""),
+            good_vml.clone(),
+            1,
+            vec![],
+        ),
+        (forms(&picture(""), &vml("")), good_vml.clone(), 1, vec![]),
+        // None gives it.
+        (picture(""), vml(""), 0, vec!["A map"]),
+        (picture(gone), vml(r#"r:id="rGone""#), 0, vec![GONE]),
+        (picture(r#"r:embed="rBad""#), vml(""), 0, vec!["unreadable"]),
+        (
+            picture(r#"r:link="rRemote""#),
+            vml(""),
+            0,
+            vec![REMOTE_PICTURE],
+        ),
+        (String::new(), vml(""), 0, vec!["v:imagedata"]),
+        (picture(""), String::new(), 0, vec!["A map"]),
+        (forms(&picture(""), &vml("")), vml(""), 0, vec!["A map"]),
+        // The first form stands, also with one of its pictures missing.
+        (picture(good), vml(""), 1, vec![]),
+        (picture(good) + &picture(gone), good_vml, 1, vec![GONE]),
+    ] {
+        for body in alternate_at_every_level(&[choice, fallback]) {
+            let work =
+                import_with_pictures(&format!("<w:p><w:r><w:t>Before.</w:t></w:r></w:p>{body}"));
+            assert_eq!(count_pictures(&work), pictures, "{body}");
+            assert_eq!(lost_pictures(&work), lost, "{body}");
+        }
+    }
+}
+
+/// A picture in a format that the book cannot show is a lost picture like any other: the next form
+/// gets its turn, and the format is reported only for the form that stands, or when none does.
+#[test]
+fn docx_picture_in_an_unsupported_format_gives_way_to_the_next_form() {
+    const GONE: &str = "word/media/gone.png";
+    const EMF: Option<(&str, usize)> = Some(("EMF", 1));
+    let good = picture(r#"r:embed="rGood""#);
+    let good_vml = vml_picture(r#"r:id="rGood""#);
+    let gone = picture(r#"r:embed="rGone""#);
+    let emf = picture(r#"r:embed="rEmf""#);
+    let emf_vml = vml_picture(r#"r:id="rEmf""#);
+    let none = String::new;
+    for (forms, pictures, lost, unsupported) in [
+        // A later form gives the picture.
+        (
+            vec![emf.clone(), good.clone(), good_vml.clone()],
+            1,
+            vec![],
+            None,
+        ),
+        (vec![emf.clone(), none(), good_vml.clone()], 1, vec![], None),
+        (
+            vec![alternate(&[emf.clone(), emf_vml.clone()]), good_vml.clone()],
+            1,
+            vec![],
+            None,
+        ),
+        // None gives it, and the first loss stands for them all.
+        (vec![emf.clone(), none()], 0, vec![], EMF),
+        (vec![none(), emf_vml.clone()], 0, vec![], EMF),
+        (vec![emf.clone(), emf_vml.clone()], 0, vec![], EMF),
+        (vec![emf.clone(), gone.clone()], 0, vec![], EMF),
+        (vec![gone, emf.clone()], 0, vec![GONE], None),
+        (
+            vec![alternate(&[emf.clone(), emf_vml]), none()],
+            0,
+            vec![],
+            EMF,
+        ),
+        // The first form stands with what it has, and says which picture it lacks.
+        (vec![good.clone() + &emf, good_vml], 1, vec![], EMF),
+        (
+            vec![format!("<w:t>Map</w:t>{emf}"), "<w:t>Map</w:t>".into()],
+            0,
+            vec![],
+            EMF,
+        ),
+    ] {
+        for body in alternate_at_every_level(&forms) {
+            // The outcome is the same whether or not the import has met the file before, and
+            // whatever paragraph comes before the forms.
+            for (before, met) in [
+                (in_paragraph("<w:r><w:t>Before.</w:t></w:r>"), 0),
+                (
+                    in_paragraph(&in_run(&format!("<w:t>Before.</w:t>{emf}"))),
+                    1,
+                ),
+                (
+                    in_paragraph(
+                        "<w:pPr><w:rPr><w:del/></w:rPr></w:pPr><w:r><w:t>Joined.</w:t></w:r>",
+                    ),
+                    0,
+                ),
+            ] {
+                let work = import_with_pictures(&format!("{before}{body}"));
+                assert_eq!(count_pictures(&work), pictures, "{before}{body}");
+                assert_eq!(lost_pictures(&work), lost, "{before}{body}");
+                let count = met + unsupported.map_or(0, |(_, count)| count);
+                assert_eq!(
+                    unsupported_pictures(&work),
+                    (count > 0).then_some(("EMF", count)),
+                    "{before}{body}"
+                );
+                let text: String = work.tree[0].blocks.iter().map(Block::plain_text).collect();
+                let has_text = body.contains("Map");
+                assert_eq!(
+                    text.matches("Map").count(),
+                    usize::from(has_text),
+                    "{before}{body}"
+                );
+            }
+        }
+    }
+}
+
+/// A paragraph that the import holds back, or joins to what comes before it, is content all the
+/// same, so the form that has it stands.
+#[test]
+fn docx_form_whose_paragraph_is_held_back_or_joined_is_taken_once() {
+    let deleted_mark = "<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>";
+    let drop_cap = r#"<w:pPr><w:framePr w:dropCap="drop"/></w:pPr>"#;
+    let caption = r#"<w:pPr><w:pStyle w:val="Caption"/></w:pPr>"#;
+    let map = in_run("<w:t>Map</w:t>");
+    let before = "<w:r><w:t>Before.</w:t></w:r>";
+    let good = in_run(&picture(r#"r:embed="rGood""#));
+    for (first, form) in [
+        (before.to_string(), format!("{deleted_mark}{map}")),
+        (before.to_string(), format!("{drop_cap}{map}")),
+        (format!("{deleted_mark}{before}"), map.clone()),
+        (
+            format!("{deleted_mark}{before}"),
+            format!("{deleted_mark}{map}"),
+        ),
+        (good, format!("{caption}{map}")),
+    ] {
+        let form = in_paragraph(&form);
+        let body = in_paragraph(&first) + &alternate(&[form.clone(), form.clone(), form]);
+        let work = import_with_pictures(&body);
+        let text: String = work.tree[0].blocks.iter().map(Block::plain_text).collect();
+        assert_eq!(text.matches("Map").count(), 1, "{body}: {text}");
+    }
+}
+
+/// A paragraph of spaces whose mark was deleted gives the book nothing of its own, so a form that
+/// has no more than that leaves the picture to the next one. The space still parts the words on
+/// either side of it.
+#[test]
+fn docx_form_of_spaces_with_a_deleted_mark_gives_way_to_the_next_form() {
+    let deleted_mark = "<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>";
+    let gone = in_run(&picture(r#"r:embed="rGone""#));
+    let good = in_paragraph(&in_run(&picture(r#"r:embed="rGood""#)));
+    let held_back = in_paragraph(&format!("{deleted_mark}<w:r><w:t>Before.</w:t></w:r>"));
+    let after = in_paragraph("<w:r><w:t>After.</w:t></w:r>");
+    let text = |work: &Work| -> Vec<String> {
+        let blocks = work.tree[0].blocks.iter().map(Block::plain_text);
+        let texts = blocks.map(|text| text.trim().to_string());
+        texts.filter(|text| !text.is_empty()).collect()
+    };
+    for spaces in [
+        "<w:r><w:tab/></w:r>",
+        r#"<w:r><w:t xml:space="preserve">  </w:t></w:r>"#,
+        r#"<w:r><w:rPr><w:i/></w:rPr><w:tab/></w:r><w:r><w:br/></w:r>"#,
+    ] {
+        let blank = format!("{deleted_mark}{spaces}");
+        let forms = alternate(&[in_paragraph(&format!("{blank}{gone}")), good.clone()]);
+        for before in ["", &held_back] {
+            let work = import_with_pictures(&format!("{before}{forms}"));
+            assert_eq!(count_pictures(&work), 1, "{before}{forms}");
+            assert!(lost_pictures(&work).is_empty(), "{before}{forms}");
+        }
+        // With any words of its own, the first form stands.
+        let words = in_paragraph(&format!("{blank}<w:r><w:t>Map</w:t></w:r>{gone}"));
+        let work = import_with_pictures(&alternate(&[words, good.clone()]));
+        assert_eq!(text(&work), ["Map"], "{spaces}");
+        assert_eq!(count_pictures(&work), 0, "{spaces}");
+    }
+    let tab = in_paragraph(&format!("{deleted_mark}<w:r><w:tab/></w:r>"));
+    let work = import_with_pictures(&format!("{held_back}{tab}{after}"));
+    assert_eq!(text(&work), ["Before. After."]);
+}
+
+/// An `mc:AlternateContent` inside another one ends only itself, also where the import reads
+/// properties or nothing at all. The outer one still takes one form.
+#[test]
+fn docx_alternate_content_nested_anywhere_leaves_the_outer_one_open() {
+    let nested = alternate(&["<w:color/>".into(), "<w:color/>".into(), "<w:shd/>".into()]);
+    let content = format!("<w:t>Map</w:t>{}", picture(r#"r:embed="rGood""#));
+    let run = in_run(&content);
+    let runs = [
+        format!("<w:r><w:rPr>{nested}</w:rPr>{content}</w:r>"),
+        format!("<w:r><w:rPr><w:rPrChange>{nested}</w:rPrChange></w:rPr>{content}</w:r>"),
+        format!("<w:r>{nested}{content}</w:r>"),
+        format!("{nested}{run}"),
+        format!("<w:sdt><w:sdtPr>{nested}</w:sdtPr><w:sdtContent>{run}</w:sdtContent></w:sdt>"),
+        format!("<w:del>{nested}</w:del>{run}"),
+        format!("<m:oMath>{nested}</m:oMath>{run}"),
+        format!(
+            "<w:r><w:pict><v:textbox><w:txbxContent>{nested}</w:txbxContent></v:textbox></w:pict></w:r>{run}"
+        ),
+        format!("<w:r><w:drawing>{nested}</w:drawing></w:r>{run}"),
+    ];
+    let paragraph = in_paragraph(&run);
+    let table = |tbl: &str, row: &str, cell: &str| {
+        format!("<w:tbl>{tbl}<w:tr>{row}<w:tc>{cell}{paragraph}</w:tc></w:tr></w:tbl>")
+    };
+    let paragraphs = [
+        format!("<w:p><w:pPr>{nested}</w:pPr>{run}</w:p>"),
+        format!("<w:p><w:pPr><w:rPr>{nested}</w:rPr></w:pPr>{run}</w:p>"),
+        format!("<w:p><w:pPr><w:sectPr>{nested}</w:sectPr></w:pPr>{run}</w:p>"),
+        format!("<w:sectPr>{nested}</w:sectPr>{paragraph}"),
+        format!("{nested}{paragraph}"),
+        table(&format!("<w:tblPr>{nested}</w:tblPr>"), "", ""),
+        table("", &format!("<w:trPr>{nested}</w:trPr>"), ""),
+        table("", "", &format!("<w:tcPr>{nested}</w:tcPr>")),
+    ];
+    let in_every_form = |form: &String| alternate(&[form.clone(), form.clone(), form.clone()]);
+    let bodies = runs
+        .iter()
+        .flat_map(|run| {
+            [
+                in_paragraph(&in_every_form(run)),
+                in_every_form(&in_paragraph(run)),
+            ]
+        })
+        .chain(paragraphs.iter().map(in_every_form));
+    for body in bodies {
+        let work = import_with_pictures(&body);
+        let text: String = work.tree[0].blocks.iter().map(Block::plain_text).collect();
+        assert_eq!(text.matches("Map").count(), 1, "{body}");
+        assert_eq!(count_pictures(&work), 1, "{body}");
+    }
+}
+
+/// A file that a picture could do without is reported for the first picture that needs it, and
+/// only once.
+#[test]
+fn docx_lost_file_is_reported_for_the_first_picture_that_needs_it() {
+    let picture = |raster: &str| {
+        format!(
+            r#"<w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="{raster}"><a:extLst><a:ext><asvg:svgBlip r:embed="rSvg"/></a:ext></a:extLst></a:blip></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        )
+    };
+    for (svg, lost) in [
+        (None, "word/media/map.svg"),
+        (Some("no picture"), "unreadable"),
+    ] {
+        for (rasters, pictures, reported) in [
+            (&["rPng"][..], 1, vec![]),
+            (&["rPng", "rPng"], 2, vec![]),
+            (&["rPng", ""], 1, vec![lost]),
+            (&["", "rPng"], 1, vec![lost]),
+            (&["rPng", "", ""], 1, vec![lost]),
+        ] {
+            let mut builder = DocxBuilder::new();
+            builder.add_entry("word/media/map.png", tiny_png());
+            if let Some(svg) = svg {
+                builder.add_entry("word/media/map.svg", svg.as_bytes().to_vec());
+            }
+            builder.add_doc_rel("rPng", TRANS_IMAGE_REL, "media/map.png", false);
+            builder.add_doc_rel("rSvg", TRANS_IMAGE_REL, "media/map.svg", false);
+            let body: String = rasters.iter().map(|raster| picture(raster)).collect();
+            let docx =
+                builder.build_with_body(&format!("<w:p><w:r><w:t>Before.</w:t></w:r></w:p>{body}"));
+            let work = DocxImporter.import(&docx).expect("import docx");
+            assert_eq!(count_pictures(&work), pictures, "{rasters:?}");
+            assert_eq!(lost_pictures(&work), reported, "{svg:?} {rasters:?}");
+        }
+    }
 }
 
 #[test]
@@ -3682,6 +5423,128 @@ fn docx_export_round_trips_preformatted_blocks() {
         assert_eq!(reimported.tree.len(), 1);
         assert_eq!(reimported.tree[0].blocks, expected);
     });
+}
+
+/// The export shows the glyph the book prints between scenes, and only the paragraph style brings a
+/// break back. A break stays one whatever its glyph, and a paragraph that reads like it stays text.
+#[test]
+fn docx_scene_breaks_round_trip_with_any_glyph() {
+    use quire_core::export::docx::export_docx;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::model::{LiteraryNode, NodeId, Project, SourceWritingMode, Work};
+    use quire_core::testkit::book_diff::assert_same_book;
+
+    // 43 bytes as typed, which is too long for a scene break, and 35 once an importer has collapsed
+    // the spaces.
+    let spaced_out = ["\u{2766}"; 9].join("  ");
+    let glyphs = [
+        "* * *",
+        &spaced_out,
+        "\u{2766}",
+        "\u{a7}",
+        "~ \u{2767} ~",
+        "\u{2022}",
+        "1.",
+        "Later",
+        "A <&> B",
+        "",
+    ];
+    for rtl in [false, true] {
+        for glyph in glyphs {
+            let line = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+            let mut blocks = vec![
+                Block::SceneBreak,
+                line("Before."),
+                Block::SceneBreak,
+                Block::SceneBreak,
+            ];
+            if !glyph.is_empty() {
+                blocks.extend([line(glyph), Block::SceneBreak]);
+            }
+            blocks.push(line("After."));
+            let mut work = Work {
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Scenes".into(),
+                    blocks,
+                    children: Vec::new(),
+                }],
+                next_node_id: Some(2),
+                ..Work::default()
+            };
+            work.metadata.title = "Glyphs".into();
+            work.metadata.language = Some(if rtl { "ar" } else { "en" }.into());
+            if rtl {
+                work.source_page_direction = Some(PageDirection::Rtl);
+                work.source_writing_mode = Some(SourceWritingMode::HorizontalRtl);
+            }
+            let mut project = Project::from_work(work.clone());
+            project.volumes[0].layout.scene_break_glyph = glyph.into();
+            let exported = export_docx(
+                &project,
+                &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+            )
+            .expect("export docx");
+            let reimported = DocxImporter.import(&exported.bytes).expect("reimport docx");
+            assert_same_book(&work, &reimported);
+        }
+    }
+}
+
+/// A line of ornaments is a scene break only when that loses nothing. With a ruby or a note it stays
+/// a paragraph, also in a file that marks it as a break or does not mark it as text.
+#[test]
+fn docx_ornaments_with_a_ruby_or_a_note_are_never_a_scene_break() {
+    let flowers = ["\u{2766}"; 9].join("\u{a0}");
+    let run = |props: &str, text: &str| {
+        format!(r#"<w:r><w:rPr>{props}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+    };
+    let note = r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#;
+    for style in ["Normal", "QuireSceneBreak"] {
+        for props in ["", "<w:b/>", "<w:b/><w:i/>"] {
+            let styled = |inline: Inline| match props {
+                "" => inline,
+                "<w:b/>" => Inline::Strong(vec![inline]),
+                _ => Inline::Strong(vec![Inline::Emphasis(vec![inline])]),
+            };
+            for line in ["\u{2766}", "* * *", &flowers] {
+                let ruby = format!(
+                    r#"<w:r><w:rPr>{props}</w:rPr><w:ruby><w:rt><w:r><w:t>flowers</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>{line}</w:t></w:r></w:rubyBase></w:ruby></w:r>"#
+                );
+                let noted = run(props, line) + note;
+                let ruby_block = Block::paragraph(vec![styled(Inline::Ruby {
+                    base: line.into(),
+                    annotation: "flowers".into(),
+                })]);
+                let noted_block = Block::paragraph(vec![
+                    styled(Inline::Text(line.into())),
+                    Inline::Footnote(vec![Inline::Text("Kept.".into())]),
+                ]);
+                for (content, expected) in [
+                    (run(props, line), Block::SceneBreak),
+                    (ruby, ruby_block),
+                    (noted, noted_block),
+                ] {
+                    let mut builder = DocxBuilder::new();
+                    builder.set_styles(&format!(
+                        r#"{}<w:style w:type="paragraph" w:styleId="QuireSceneBreak"><w:name w:val="Quire Scene Break"/></w:style>"#,
+                        standard_styles_xml()
+                    ));
+                    builder.add_entry(
+                        "word/footnotes.xml",
+                        r#"<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="1"><w:p><w:r><w:t>Kept.</w:t></w:r></w:p></w:footnote></w:footnotes>"#,
+                    );
+                    builder.add_doc_rel("rNotes", TRANS_FOOTNOTES_REL, "footnotes.xml", false);
+                    let docx = builder.build_with_body(&format!(
+                        r#"<w:p><w:r><w:t>Before.</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr>{content}</w:p>"#
+                    ));
+                    let work = DocxImporter.import(&docx).expect("import docx");
+                    assert_eq!(work.tree[0].blocks[1..], [expected], "{style} {content}");
+                }
+            }
+        }
+    }
 }
 
 /// A Prologue before the Heading 1 Parts and an Epilogue after them are matter, not chapters:

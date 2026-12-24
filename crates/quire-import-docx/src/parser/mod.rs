@@ -1,14 +1,15 @@
+mod alternate;
 mod fields;
 mod media;
 mod paragraph;
 mod runs;
 mod tables;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::io::Read;
 
 use quick_xml::Reader;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use zip::ZipArchive;
 
 use quire_core::diagnostics::StructuredWarning;
@@ -19,16 +20,17 @@ use quire_core::importer::budget::{
 use quire_core::importer::postprocess::{collapse_title_ws, normalize_inlines as trim_inlines};
 use quire_core::importer::zip_io::{ZipBudget, ZipIndex};
 use quire_core::importer::{ImportError, ImportStructureReason};
-use quire_core::model::{AssetStore, Block, Inline, TextAlign};
+use quire_core::model::{AssetStore, Block, Inline, OrderedListStyle, TextAlign};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
-use crate::notes::NoteMap;
-use crate::numbering::{HeadingNumberingTracker, NumberingTable};
-use crate::opc::{ContentTypes, RelMap, attr_value, local_name, skip_subtree};
+use crate::notes::{MAX_NOTE_ID_BYTES, NoteMap};
+use crate::numbering::{NumberingTable, NumberingTracker};
+use crate::opc::{ContentTypes, RelMap, attr_id, attr_value, local_name, skip_subtree};
 use crate::styles::{QuireStyle, StyleSheet, parse_ooxml_bool};
 
-use fields::{ActiveField, flush_unterminated_fields};
-use media::CachedMedia;
+use alternate::AltContentFrame;
+pub(crate) use fields::OpenFields;
+use media::{CachedMedia, UnsupportedMedia};
 use paragraph::parse_body_paragraph;
 pub(crate) use runs::parse_paragraph_inlines_in_note;
 use runs::{
@@ -55,9 +57,7 @@ pub(crate) struct DocxStats {
     pub(crate) shapes_omitted: usize,
     pub(crate) equations_flattened: usize,
     pub(crate) floating_images_inlined: usize,
-    pub(crate) unsupported_media_formats: BTreeSet<String>,
-    pub(crate) unsupported_media_count: usize,
-    pub(crate) corrupt_media_count: usize,
+    pub(crate) unsupported_media: UnsupportedMedia,
     pub(crate) complex_tables_simplified: usize,
     pub(crate) nested_lists_flattened: usize,
     pub(crate) strikethrough_flattened: usize,
@@ -66,7 +66,8 @@ pub(crate) struct DocxStats {
     pub(crate) ltr_paragraphs: usize,
     pub(crate) sect_bidi: bool,
     pub(crate) sect_vertical_rl: bool,
-    pub(crate) sect_rtl_gutter: bool,
+    /// Whether a section puts the gutter on the right, or `None` when no section says.
+    pub(crate) sect_rtl_gutter: Option<bool>,
     pub(crate) dir_rtl_seen: bool,
 }
 
@@ -81,6 +82,11 @@ impl DocxStats {
         } else if self.lang_counts.len() < MAX_DISTINCT_LANGS {
             self.lang_counts.insert(trimmed.to_string(), 1);
         }
+    }
+
+    /// One section with the gutter on the right is enough to bind the book there.
+    fn record_rtl_gutter(&mut self, on: bool) {
+        self.sect_rtl_gutter = Some(on || self.sect_rtl_gutter == Some(true));
     }
 
     pub(crate) fn dominant_language(&self) -> Option<String> {
@@ -115,15 +121,12 @@ pub(crate) enum ParsedItem {
     SceneBreak,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct DocxListInfo {
     pub(crate) num_id: String,
     pub(crate) ilvl: u8,
-    pub(crate) ordered: bool,
-    pub(crate) initial_start: u32,
-    pub(crate) list_style: Option<quire_core::model::OrderedListStyle>,
-    /// Exclusive upper bound on ancestor `ilvl` values that restart this level (`0` = never).
-    pub(crate) restart_threshold: u8,
+    /// The number of the paragraph and how it is written, or `None` for a bullet.
+    pub(crate) number: Option<(u32, OrderedListStyle)>,
 }
 
 #[derive(Debug)]
@@ -168,8 +171,10 @@ pub(crate) struct DocxParseContext<'a, R: Read + std::io::Seek> {
     pub(crate) assets: &'a mut AssetStore,
     pub(crate) stats: &'a mut DocxStats,
     media_cache: HashMap<String, CachedMedia>,
-    heading_tracker: HeadingNumberingTracker,
-    field_stack: Vec<ActiveField>,
+    alt_stack: Vec<AltContentFrame>,
+    numbering_tracker: NumberingTracker,
+    /// The fields of the body, or of the table cell that is being read.
+    fields: OpenFields,
     pending_drop_cap: Option<Vec<Inline>>,
     pending_deleted_mark_para: Option<PendingDeletedMarkPara>,
 }
@@ -208,19 +213,24 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
             assets,
             stats,
             media_cache: HashMap::new(),
-            heading_tracker: HeadingNumberingTracker::default(),
-            field_stack: Vec::new(),
+            alt_stack: Vec::new(),
+            numbering_tracker: NumberingTracker::default(),
+            fields: OpenFields::default(),
             pending_drop_cap: None,
             pending_deleted_mark_para: None,
         }
     }
 
+    /// The text of the note that the reference `e` names, or `None` with a warning when it names
+    /// none.
     fn resolve_note_ref(
         &mut self,
         is_endnote: bool,
-        id: &str,
+        e: &BytesStart<'_>,
     ) -> Result<Option<Vec<Inline>>, ImportError> {
-        if id.is_empty() || matches!(id, "-1" | "0") {
+        // No note has an empty ID.
+        let id = attr_id(e, b"id", MAX_NOTE_ID_BYTES)?.unwrap_or_default();
+        if matches!(id.as_str(), "-1" | "0") {
             return Ok(None);
         }
         let map = if is_endnote {
@@ -228,19 +238,20 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
         } else {
             self.footnotes
         };
-        if let Some(note) = map.get(id) {
+        if let Some(note) = map.get(&id) {
+            // A note that Quire generated is there and holds nothing of the book.
+            if note.inlines.is_empty() {
+                return Ok(None);
+            }
             self.content_budget.add_inlines(1 + note.inline_count)?;
             self.content_budget.add_words(note.word_count)?;
             self.content_budget.add_text_bytes(note.text_bytes)?;
             Ok(Some(note.inlines.clone()))
         } else {
-            let path_s = short_path(self.part_path).into_owned();
-            let id_s = short_path(id).into_owned();
-            let kind = if is_endnote { "endnote" } else { "footnote" };
+            let path = short_path(self.part_path);
+            let id = (!id.is_empty()).then_some(id);
             self.warnings.push_structured_with(|| {
-                StructuredWarning::general(format!(
-                    "{path_s}: unresolved {kind} reference '{id_s}' was omitted"
-                ))
+                StructuredWarning::docx_unresolved_note(&path, is_endnote, id)
             });
             Ok(None)
         }
@@ -257,7 +268,8 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
     let mut items: Vec<ParsedItem> = Vec::new();
     let mut depth = 0usize;
     let mut in_body = false;
-    let mut alt_stack: Vec<AltContentFrame> = Vec::new();
+    // The paragraphs, tables and images that gave the book anything so far.
+    let mut parsed = 0usize;
 
     loop {
         match reader.read_event() {
@@ -282,7 +294,9 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
                 }
                 match loc {
                     b"p" => {
-                        parse_body_paragraph(&mut reader, &mut depth, ctx, &mut items)?;
+                        if parse_body_paragraph(&mut reader, &mut depth, ctx, &mut items)? {
+                            parsed += 1;
+                        }
                     }
                     b"tbl" => {
                         flush_pending_deleted_mark_para(ctx, &mut items)?;
@@ -292,32 +306,19 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
                             parse_table(&mut reader, &mut depth, ctx, &mut tbl_images)?
                         {
                             items.push(ParsedItem::Table(tbl));
+                            parsed += 1;
                         }
+                        parsed += tbl_images.len();
                         for img in tbl_images {
                             ctx.content_budget.add_blocks(1)?;
                             items.push(ParsedItem::Image(img));
                         }
                     }
-                    b"AlternateContent" => {
-                        alt_stack.push(AltContentFrame {
-                            in_choice: false,
-                            choice_start_images: items.len(),
-                            choice_start_inlines: items.len(),
-                            choice_start_handled: handled_alt_counter(ctx.stats),
-                            choice_yielded: false,
-                        });
-                    }
-                    b"Choice" => {
-                        if let Some(frame) = alt_stack.last_mut() {
-                            frame.in_choice = true;
-                            frame.choice_start_images = items.len();
-                            frame.choice_start_inlines = items.len();
-                            frame.choice_start_handled = handled_alt_counter(ctx.stats);
-                        }
-                    }
-                    b"Fallback" if alt_stack.last().is_some_and(|f| f.choice_yielded) => {
+                    b"AlternateContent" => ctx.open_alternate(depth),
+                    b"Choice" | b"Fallback" if ctx.branch_is_superseded(depth) => {
                         skip_subtree(&mut reader, &mut depth, ctx.part_path, ctx.content_budget)?;
                     }
+                    b"Choice" | b"Fallback" => ctx.open_branch(depth, parsed),
                     b"del" | b"moveFrom" => {
                         ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
                         skip_subtree(&mut reader, &mut depth, ctx.part_path, ctx.content_budget)?;
@@ -361,19 +362,8 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
                 if in_body {
                     match local_name(e.name().into_inner()) {
                         b"body" => in_body = false,
-                        b"Choice" => {
-                            if let Some(frame) = alt_stack.last_mut() {
-                                frame.in_choice = false;
-                                if items.len() > frame.choice_start_inlines
-                                    || handled_alt_counter(ctx.stats) > frame.choice_start_handled
-                                {
-                                    frame.choice_yielded = true;
-                                }
-                            }
-                        }
-                        b"AlternateContent" => {
-                            alt_stack.pop();
-                        }
+                        b"Choice" | b"Fallback" => ctx.close_branch(depth + 1, parsed),
+                        b"AlternateContent" => ctx.close_alternate(depth + 1),
                         _ => {}
                     }
                 }
@@ -389,7 +379,7 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
         }
     }
 
-    flush_unterminated_fields(&mut ctx.field_stack, ctx.stats, ctx.part_path, ctx.warnings);
+    std::mem::take(&mut ctx.fields).finish(ctx.stats, ctx.part_path, ctx.warnings);
     flush_pending_deleted_mark_para(ctx, &mut items)?;
     flush_pending_drop_cap(ctx, &mut items);
     Ok(items)
@@ -493,10 +483,8 @@ fn parse_sect_pr(
                     skip_subtree(reader, depth, part_path, content_budget)?;
                 } else if loc == b"bidi" && parse_ooxml_bool(attr_value(&e, b"val")?.as_deref()) {
                     stats.sect_bidi = true;
-                } else if loc == b"rtlGutter"
-                    && parse_ooxml_bool(attr_value(&e, b"val")?.as_deref())
-                {
-                    stats.sect_rtl_gutter = true;
+                } else if loc == b"rtlGutter" {
+                    stats.record_rtl_gutter(parse_ooxml_bool(attr_value(&e, b"val")?.as_deref()));
                 } else if loc == b"textDirection"
                     && attr_value(&e, b"val")?
                         .as_deref()
@@ -518,10 +506,8 @@ fn parse_sect_pr(
                 let loc = local_name(e.name().into_inner());
                 if loc == b"bidi" && parse_ooxml_bool(attr_value(&e, b"val")?.as_deref()) {
                     stats.sect_bidi = true;
-                } else if loc == b"rtlGutter"
-                    && parse_ooxml_bool(attr_value(&e, b"val")?.as_deref())
-                {
-                    stats.sect_rtl_gutter = true;
+                } else if loc == b"rtlGutter" {
+                    stats.record_rtl_gutter(parse_ooxml_bool(attr_value(&e, b"val")?.as_deref()));
                 } else if loc == b"textDirection"
                     && attr_value(&e, b"val")?
                         .as_deref()
@@ -542,21 +528,4 @@ fn parse_sect_pr(
         }
     }
     Ok(())
-}
-
-struct AltContentFrame {
-    in_choice: bool,
-    choice_start_images: usize,
-    choice_start_inlines: usize,
-    choice_start_handled: usize,
-    choice_yielded: bool,
-}
-
-fn handled_alt_counter(stats: &DocxStats) -> usize {
-    stats
-        .text_boxes_dropped
-        .saturating_add(stats.shapes_omitted)
-        .saturating_add(stats.unsupported_media_count)
-        .saturating_add(stats.corrupt_media_count)
-        .saturating_add(stats.equations_flattened)
 }

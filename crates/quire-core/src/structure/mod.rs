@@ -24,13 +24,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::diagnostics::{BookDiagnostics, SpecialPageKind, StructuredWarning};
+use crate::diagnostics::{BookDiagnostics, SpecialPageKind, StructuredWarning, WarningDetail};
 use crate::error::SpecError;
+use crate::images::asset_loads;
 use crate::impose::{SignaturePlan, plan_signatures_for_document};
 use crate::model::{
-    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, ChapterNumbers,
-    ChapterStart, ContractBounds, DEFAULT_PAPER_CALIPER_MM, Inline, LayoutSpec, LiteraryNode,
-    MM_TO_PT, NodeId, NodeKind, PhysicalBook, Project, TocConfig, TocStyle, Work,
+    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, AssetStore, Block,
+    ChapterNumbers, ChapterStart, ContractBounds, DEFAULT_PAPER_CALIPER_MM, Inline, LayoutSpec,
+    LiteraryNode, MM_TO_PT, NodeId, NodeKind, PhysicalBook, Project, TocConfig, TocStyle, Work,
     bounds::{
         MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, SPLIT_TARGET_PAGES_MAX,
         SPLIT_TARGET_PAGES_MIN,
@@ -447,7 +448,7 @@ fn split_added_pages_warning(
             // Only the first book containing a divider prints its inserts.
             let mut printing = ancestors
                 .as_ref()
-                .map(|trails| volume_dividers(book, node_map, trails))
+                .map(|trails| volume_divider_ids(book, node_map, trails, &BTreeSet::new()))
                 .unwrap_or_default();
             printing.retain(|id| seen.insert(*id));
             for page in &book.layout.added_pages {
@@ -465,7 +466,8 @@ fn split_added_pages_warning(
         removed += old.saturating_sub(new);
         added += new.saturating_sub(old);
     }
-    (removed > 0 || added > 0).then(|| StructuredWarning::split_added_pages_changed(removed, added))
+    (removed > 0 || added > 0)
+        .then(|| StructuredWarning::from(WarningDetail::SplitAddedPagesChanged { removed, added }))
 }
 
 /// Validates and constructs draft physical volumes from explicit split specs.
@@ -1321,6 +1323,10 @@ pub struct BookPageEntry {
     pub level: u8,
     pub enabled: bool,
     pub has_artwork: bool,
+    /// The assigned artwork does not load, so the page prints its words and ornament instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub artwork_fallback: bool,
     /// 1-based page number when printed (`None` when disabled or blank-count row).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -1416,30 +1422,90 @@ fn volume_nodes_with_index<'a>(
         .collect()
 }
 
-/// Returns the set of literary container IDs that actually print a divider page in `vol`
-/// (depth <= 2 ancestors of `vol`'s chapters that are not continued from an earlier volume).
-pub(crate) fn volume_printing_dividers(
-    work: &Work,
+/// The content nodes of `vol` in reading order.
+fn volume_nodes<'a>(
     vol: &PhysicalBook,
-    continued_containers: &BTreeSet<NodeId>,
-) -> HashSet<NodeId> {
-    let mut printing = volume_dividers(vol, &work.node_map(), &work.ancestor_containers_map());
-    printing.retain(|id| !continued_containers.contains(id));
-    printing
+    node_map: &HashMap<NodeId, &'a LiteraryNode>,
+) -> Vec<&'a LiteraryNode> {
+    Work::expand_node_ids_with_map(&vol.node_ids, node_map)
+        .unwrap_or_else(|_| vol.node_ids.clone())
+        .iter()
+        .filter_map(|id| node_map.get(id).copied())
+        .collect()
 }
 
-fn volume_dividers(
+/// The page that opens a container in a volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VolumeDivider {
+    pub(crate) id: NodeId,
+    /// `1` for an outermost container, `2` for one inside it.
+    pub(crate) level: usize,
+    /// Index of the node it prints before, among the nodes of the volume.
+    pub(crate) before: usize,
+}
+
+/// What opens the nodes of a volume: a divider, a chapter heading, or both.
+#[derive(Debug, Default)]
+pub(crate) struct VolumeOpenings {
+    /// In print order.
+    pub(crate) dividers: Vec<VolumeDivider>,
+    pub(crate) has_heading: bool,
+    /// Whether a heading follows a node with no divider between them. `ChapterStart::SamePage`
+    /// prints it under the text of that node.
+    pub(crate) has_heading_after_text: bool,
+}
+
+impl VolumeOpenings {
+    pub(crate) fn divider_ids(&self) -> HashSet<NodeId> {
+        self.dividers.iter().map(|divider| divider.id).collect()
+    }
+}
+
+/// Whether a node inside `depth` containers opens a divider of its own. Its words are the
+/// introduction of that container and print without a chapter heading.
+pub(crate) fn opens_own_divider(node: &LiteraryNode, depth: usize) -> bool {
+    !node.children.is_empty() && depth < 2
+}
+
+/// The openings of a volume of `nodes`. A node opens the outer two containers of its trail in
+/// `ancestors_map`, or its own divider when it holds others and is one of those two.
+/// `continued_containers` opened theirs in an earlier volume.
+pub(crate) fn volume_openings(
+    nodes: &[&LiteraryNode],
+    ancestors_map: &HashMap<NodeId, Vec<(NodeId, &str)>>,
+    continued_containers: &BTreeSet<NodeId>,
+) -> VolumeOpenings {
+    let mut seen = HashSet::new();
+    let mut openings = VolumeOpenings::default();
+    for (before, node) in nodes.iter().enumerate() {
+        let trail = ancestors_map.get(&node.id).map_or(&[][..], Vec::as_slice);
+        let own = opens_own_divider(node, trail.len());
+        let opened = trail
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(own.then_some(node.id));
+        let mut after_text = before > 0;
+        for (id, level) in opened.zip(1..=2) {
+            if !continued_containers.contains(&id) && seen.insert(id) {
+                openings.dividers.push(VolumeDivider { id, level, before });
+                after_text = false;
+            }
+        }
+        openings.has_heading |= !own;
+        openings.has_heading_after_text |= !own && after_text;
+    }
+    openings
+}
+
+/// The containers whose dividers `vol` prints.
+pub(crate) fn volume_divider_ids(
     vol: &PhysicalBook,
     node_map: &HashMap<NodeId, &LiteraryNode>,
     ancestors_map: &HashMap<NodeId, Vec<(NodeId, &str)>>,
+    continued_containers: &BTreeSet<NodeId>,
 ) -> HashSet<NodeId> {
-    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, node_map)
-        .unwrap_or_else(|_| vol.node_ids.clone());
-    expanded
-        .iter()
-        .filter_map(|id| ancestors_map.get(id))
-        .flat_map(|trail| trail.iter().take(2).map(|(id, _)| *id))
-        .collect()
+    let nodes = volume_nodes(vol, node_map);
+    volume_openings(&nodes, ancestors_map, continued_containers).divider_ids()
 }
 
 /// Walks a volume's divider pages, listed added pages, and chapters with the ancestor, depth, and
@@ -2080,6 +2146,7 @@ fn node_kind_str(kind: NodeKind) -> &'static str {
 #[allow(clippy::too_many_arguments)]
 pub fn build_book_pages_sequence(
     work: &Work,
+    extra_assets: &AssetStore,
     vol: &PhysicalBook,
     continued_containers: &BTreeSet<NodeId>,
     chapter_numbers: &ChapterNumbers,
@@ -2143,6 +2210,9 @@ pub fn build_book_pages_sequence(
     };
 
     let layout = &vol.layout;
+    let falls_back = |artwork: Option<&AssetId>| {
+        artwork.is_some_and(|id| !asset_loads(id, &work.assets, extra_assets))
+    };
     let mut out: Vec<BookPageEntry> = Vec::new();
 
     out.push(BookPageEntry {
@@ -2152,6 +2222,7 @@ pub fn build_book_pages_sequence(
         level: 0,
         enabled: true,
         has_artwork: false,
+        artwork_fallback: false,
         page: None,
         blank_pages: Some(active_plan.leading_blank_pages),
         flyleaves: Some(vol.imposition.front_flyleaves),
@@ -2179,6 +2250,7 @@ pub fn build_book_pages_sequence(
                 level,
                 enabled: page.enabled,
                 has_artwork: page.asset_id.is_some(),
+                artwork_fallback: falls_back(page.asset_id.as_ref()),
                 page: page_num,
                 blank_pages: None,
                 flyleaves: None,
@@ -2203,6 +2275,7 @@ pub fn build_book_pages_sequence(
         level: 0,
         enabled: layout.include_title_page,
         has_artwork: layout.title_page_asset.is_some(),
+        artwork_fallback: falls_back(layout.title_page_asset.as_ref()),
         page: tp,
         blank_pages: None,
         flyleaves: None,
@@ -2223,6 +2296,7 @@ pub fn build_book_pages_sequence(
         level: 0,
         enabled: vol.toc.enabled,
         has_artwork: false,
+        artwork_fallback: false,
         page: cp,
         blank_pages: None,
         flyleaves: None,
@@ -2234,47 +2308,30 @@ pub fn build_book_pages_sequence(
 
     push_added_slot(&mut out, AddedPagePosition::AfterContents, 0);
 
-    // Walk the volume's chapters in reading order to emit printing container dividers (depth <= 2,
-    // skipping continued containers), their `AfterDivider` inserts, and chapter-gap counts.
+    // The printing dividers with their `AfterDivider` inserts, and the chapters between them.
     let node_map = work.node_map();
     let resolved_titles = work.resolved_titles_for(&vol.layout, chapter_numbers);
-    let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
-    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
-        .unwrap_or_else(|_| vol.node_ids.clone());
-    let nodes = volume_nodes_with_index(&expanded, &node_map, &ancestors_map);
-    let max_container_depth = nodes
-        .iter()
-        .map(|(_, trail)| trail.len())
-        .max()
-        .unwrap_or(0)
-        .min(2);
-
-    let mut active: &[(NodeId, &str)] = &[];
-    let mut emitted_dividers: HashSet<NodeId> = HashSet::new();
-    for (_node, trail) in &nodes {
-        let anc = &trail[..trail.len().min(max_container_depth)];
-        let common = active
-            .iter()
-            .zip(anc)
-            .take_while(|(a, b)| a.0 == b.0)
-            .count();
-        for (lvl_idx, (anc_id, title)) in anc.iter().enumerate().skip(common) {
-            if continued_containers.contains(anc_id) {
-                continue;
-            }
-            emitted_dividers.insert(*anc_id);
-            let level = (lvl_idx + 1) as u8;
-            let div_page = divider_page_nums.get(anc_id).copied();
-            let subkind = node_map
-                .get(anc_id)
-                .map(|n| node_kind_str(n.kind).to_string());
+    let nodes = volume_nodes(vol, &node_map);
+    let openings = volume_openings(
+        &nodes,
+        &work.ancestor_containers_map(),
+        continued_containers,
+    );
+    let printed_dividers = openings.divider_ids();
+    let mut dividers = openings.dividers.iter().peekable();
+    for index in 0..nodes.len() {
+        while let Some(divider) = dividers.next_if(|divider| divider.before == index) {
+            let id = divider.id;
+            let level = divider.level as u8;
+            let div_page = divider_page_nums.get(&id).copied();
             out.push(BookPageEntry {
-                key: BookPageKey::DividerPage { node_id: *anc_id },
-                title: (*title).to_string(),
-                subkind,
+                key: BookPageKey::DividerPage { node_id: id },
+                title: resolved_titles.get(&id).cloned().unwrap_or_default(),
+                subkind: node_map.get(&id).map(|n| node_kind_str(n.kind).to_string()),
                 level,
                 enabled: true,
-                has_artwork: layout.divider_page_assets.contains_key(anc_id),
+                has_artwork: layout.divider_page_assets.contains_key(&id),
+                artwork_fallback: falls_back(layout.divider_page_assets.get(&id)),
                 page: div_page,
                 blank_pages: None,
                 flyleaves: None,
@@ -2285,11 +2342,10 @@ pub fn build_book_pages_sequence(
             });
             push_added_slot(
                 &mut out,
-                AddedPagePosition::AfterDivider { node_id: *anc_id },
+                AddedPagePosition::AfterDivider { node_id: id },
                 level,
             );
         }
-        active = anc;
         if let Some(last) = out.last_mut() {
             last.chapters_after = last.chapters_after.saturating_add(1);
         }
@@ -2299,7 +2355,7 @@ pub fn build_book_pages_sequence(
     // visible as explicitly inactive entries so they are never silently hidden from callers.
     for page in &layout.added_pages {
         if let AddedPagePosition::AfterDivider { node_id } = page.position
-            && !emitted_dividers.contains(&node_id)
+            && !printed_dividers.contains(&node_id)
         {
             let reason = if continued_containers.contains(&node_id) {
                 BookPageInactiveReason::DividerContinued
@@ -2315,6 +2371,7 @@ pub fn build_book_pages_sequence(
                 level: 1,
                 enabled: false,
                 has_artwork: page.asset_id.is_some(),
+                artwork_fallback: falls_back(page.asset_id.as_ref()),
                 page: None,
                 blank_pages: None,
                 flyleaves: None,
@@ -2337,6 +2394,7 @@ pub fn build_book_pages_sequence(
         level: 0,
         enabled: layout.include_end_page,
         has_artwork: layout.end_page_asset.is_some(),
+        artwork_fallback: falls_back(layout.end_page_asset.as_ref()),
         page: ep,
         blank_pages: None,
         flyleaves: None,
@@ -2353,6 +2411,7 @@ pub fn build_book_pages_sequence(
         level: 0,
         enabled: true,
         has_artwork: false,
+        artwork_fallback: false,
         page: None,
         blank_pages: Some(active_plan.trailing_blank_pages),
         flyleaves: Some(vol.imposition.back_flyleaves),
@@ -2530,11 +2589,13 @@ fn plan_auto_splits_from_table(
                 if split.len() > 1
                     && let Some((_, cname)) = unit_key
                 {
-                    container_warnings.push(StructuredWarning::split_container_exceeded(
-                        cname,
-                        unit_pages.round() as usize,
-                        target_pages,
-                        split.len(),
+                    container_warnings.push(StructuredWarning::from(
+                        WarningDetail::SplitContainerExceeded {
+                            container_title: cname,
+                            estimated_pages: unit_pages.round() as usize,
+                            target_pages,
+                            volume_count: split.len(),
+                        },
                     ));
                 }
                 chunks.extend(split);
@@ -2667,17 +2728,23 @@ fn estimate_volume_from_table(
 
     let mut structured_warnings = Vec::new();
     if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
-        structured_warnings.push(StructuredWarning::printed_spine_thick(
+        structured_warnings.push(StructuredWarning::from(WarningDetail::PrintedSpineThick {
             spine_mm,
-            crate::policy::SPINE_THICKNESS_WARNING_MM,
-            false,
-        ));
+            limit_mm: crate::policy::SPINE_THICKNESS_WARNING_MM,
+            is_pdf: false,
+        }));
     }
     if let Some((max_words, max_pages)) = compile_limits
         && (words > max_words || est_pages > max_pages)
     {
-        structured_warnings.push(StructuredWarning::split_compile_limit_exceeded(
-            vol.id, est_pages, words, max_pages, max_words,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::SplitCompileLimitExceeded {
+                volume_id: vol.id,
+                estimated_pages: est_pages,
+                words,
+                max_pages,
+                max_words,
+            },
         ));
     }
     let warnings = structured_warnings
@@ -2927,11 +2994,11 @@ pub(crate) fn preview_auto_splits_from_table_with_exclusions(
     let overshoot_limit = ((target_pages as f64) * 1.35).ceil() as usize;
     for est in &mut report.volumes {
         if est.estimated_pages > overshoot_limit {
-            let sw = StructuredWarning::split_volume_overshoot(
-                est.volume_id,
-                est.estimated_pages,
+            let sw = StructuredWarning::from(WarningDetail::SplitVolumeOvershoot {
+                volume_id: est.volume_id,
+                estimated_pages: est.estimated_pages,
                 target_pages,
-            );
+            });
             est.warnings.push(sw.message.clone());
             est.structured_warnings.push(sw.clone());
             suggestion_structured_warnings.push(sw);
@@ -3110,11 +3177,11 @@ pub(crate) fn auto_split_physical_books_with_table(
     let overshoot_limit = ((target_pages as f64) * 1.35).ceil() as usize;
     for est in &mut estimates {
         if est.estimated_pages > overshoot_limit {
-            let sw = StructuredWarning::split_volume_overshoot(
-                est.volume_id,
-                est.estimated_pages,
+            let sw = StructuredWarning::from(WarningDetail::SplitVolumeOvershoot {
+                volume_id: est.volume_id,
+                estimated_pages: est.estimated_pages,
                 target_pages,
-            );
+            });
             est.warnings.push(sw.message.clone());
             est.structured_warnings.push(sw);
         }
@@ -3164,11 +3231,11 @@ pub(crate) fn summarize_volumes_with_metrics(
                 let mut warnings = Vec::new();
                 let mut structured_warnings = Vec::new();
                 if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
-                    let sw = StructuredWarning::printed_spine_thick(
+                    let sw = StructuredWarning::from(WarningDetail::PrintedSpineThick {
                         spine_mm,
-                        crate::policy::SPINE_THICKNESS_WARNING_MM,
-                        true,
-                    );
+                        limit_mm: crate::policy::SPINE_THICKNESS_WARNING_MM,
+                        is_pdf: true,
+                    });
                     warnings.push(sw.message.clone());
                     structured_warnings.push(sw);
                 }
@@ -3229,11 +3296,11 @@ pub(crate) fn summarize_volumes_with_metrics(
                     let mut warnings = Vec::new();
                     let mut structured_warnings = Vec::new();
                     if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
-                        let sw = StructuredWarning::printed_spine_thick(
+                        let sw = StructuredWarning::from(WarningDetail::PrintedSpineThick {
                             spine_mm,
-                            crate::policy::SPINE_THICKNESS_WARNING_MM,
-                            false,
-                        );
+                            limit_mm: crate::policy::SPINE_THICKNESS_WARNING_MM,
+                            is_pdf: false,
+                        });
                         warnings.push(sw.message.clone());
                         structured_warnings.push(sw);
                     }
@@ -3280,6 +3347,48 @@ pub fn estimate_spine_thickness_mm(padded_pages: usize, paper_caliper_mm: f64) -
 mod tests {
     use super::*;
     use crate::model::{AssetId, OrderedListStyle};
+
+    #[test]
+    fn a_volume_opens_the_outer_two_containers_of_its_nodes_once_and_only_where_they_begin() {
+        let node = |id: u32, children: Vec<LiteraryNode>| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Part,
+            title: format!("Node {id}"),
+            blocks: vec![Block::paragraph(vec![Inline::Text("Words.".into())])],
+            children,
+        };
+        // Every container has words of its own, so each is also a node of the volume.
+        let deep = node(3, vec![node(4, vec![])]);
+        let tree = vec![
+            node(1, vec![node(2, vec![deep]), node(5, vec![])]),
+            node(6, vec![]),
+        ];
+        let work = Work {
+            tree,
+            ..Default::default()
+        };
+        let nodes = work.reading_order_nodes();
+        let trails = work.ancestor_containers_map();
+        let printed = |continued: &[u32]| {
+            let continued = continued.iter().copied().map(NodeId).collect();
+            Vec::from_iter(
+                (volume_openings(&nodes, &trails, &continued).dividers.iter())
+                    .map(|divider| (divider.id.0, divider.level)),
+            )
+        };
+        assert_eq!(printed(&[]), [(1, 1), (2, 2)]);
+        assert_eq!(printed(&[1]), [(2, 2)]);
+        assert_eq!(printed(&[1, 2]), []);
+
+        // Nodes 1 and 2 open their own dividers. Node 3 is too deep for one, so it has a heading.
+        let headings = |ids: std::ops::Range<usize>| {
+            let openings = volume_openings(&nodes[ids], &trails, &BTreeSet::new());
+            (openings.has_heading, openings.has_heading_after_text)
+        };
+        assert_eq!(headings(0..2), (false, false));
+        assert_eq!(headings(0..3), (true, true));
+        assert_eq!(headings(2..3), (true, false));
+    }
 
     #[test]
     fn streaming_visual_char_units_matches_plain_text_for_all_inline_and_block_variants() {

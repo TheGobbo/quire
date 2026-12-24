@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { WarningCode, WarningDetail } from '@/client/types';
+import type { ImageRole, WarningCode, WarningDetail } from '@/client/types';
 import { type InspectorWarning, warningActionsFor } from '@/features/panels/inspectorWarnings';
 import { defaultTranslator as en } from '@/i18n';
 import { testCatalogs } from '@/i18n/testCatalogs';
@@ -82,6 +82,10 @@ it('gives a rarer warning its subject and its whole sentence', () => {
   expect(rowOf(warn({ kind: 'body_font_no_coverage', font_family: 'Folio' } as WarningDetail)).title).toBe('Body typeface');
   const language = rowOf(warn({ kind: 'epub_language_mismatch', opf_lang: 'en', xhtml_lang: 'fr' }));
   expect(language).toMatchObject({ title: 'Language', text: expect.stringContaining('fr') });
+  const unfaded = (role: ImageRole) =>
+    rowOf(warn({ kind: 'heading_ornament_not_faded', role, asset_id: 'vine' })).title;
+  expect(unfaded('chapter_heading_ornament')).toBe('Chapter heading ornament');
+  expect(unfaded('divider_ornament')).toBe('Divider ornament');
   // Neither a setting nor the import: the sentence stands alone instead of borrowing a wrong subject.
   expect(rowOf(warn({ kind: 'undo_budget_exceeded' } as WarningDetail)).title).toBeUndefined();
   expect(rowOf(warn({ kind: 'dropped_content', detail: 'Table' }, 'dropped_content')).title).toBeUndefined();

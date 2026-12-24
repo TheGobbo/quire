@@ -8,7 +8,7 @@ import {
   ProofingReviewFrame,
   ProofingReviewList,
 } from '@/features/editReview/ProofingReviewFrame';
-import { useReviewList, useReviewRange, useRevealHit } from '@/features/editReview/proofingReviewHooks';
+import { useReviewList, useReviewRange, useReviewRules, useRevealHit } from '@/features/editReview/proofingReviewHooks';
 import { ProofingPreview } from '@/features/editReview/ProofingPreview';
 import { ToolIntro } from '@/features/panels/ToolIntro';
 import { useI18n } from '@/i18n';
@@ -271,11 +271,17 @@ export function SplitChaptersReviewBody({
     );
   };
 
+  const rules = useReviewRules(tool, slots.compact, Boolean(candidates?.length));
   const awaitsText = ruleAwaitsText(rule);
+  const { scanError } = splitTool;
+  const fault = ruleKind === 'regex' && scanError?.pattern ? scanError.message : undefined;
+  const scanMessage = fault ? t('edit.patternFault') : scanError?.message;
   const empty = splitTool.scanPending ? (
     <QPendingSpinner pending variant="inline" label={t('common.loading')} />
-  ) : splitTool.scanError ? (
-    <span className={styles.errorText} role="alert" data-testid="split-scan-error">{splitTool.scanError}</span>
+  ) : scanMessage ? (
+    <span className={styles.errorText} role="alert" data-testid="split-scan-error">
+      {rules.rulesOpen ? scanMessage : scanError?.message}
+    </span>
   ) : awaitsText ? (
     ruleKind === 'regex' ? t('chapterSplit.typePattern') : t('chapterSplit.typePrefix')
   ) : report ? (
@@ -286,7 +292,7 @@ export function SplitChaptersReviewBody({
     <ProofingReviewFrame
       slots={slots}
       tool={tool}
-      hasFindings={Boolean(candidates?.length)}
+      {...rules}
       showingPreview={preview}
       setPreview={setPreview}
       refreshing={splitTool.scanPending}
@@ -301,6 +307,7 @@ export function SplitChaptersReviewBody({
           position={hitIndex + 1}
           total={candidates?.length ?? 0}
           pending={splitTool.scanPending}
+          fault={slots.compact ? scanError?.message : scanMessage}
           busy={busy || splitTool.scanPending}
           excluded={excludedSet}
           candidates={hit && byChapter.get(hit.nodeId)}
@@ -312,7 +319,7 @@ export function SplitChaptersReviewBody({
         />
       }
       intro={<ToolIntro tool="chapters">{t('chapterSplit.intro')}</ToolIntro>}
-      rules={<SplitRulesPane />}
+      rules={<SplitRulesPane fault={fault} />}
       rulesSummary={ruleSummary}
       primaryAction={
         <QButton

@@ -9,9 +9,8 @@ use crate::images::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::model::Asset;
 use crate::model::{
-    AssetId, AssetStore, Block, ChapterHeadingOrnamentPosition, DropCapStyle, ImagePlacement,
-    ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, PageArtworkFit, PageArtworkFraming,
-    PhysicalBook,
+    AssetId, AssetStore, Block, DropCapStyle, ImagePlacement, ImageRotation, ImageSpec, LayoutSpec,
+    LiteraryNode, PageArtworkFit, PageArtworkFraming, PageOrnamentSpec, PhysicalBook,
 };
 
 use super::inlines::escape_typst_string;
@@ -24,12 +23,19 @@ pub struct PreparedAsset {
     pub height_px: Option<u32>,
     /// Intrinsic aspect dimensions (pixels for raster, viewBox units for SVG).
     pub intrinsic_size: Option<(f64, f64)>,
-    /// Copy printed behind chapter headings at `chapter_heading_ornament_opacity`, present only
-    /// for that ornament when it prints behind and is not fully opaque.
-    pub faded_vpath: Option<String>,
+    /// Copies faded for the ornaments that print behind a title, keyed by the bits of their
+    /// opacity: chapter headings and divider pages can share one picture at two strengths.
+    pub faded_vpaths: BTreeMap<u64, String>,
 }
 
 impl PreparedAsset {
+    /// The copy faded to `opacity`, or `None` when the picture could not be faded.
+    pub fn faded_vpath(&self, opacity: f64) -> Option<&str> {
+        self.faded_vpaths
+            .get(&opacity.to_bits())
+            .map(String::as_str)
+    }
+
     pub fn aspect_dims(&self) -> Option<(f64, f64)> {
         self.intrinsic_size.or_else(|| {
             self.width_px
@@ -291,10 +297,10 @@ fn prepare_virtual_assets_bytes_with_prefix(
     #[cfg(target_arch = "wasm32")]
     let _ = parallel_enabled;
     let layout_artwork: HashSet<&AssetId> = layout.layout_artwork_assets().into_iter().collect();
-    let faded_ornament = layout.chapter_heading_ornament_asset.as_ref().filter(|_| {
-        layout.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Behind
-            && layout.chapter_heading_ornament_opacity < 1.0
-    });
+    let fades: Vec<(&AssetId, f64)> = layout
+        .title_ornaments()
+        .filter_map(|orn| orn.fade().map(|opacity| (orn.asset, opacity)))
+        .collect();
     let mut virtual_files: HashMap<String, Bytes> = HashMap::new();
     let mut prepared: HashMap<AssetId, PreparedAsset> = HashMap::new();
     let mut bad_assets: HashMap<AssetId, String> = HashMap::new();
@@ -419,7 +425,7 @@ fn prepare_virtual_assets_bytes_with_prefix(
                 || (spec.contrast - 1.0).abs() > 1e-3
                 || spec.brightness.abs() > 1e-3)
                 && !asset.mime.eq_ignore_ascii_case("image/svg+xml");
-            let wants_fade = faded_ornament == Some(id);
+            let wants_fade = fades.iter().any(|(faded, _)| *faded == id);
             let raw_hash = if cache.is_some() && (needs_processing || wants_fade) {
                 Some(asset.fast_hash())
             } else {
@@ -464,7 +470,15 @@ fn prepare_virtual_assets_bytes_with_prefix(
             seq += 1;
             let vpath = format!("{asset_prefix}a{seq:04}.{ext}");
             let raster_px = dims.raster_px();
-            let faded_vpath = if wants_fade {
+            let mut faded_vpaths = BTreeMap::new();
+            for opacity in fades
+                .iter()
+                .filter(|(faded, _)| *faded == id)
+                .map(|(_, opacity)| *opacity)
+            {
+                if faded_vpaths.contains_key(&opacity.to_bits()) {
+                    continue;
+                }
                 let fade_key = raw_hash.map(|h| PreparedAssetCacheKey {
                     asset_id: id.clone(),
                     raw_len: asset.bytes.len(),
@@ -472,7 +486,7 @@ fn prepare_virtual_assets_bytes_with_prefix(
                     grayscale: spec.grayscale,
                     contrast_bits: spec.contrast.to_bits(),
                     brightness_bits: spec.brightness.to_bits(),
-                    fade_opacity_bits: Some(layout.chapter_heading_ornament_opacity.to_bits()),
+                    fade_opacity_bits: Some(opacity.to_bits()),
                 });
                 let faded_entry = if let (Some(c), Some(k)) =
                     (cache.as_deref_mut(), fade_key.as_ref())
@@ -480,30 +494,26 @@ fn prepare_virtual_assets_bytes_with_prefix(
                 {
                     Some(hit)
                 } else {
-                    fade_image_for_print(
-                        effective_mime,
-                        bytes.as_slice(),
-                        layout.chapter_heading_ornament_opacity,
+                    fade_image_for_print(effective_mime, bytes.as_slice(), opacity).map(
+                        |(fm, fb)| {
+                            let b = Bytes::new(fb);
+                            if let (Some(c), Some(k)) = (cache.as_deref_mut(), fade_key) {
+                                c.insert(k, fm.clone(), b.clone());
+                            }
+                            (fm, b)
+                        },
                     )
-                    .map(|(fm, fb)| {
-                        let b = Bytes::new(fb);
-                        if let (Some(c), Some(k)) = (cache.as_deref_mut(), fade_key) {
-                            c.insert(k, fm.clone(), b.clone());
-                        }
-                        (fm, b)
-                    })
                 };
-                faded_entry.map(|(faded_mime, faded_bytes)| {
+                if let Some((faded_mime, faded_bytes)) = faded_entry {
+                    let copy = faded_vpaths.len() + 1;
                     let faded_path = format!(
-                        "{asset_prefix}a{seq:04}-faded.{}",
+                        "{asset_prefix}a{seq:04}-faded{copy}.{}",
                         image_mime_to_ext(&faded_mime)
                     );
                     virtual_files.insert(faded_path.clone(), faded_bytes);
-                    faded_path
-                })
-            } else {
-                None
-            };
+                    faded_vpaths.insert(opacity.to_bits(), faded_path);
+                }
+            }
             prepared.insert(
                 id.clone(),
                 PreparedAsset {
@@ -511,7 +521,7 @@ fn prepare_virtual_assets_bytes_with_prefix(
                     width_px: raster_px.map(|(w, _)| w),
                     height_px: raster_px.map(|(_, h)| h),
                     intrinsic_size: Some(dims.aspect_dims()),
-                    faded_vpath,
+                    faded_vpaths,
                 },
             );
             virtual_files.insert(vpath, bytes);
@@ -546,9 +556,12 @@ pub(crate) fn collect_book_needed_assets(
             ids.insert(aid.clone());
         }
     }
-    if let Some(ref orn) = layout.chapter_heading_ornament_asset {
-        ids.insert(orn.clone());
-    }
+    ids.extend(
+        layout
+            .title_ornaments()
+            .filter(|orn| layout.includes_ornament_page(orn.role))
+            .map(|orn| orn.asset.clone()),
+    );
     if let Some(ref orn) = layout.scene_break_asset {
         ids.insert(orn.clone());
     }
@@ -571,6 +584,20 @@ pub(crate) fn collect_book_needed_assets(
     ids
 }
 
+/// The pictures a title, divider or end page can print. Its ornament is included beside its own
+/// full-page artwork, because artwork that does not load falls back to the words and the ornament.
+pub(in crate::typeset) fn collect_page_needed_assets(
+    artwork: Option<&AssetId>,
+    ornament: &PageOrnamentSpec,
+) -> HashSet<AssetId> {
+    artwork
+        .into_iter()
+        .chain(ornament.asset.as_ref())
+        .cloned()
+        .collect()
+}
+
+/// The pictures one chapter can print. A chapter preview never prints a divider page.
 pub(in crate::typeset) fn collect_needed_assets(
     node: &LiteraryNode,
     layout: &LayoutSpec,

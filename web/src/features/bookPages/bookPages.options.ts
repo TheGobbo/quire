@@ -7,10 +7,15 @@ import type {
   BookPageEntry,
   ContractBounds,
   ImageDiagnostic,
+  LayoutSpec,
   PageArtworkFit,
   PageArtworkFraming,
+  SettingResetFields,
+  TypographyPatch,
   VolumeSettingsView,
 } from '@/client/types';
+import { titleOrnamentField } from '@/features/bookOptions/titleOrnament';
+import { changedMembers } from '@/features/changedMembers';
 import {
   isDefaultPageFraming,
   rotationDegrees,
@@ -22,6 +27,7 @@ import type { Translate } from '@/i18n';
 import type { PageDesignTarget } from '@/state/store/types';
 import {
   type OptionsSectionDef,
+  type OptionsSectionReset,
   QBadge,
   QButton,
   QInput,
@@ -39,6 +45,7 @@ import {
   halfTitleFallbackText,
   optionValueToPosition,
   pageArtworkMinZoom,
+  pageStackHasGap,
 } from './bookPagesModel';
 import styles from './BookPages.module.css';
 
@@ -56,9 +63,43 @@ export interface BookPagesTextDrafts {
   addedSource: string;
 }
 
-export interface BookPagesFormValues {
+/** The Ornament section edits and resets one layout setting per built-in page kind. */
+export const BOOK_PAGES_RESET_FIELDS = {
+  title_page: { typography: ['title_page_ornament'] },
+  divider_page: { typography: ['divider_ornament'] },
+  end_page: { typography: ['end_page_ornament'] },
+} as const satisfies Record<Exclude<PageDesignTarget['kind'], 'added_page'>, SettingResetFields>;
+
+function ornamentRole(kind: PageDesignTarget['kind']) {
+  return kind === 'added_page' ? null : BOOK_PAGES_RESET_FIELDS[kind].typography[0];
+}
+
+/** The ranges of the numeric rows: the page's own artwork framing, and its ornament. */
+export function bookPagesBounds({ page_artwork, page_ornament }: ContractBounds) {
+  return { ...page_artwork, ...page_ornament };
+}
+
+/**
+ * What an Ornament row changed, or `null` when nothing did. The form edits the ornament as a whole,
+ * so only the settings changed from this render are sent, and a pending edit of another row stays.
+ */
+export function ornamentPatch(
+  values: BookPagesFormValues,
+  change: Partial<BookPagesFormValues>,
+): TypographyPatch | null {
+  const role = ornamentRole(values.targetKind);
+  if (!role) return null;
+  const next = change[role];
+  const patch = next && changedMembers(values[role], next);
+  return patch ? { [role]: patch } : null;
+}
+
+/** The page's own state beside the book's layout, which the Ornament section edits. */
+export interface BookPagesFormValues extends LayoutSpec {
   targetKind: PageDesignTarget['kind'];
   hasArtwork: boolean;
+  /** The assigned artwork prints. When its file does not load, the page prints its words instead. */
+  artworkPrints: boolean;
   fit: PageArtworkFit;
   rotation: PageArtworkFraming['rotation'];
   zoom: number;
@@ -78,11 +119,14 @@ export interface BookPagesOptionsContext {
   addedPages: readonly AddedPage[];
   images: readonly ImageDiagnostic[];
   savedPageAssets: readonly string[];
+  /** The ornament library's ids. */
+  ornaments: readonly string[];
   bounds: ContractBounds;
   textDrafts: BookPagesTextDrafts;
   textError: { field: BookPagesFocusField; message: string } | null;
   onRegisterInput: (field: BookPagesFocusField, el: HTMLInputElement | HTMLTextAreaElement | null) => void;
   currentAssetId: string | null;
+  artworkPrints: boolean;
   currentFraming: PageArtworkFraming;
   artworkDiagnostic: ImageDiagnostic | null;
   frameBoundHit: 'min' | 'max' | null;
@@ -100,13 +144,16 @@ export interface BookPagesOptionsContext {
   onUpdateAddedPage: (patch: Partial<AddedPage>, bringSpreadForward?: boolean) => void;
   onMoveAddedPage: (dir: -1 | 1) => void;
   onRequestRemoveAddedPage: () => void;
+  onManageOrnaments: () => void;
+  ornamentReset?: OptionsSectionReset;
 }
 
 export type BookPagesSection = OptionsSectionDef<BookPagesFormValues, never, BookPagesView>;
 
 /**
- * Pure Book Pages sections definition (`Text`, `Artwork`, `Placement`) for `QOptionsDialog`.
- * Every numeric framing input binds `ContractBounds.page_artwork` without hardcoded bounds.
+ * Pure Book Pages sections definition (`Text`, `Ornament`, `Artwork`, `Placement`) for
+ * `QOptionsDialog`. Every numeric framing input binds `ContractBounds.page_artwork`, and every
+ * ornament input `ContractBounds.page_ornament`, without hardcoded bounds.
  */
 export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly BookPagesSection[] {
   const {
@@ -117,11 +164,13 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
     addedPages,
     images,
     savedPageAssets,
+    ornaments,
     bounds,
     textDrafts,
     textError,
     onRegisterInput,
     currentAssetId,
+    artworkPrints,
     currentFraming,
     artworkDiagnostic,
     frameBoundHit,
@@ -139,6 +188,8 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
     onUpdateAddedPage,
     onMoveAddedPage,
     onRequestRemoveAddedPage,
+    onManageOrnaments,
+    ornamentReset,
   } = ctx;
 
   const hasArtwork = Boolean(currentAssetId);
@@ -194,16 +245,17 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
       : undefined;
 
   let textReason: string | null = null;
-  if (activeTarget.kind === 'title_page' && hasArtwork) {
+  if (activeTarget.kind === 'title_page' && artworkPrints) {
     textReason = t('pageDesign.reasonTitleHidden');
-  } else if (activeTarget.kind === 'divider_page' && hasArtwork) {
-    textReason = t('pageDesign.reasonDividerHidden');
-  } else if (activeTarget.kind === 'end_page' && hasArtwork) {
+  } else if (
+    (activeTarget.kind === 'divider_page' || activeTarget.kind === 'end_page') &&
+    artworkPrints
+  ) {
     textReason = t('pageDesign.reasonEndReplaced');
   } else if (activeAddedPage) {
     if (activeAddedPage.kind === 'blank_leaf') {
       textReason = t('pageDesign.reasonBlankNoText');
-    } else if (hasArtwork) {
+    } else if (artworkPrints) {
       textReason = t('pageDesign.reasonEndReplaced');
     } else if (!textDrafts.addedText.trim() && !halfTitlePlaceholder) {
       textReason = t('pageDesign.reasonEmpty');
@@ -341,7 +393,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         wide: true,
         control: 'custom',
         show: (v) => v.targetKind === 'end_page',
-        off: (v) => v.hasArtwork,
+        off: (v) => v.artworkPrints,
         render: ({ disabled }) =>
           createElement(QInput, {
             ariaLabel: t('pageDesign.endTitle'),
@@ -360,7 +412,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         wide: true,
         control: 'custom',
         show: (v) => v.targetKind === 'end_page',
-        off: (v) => v.hasArtwork,
+        off: (v) => v.artworkPrints,
         render: ({ disabled }) =>
           createElement(QInput, {
             ariaLabel: t('pageDesign.endSubtitle'),
@@ -416,7 +468,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         wide: true,
         control: 'custom',
         show: (v) => v.targetKind === 'added_page' && activeAddedPage !== null,
-        off: (v) => v.addedKind === 'blank_leaf' || v.hasArtwork,
+        off: (v) => v.addedKind === 'blank_leaf' || v.artworkPrints,
         render: ({ disabled }) =>
           createElement(QTextarea, {
             ariaLabel: t('pageDesign.tabText'),
@@ -438,7 +490,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         wide: true,
         control: 'custom',
         show: (v) => v.targetKind === 'added_page' && activeAddedPage !== null,
-        off: (v) => v.addedKind !== 'epigraph' || v.hasArtwork,
+        off: (v) => v.addedKind !== 'epigraph' || v.artworkPrints,
         render: ({ disabled }) =>
           createElement(QInput, {
             ariaLabel: t('pageDesign.source'),
@@ -463,6 +515,71 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         },
         textReason ?? '\u00a0',
       ),
+  };
+
+  const role = ornamentRole(activeTarget.kind);
+  const page = activeTarget.kind.replace('_page', '');
+  const ornamentSection: BookPagesSection | null = role && {
+    id: 'ornament',
+    label: t('pageDesign.tabOrnament'),
+    railTestId: 'book-pages-tab-ornament',
+    view: 'page',
+    items: [
+      {
+        id: 'ornamentScope',
+        label: t(role === 'divider_ornament' ? 'pageDesign.ornamentScope' : 'pageDesign.ornamentScopeSingle'),
+        control: 'info',
+        testId: 'page-design-ornament-scope',
+      },
+      titleOrnamentField<never, BookPagesView>({
+        role,
+        bounds: bounds.page_ornament,
+        ornaments,
+        artworkDiagnostics: volumeSettings.artwork_diagnostics ?? [],
+        t,
+        onOpenAssets: onManageOrnaments,
+        // The first row states the reason for the whole section; the rows under it only dim.
+        off: () =>
+          artworkPrints && {
+            text: t('pageDesign.reasonOrnamentReplaced'),
+            testId: 'page-design-ornament-reason',
+          },
+      }),
+      {
+        id: `${role}.show_rule`,
+        get: (v) => v[role].show_rule,
+        set: (next, v) => ({
+          [role]: { ...v[role], show_rule: Boolean(next) },
+        }),
+        label: t('pageDesign.hairlineRule'),
+        title: t('pageDesign.hairlineRuleHint'),
+        control: 'switch',
+        testId: `switch-${page}-rule`,
+        off: (v) => v.artworkPrints,
+      },
+      {
+        id: `${role}.gap_mm`,
+        boundKey: 'gap_mm',
+        get: (v) => v[role].gap_mm,
+        set: (next, v) => ({
+          [role]: { ...v[role], gap_mm: Number(next) },
+        }),
+        label: t('bookOpt.gap'),
+        title: t('pageDesign.ornamentGapHint'),
+        control: 'number',
+        step: 0.5,
+        unit: t('unit.mm'),
+        testId: `input-${page}-ornament-gap`,
+        off: (v) =>
+          v.artworkPrints ||
+          (!pageStackHasGap(v[role]) && {
+            text: t('bookOpt.gapStackOnly'),
+            tip: t('pageDesign.ornamentGapTip'),
+            testId: 'page-design-gap-reason',
+          }),
+      },
+    ],
+    reset: artworkPrints ? undefined : ornamentReset,
   };
 
   const artworkSection: BookPagesSection = {
@@ -832,5 +949,5 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
           ),
   };
 
-  return [textSection, artworkSection, placementSection];
+  return [textSection, ...(ornamentSection ? [ornamentSection] : []), artworkSection, placementSection];
 }

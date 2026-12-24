@@ -17,7 +17,8 @@ function bookFileSurface(): BookFileSurface {
 
 function bookFilesAllowed(state: StudioState, surface: BookFileSurface, reading = false): boolean {
   if (state.route !== 'studio' || state.serverStopped || (state.structuralBusy && !reading)) return false;
-  if (state.settingsOpen || state.bookshelfOpen || state.pendingReplace || state.pendingCombineFiles || state.exportPreflight) {
+  if (state.settingsOpen || state.formatGuideOpen || state.bookshelfOpen ||
+      state.pendingReplace || state.pendingCombineFiles || state.exportPreflight) {
     return false;
   }
   return state.activeModal ? state.activeModal.kind === 'bookOptions' && surface === 'options' : surface === 'studio';

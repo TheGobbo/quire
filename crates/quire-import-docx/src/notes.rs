@@ -17,15 +17,20 @@ use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::Inline;
 use quire_core::policy::{MAX_FOOTNOTE_DEFS, MAX_NESTING_DEPTH};
 
-use crate::opc::{RelMap, attr_value_capped, local_name, skip_subtree};
-use crate::parser::{DocxStats, RunParserEnv, parse_paragraph_inlines_in_note};
+use crate::opc::{RelMap, attr_id, attr_value_capped, local_name, skip_subtree};
+use crate::parser::{DocxStats, OpenFields, RunParserEnv, parse_paragraph_inlines_in_note};
 use crate::styles::StyleSheet;
+
+/// Longest footnote or endnote ID kept, in UTF-8 bytes (`L5`/`L8`).
+pub(crate) const MAX_NOTE_ID_BYTES: usize = 64;
 
 /// Pre-parsed footnote or endnote definition with precomputed budget metrics so repeated
 /// `w:footnoteReference` / `w:endnoteReference` occurrences can charge `ImportContentBudget`
 /// before cloning.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ParsedNote {
+    /// Nothing for a note that holds only paragraphs of a book layout. It is kept, so a reference
+    /// to it is no broken one.
     pub(crate) inlines: Vec<Inline>,
     pub(crate) inline_count: usize,
     pub(crate) word_count: usize,
@@ -98,7 +103,7 @@ fn parse_notes_xml(
                 }
                 content_budget.add_xml_element()?;
                 if local_name(e.name().as_ref()) == note_tag {
-                    let note_id = attr_value_capped(&e, b"id", 64)?.unwrap_or_default();
+                    let note_id = attr_id(&e, b"id", MAX_NOTE_ID_BYTES)?.unwrap_or_default();
                     let note_type = attr_value_capped(&e, b"type", 32)?.unwrap_or_default();
                     let is_separator = matches!(note_id.as_str(), "" | "-1" | "0")
                         || matches!(
@@ -115,6 +120,10 @@ fn parse_notes_xml(
                     }
                     let note_depth = depth;
                     let mut paragraphs: Vec<Vec<Inline>> = Vec::new();
+                    let mut has_generated = false;
+                    let mut fields = OpenFields::default();
+                    // The table cells that are open, by their depth, with the fields around each.
+                    let mut cells: Vec<(usize, OpenFields)> = Vec::new();
                     let env = RunParserEnv { styles, rels };
 
                     // Read inner paragraphs until matching closing `note_tag`.
@@ -131,18 +140,22 @@ fn parse_notes_xml(
                                     ));
                                 }
                                 content_budget.add_xml_element()?;
-                                if !is_separator && local_name(inner.name().as_ref()) == b"p" {
-                                    let p_inlines = parse_paragraph_inlines_in_note(
+                                let tag = local_name(inner.name().into_inner());
+                                if tag == b"tc" {
+                                    cells.push((depth, fields.enter_cell(stats)));
+                                } else if tag == b"p" && !is_separator {
+                                    match parse_paragraph_inlines_in_note(
                                         &mut reader,
                                         &mut depth,
                                         part_path,
                                         &env,
                                         content_budget,
-                                        warnings,
+                                        &mut fields,
                                         stats,
-                                    )?;
-                                    if !p_inlines.is_empty() {
-                                        paragraphs.push(p_inlines);
+                                    )? {
+                                        None => has_generated = true,
+                                        Some(inlines) if inlines.is_empty() => {}
+                                        Some(inlines) => paragraphs.push(inlines),
                                     }
                                 }
                             }
@@ -159,6 +172,9 @@ fn parse_notes_xml(
                             }
                             Ok(Event::End(_)) => {
                                 depth = depth.saturating_sub(1);
+                                if let Some((_, around)) = cells.pop_if(|(cell, _)| depth < *cell) {
+                                    fields.leave_cell(around, stats, part_path, warnings);
+                                }
                                 if depth < note_depth {
                                     break;
                                 }
@@ -172,31 +188,36 @@ fn parse_notes_xml(
                             _ => {}
                         }
                     }
+                    // A file that is cut short leaves its cells open.
+                    while let Some((_, around)) = cells.pop() {
+                        fields.leave_cell(around, stats, part_path, warnings);
+                    }
+                    fields.finish(stats, part_path, warnings);
 
-                    if !is_separator && !paragraphs.is_empty() {
-                        let mut joined = Vec::new();
-                        for (idx, p) in paragraphs.into_iter().enumerate() {
-                            if idx > 0 {
-                                joined.push(Inline::LineBreak);
-                            }
-                            joined.extend(p);
+                    let mut joined = Vec::new();
+                    for (idx, p) in paragraphs.into_iter().enumerate() {
+                        if idx > 0 {
+                            joined.push(Inline::LineBreak);
                         }
-                        let cleaned = trim_inlines(merge_inlines(joined));
-                        if !cleaned.is_empty() {
-                            let inline_count = count_inline_nodes(&cleaned);
-                            let word_count = count_inline_words(&cleaned);
-                            let text_bytes = count_inline_bytes(&cleaned);
-                            content_budget.add_inlines(inline_count)?;
-                            notes.insert(
-                                note_id,
-                                ParsedNote {
-                                    inlines: cleaned,
-                                    inline_count,
-                                    word_count,
-                                    text_bytes,
-                                },
-                            );
-                        }
+                        joined.extend(p);
+                    }
+                    let cleaned = trim_inlines(merge_inlines(joined));
+                    if !cleaned.is_empty() {
+                        let inline_count = count_inline_nodes(&cleaned);
+                        let word_count = count_inline_words(&cleaned);
+                        let text_bytes = count_inline_bytes(&cleaned);
+                        content_budget.add_inlines(inline_count)?;
+                        notes.insert(
+                            note_id,
+                            ParsedNote {
+                                inlines: cleaned,
+                                inline_count,
+                                word_count,
+                                text_bytes,
+                            },
+                        );
+                    } else if has_generated {
+                        notes.insert(note_id, ParsedNote::default());
                     }
                 }
             }

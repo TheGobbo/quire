@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { countReportWarnings } from '@/client/humanizeError';
+import { FormatGuideButton } from '@/features/panels/FormatGuideDialog';
 import { type MessageKey, useI18n } from '@/i18n';
 import type { ManuscriptDownload } from '@/state/store/types';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QOptionsDialog, usePhoneLayout } from '@/ui';
+import { QButton, QOptionsDialog, scrollElementIntoContainer, usePhoneLayout } from '@/ui';
 import { Download } from '@/ui/icons';
 import { buildExportManuscriptSections } from './exportManuscript.options';
 import styles from './ExportManuscript.module.css';
@@ -80,12 +81,22 @@ export function ExportManuscriptDialog() {
     bundleImages: true,
     includeSystemFonts: true,
     includeHiddenImages: false,
+    includeBookLayout: false,
   }));
   const [submitting, setSubmitting] = useState(false);
   const [reportEntry, setReportEntry] = useState<{
     gen: number;
     report: ManuscriptDownload;
   } | null>(null);
+
+  const docxNote = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!docxNote.current) return;
+    scrollElementIntoContainer(docxNote.current);
+    // On a short screen the focused switch and the note may not fit together.
+    const focused = docxNote.current.closest('[data-q-slot="options-sheet"]')?.querySelector(':focus-visible');
+    if (focused) scrollElementIntoContainer(focused);
+  }, [formState.includeBookLayout]);
 
   if (!open || !structure) return null;
 
@@ -140,7 +151,12 @@ export function ExportManuscriptDialog() {
     }
   };
 
-  const noteKey = NOTE_KEY[format];
+  const docx = format === 'docx';
+  const bookLayout = docx && currentState.includeBookLayout;
+  const noteKey = bookLayout ? 'exportManuscript.note.docxLayout' : NOTE_KEY[format];
+  const layoutBook = bookLayout && currentState.scope === 'work' && volumes.length > 1
+    ? t('pane.volBadge', { id: volumes[0].volume_id })
+    : null;
 
   const sections = buildExportManuscriptSections({
     t,
@@ -153,10 +169,21 @@ export function ExportManuscriptDialog() {
     submitting,
     renderNotes: () => (
       <>
+        {docx && (
+          <span className="q-sr-only" role="status">
+            {t(bookLayout ? 'exportManuscript.status.docxLayout' : 'exportManuscript.status.docx')}
+          </span>
+        )}
         {noteKey && (
-          <p className={styles.transparencyNote} data-testid="export-manuscript-note">
-            {t(noteKey)}
-          </p>
+          <div
+            ref={docx ? docxNote : null}
+            className={styles.transparencyNote}
+            role={docx ? undefined : 'status'}
+            data-testid="export-manuscript-note"
+          >
+            {layoutBook && <p>{t('exportManuscript.note.docxFirstBook', { book: layoutBook })}</p>}
+            {t(noteKey).split('\n').map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+          </div>
         )}
         {textDraftCount > 0 && (
           <p className={styles.draftNotice} role="status" data-testid="export-manuscript-drafts-note">
@@ -194,6 +221,7 @@ export function ExportManuscriptDialog() {
         setReportEntry(null);
       }}
       footer={{
+        start: <FormatGuideButton testId="export-manuscript-format-guide" disabled={submitting} />,
         end: ({ requestClose }) => (
           <>
             <QButton

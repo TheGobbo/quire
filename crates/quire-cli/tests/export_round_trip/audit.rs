@@ -15,8 +15,14 @@ use crate::limits::{Allowance, limits};
 use crate::trip::{Chapters, Format, Trip, chain, export, open, registry};
 
 /// The chains the guarantee covers: every manuscript format feeds every other one.
-pub const CHAINS: [&[Format]; 3] = [
+pub const CHAINS: [&[Format]; 4] = [
     &[Format::Epub, Format::Docx, Format::Markdown, Format::Epub],
+    &[
+        Format::DocxBook,
+        Format::Epub,
+        Format::Docx,
+        Format::DocxBook,
+    ],
     &[Format::Docx, Format::Markdown, Format::Epub, Format::Docx],
     &[
         Format::Markdown,
@@ -236,13 +242,26 @@ fn replace_with_own_export(
         })
         .unwrap_or_else(|e| panic!("apply: {e}"));
     let after = session.project().expect("replaced project").clone();
+    // A replacement forgets which blocks stay with the next one, and its report says how many.
+    let mut expected = project.clone();
+    let mut forgotten = 0;
+    for volume in &mut expected.volumes {
+        let kept = std::mem::take(&mut volume.layout.keep_with_next_blocks);
+        forgotten += kept.values().map(BTreeSet::len).sum::<usize>();
+    }
+    if report.keep_with_next_cleared != forgotten {
+        questions.push(format!(
+            "forgot {forgotten} kept block(s), said {}",
+            report.keep_with_next_cleared
+        ));
+    }
     Replaced {
         format,
         chapters,
         questions,
         container_questions,
         excluded_chapters_kept: report.excluded_chapters_kept,
-        settings_lost: settings_lost(project, &after),
+        settings_lost: settings_lost(&expected, &after),
         changes: before.changes_to(&Inventory::of_project(&after)),
     }
 }
@@ -252,7 +271,7 @@ fn replace_with_own_export(
 fn settings_lost(before: &Project, after: &Project) -> Vec<String> {
     let mut lost = Vec::new();
     for (i, (b, a)) in before.volumes.iter().zip(&after.volumes).enumerate() {
-        if json(&b.layout) != json(&a.layout) {
+        if with_pictures(before, json(&b.layout)) != with_pictures(after, json(&a.layout)) {
             lost.push(format!("volume {i} layout"));
         }
         if json(&b.imposition) != json(&a.imposition) {
@@ -293,6 +312,30 @@ fn settings_lost(before: &Project, after: &Project) -> Vec<String> {
 /// Settings structs do not implement `PartialEq`, so they compare as JSON.
 fn json<T: serde::Serialize>(value: &T) -> serde_json::Value {
     serde_json::to_value(value).expect("settings json")
+}
+
+/// `settings` with the bytes of each picture of `project` in place of its asset ID.
+fn with_pictures(project: &Project, settings: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match settings {
+        Value::String(s) => {
+            let id = AssetId(s);
+            let of_book = project.work().and_then(|w| w.assets.get(&id));
+            match of_book.or_else(|| project.custom_assets.get(&id)) {
+                Some(asset) => Value::from(asset.bytes.as_slice()),
+                None => Value::String(id.0),
+            }
+        }
+        Value::Array(items) => items
+            .into_iter()
+            .map(|v| with_pictures(project, v))
+            .collect(),
+        Value::Object(fields) => fields
+            .into_iter()
+            .map(|(k, v)| (k, with_pictures(project, v)))
+            .collect(),
+        other => other,
+    }
 }
 
 /// Every image asset in reading order, for books that decorate their own pictures.

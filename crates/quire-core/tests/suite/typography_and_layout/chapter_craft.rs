@@ -18,7 +18,7 @@ use typst_layout::PagedDocument;
 
 use crate::common;
 
-const MM: f64 = 72.0 / 25.4;
+pub(super) const MM: f64 = 72.0 / 25.4;
 const BODY: &str = "Liberation Serif";
 const ACCENT: &str = "#8B1A1A";
 const OPENING: &str = "The binder trimmed the folded sheets and sewed each signature by hand, \
@@ -50,18 +50,18 @@ fn node(id: u32, kind: NodeKind, title: &str, blocks: Vec<Block>) -> LiteraryNod
     }
 }
 
-fn chapter(id: u32, title: &str, paragraphs: usize) -> LiteraryNode {
+pub(super) fn chapter(id: u32, title: &str, paragraphs: usize) -> LiteraryNode {
     node(id, NodeKind::Chapter, title, prose(paragraphs))
 }
 
-fn part(id: u32, title: &str, children: Vec<LiteraryNode>) -> LiteraryNode {
+pub(super) fn part(id: u32, title: &str, children: Vec<LiteraryNode>) -> LiteraryNode {
     LiteraryNode {
         children,
         ..node(id, NodeKind::Part, title, Vec::new())
     }
 }
 
-fn work_of(tree: Vec<LiteraryNode>, assets: AssetStore) -> Work {
+pub(super) fn work_of(tree: Vec<LiteraryNode>, assets: AssetStore) -> Work {
     Work {
         metadata: WorkMetadata {
             title: "Craft Book".into(),
@@ -75,26 +75,32 @@ fn work_of(tree: Vec<LiteraryNode>, assets: AssetStore) -> Work {
 }
 
 /// Lays out the first volume after `edit`, or `None` when no test font is available.
-fn compile(
+pub(super) fn compile(
     work: &Work,
     edit: impl FnOnce(&mut PhysicalBook),
 ) -> Option<(PagedDocument, LayoutSpec)> {
     compile_with_diagnostics(work, edit).map(|(doc, _, layout)| (doc, layout))
 }
 
+/// The first volume after `edit`, in the test font and with no title page.
+pub(super) fn first_book(project: &Project, edit: impl FnOnce(&mut PhysicalBook)) -> PhysicalBook {
+    let mut book = project.volumes[0].clone();
+    book.layout.include_title_page = false;
+    book.layout.font_family = BODY.into();
+    edit(&mut book);
+    book.layout.validate(None, None).expect("valid layout");
+    book
+}
+
 /// `compile`, with the diagnostics the core reports for the same layout.
-fn compile_with_diagnostics(
+pub(super) fn compile_with_diagnostics(
     work: &Work,
     edit: impl FnOnce(&mut PhysicalBook),
 ) -> Option<(PagedDocument, BookDiagnostics, LayoutSpec)> {
     let fonts = common::load_test_font()?;
     let library = new_library();
     let project = Project::from_work(work.clone());
-    let mut book = project.volumes[0].clone();
-    book.layout.include_title_page = false;
-    book.layout.font_family = BODY.into();
-    edit(&mut book);
-    book.layout.validate(None, None).expect("valid layout");
+    let book = first_book(&project, edit);
     let (doc, diagnostics, _) = compile_document_with_library(
         project.work().unwrap(),
         &book,
@@ -118,14 +124,14 @@ fn source_of(work: &Work, edit: impl FnOnce(&mut LayoutSpec)) -> String {
 
 /// One shaped text run on a page, in page coordinates.
 #[derive(Debug, Clone)]
-struct Run {
-    page: usize,
+pub(super) struct Run {
+    pub(super) page: usize,
     x: f64,
     /// Baseline.
-    y: f64,
+    pub(super) y: f64,
     width: f64,
-    size: f64,
-    text: String,
+    pub(super) size: f64,
+    pub(super) text: String,
     fill: String,
     italic: bool,
     bold: bool,
@@ -137,17 +143,20 @@ struct Run {
 }
 
 #[derive(Clone)]
-struct Picture {
-    page: usize,
-    y: f64,
-    height: f64,
-    kind: ImageKind,
+pub(super) struct Picture {
+    pub(super) page: usize,
+    pub(super) x: f64,
+    pub(super) y: f64,
+    pub(super) width: f64,
+    pub(super) height: f64,
+    pub(super) kind: ImageKind,
 }
 
 #[derive(Debug, Clone)]
-struct Rule {
-    page: usize,
-    y: f64,
+pub(super) struct Rule {
+    pub(super) page: usize,
+    pub(super) y: f64,
+    pub(super) length: f64,
     stroke: String,
 }
 
@@ -159,13 +168,13 @@ fn hex(paint: &Paint) -> String {
 }
 
 #[derive(Default)]
-struct Printed {
-    runs: Vec<Run>,
-    pictures: Vec<Picture>,
-    rules: Vec<Rule>,
+pub(super) struct Printed {
+    pub(super) runs: Vec<Run>,
+    pub(super) pictures: Vec<Picture>,
+    pub(super) rules: Vec<Rule>,
 }
 
-fn printed(doc: &PagedDocument) -> Printed {
+pub(super) fn printed(doc: &PagedDocument) -> Printed {
     fn walk(frame: &Frame, t: Transform, page: usize, clipped: bool, out: &mut Printed) {
         for (pos, item) in frame.items() {
             let local = t.pre_concat(Transform::translate(pos.x, pos.y));
@@ -224,15 +233,18 @@ fn printed(doc: &PagedDocument) -> Printed {
                 }
                 FrameItem::Image(image, size, _) => out.pictures.push(Picture {
                     page,
+                    x: local.tx.to_pt(),
                     y: local.ty.to_pt(),
+                    width: size.x.to_pt(),
                     height: size.y.to_pt(),
                     kind: image.kind().clone(),
                 }),
                 FrameItem::Shape(shape, _) => {
-                    if let (Geometry::Line(_), Some(stroke)) = (&shape.geometry, &shape.stroke) {
+                    if let (Geometry::Line(end), Some(stroke)) = (&shape.geometry, &shape.stroke) {
                         out.rules.push(Rule {
                             page,
                             y: local.ty.to_pt(),
+                            length: end.x.to_pt(),
                             stroke: hex(&stroke.paint),
                         });
                     }
@@ -263,7 +275,7 @@ impl Printed {
     }
 
     /// The run of `text` printed at `size`, the way a chapter title prints.
-    fn find(&self, text: &str, size: f64) -> &Run {
+    pub(super) fn find(&self, text: &str, size: f64) -> &Run {
         self.runs
             .iter()
             .find(|r| r.text == text && (r.size - size).abs() < 0.01)
@@ -1021,18 +1033,21 @@ fn top_outer_first_folio_on_a_chapter_opening_is_the_centred_footer() {
     assert!((b.left + b.width / 2.0 - 0.5).abs() < 0.05, "{b:?}");
 }
 
+/// A title page whose words take three small pages.
+pub(super) fn three_page_title(b: &mut PhysicalBook) {
+    b.toc.enabled = false;
+    b.layout.include_title_page = true;
+    b.layout.trim_width_mm = 74.0;
+    b.layout.trim_height_mm = 105.0;
+    b.title = "A distant shore ".repeat(16);
+    b.subtitle = Some("Along the coast ".repeat(16));
+    b.author_line = Some("A travelling author ".repeat(12));
+}
+
 #[test]
 fn first_folio_follows_a_title_that_spans_several_pages() {
     let work = work_of(vec![chapter(1, "Dawn", 1)], AssetStore::default());
-    let Some((doc, diag, layout)) = compile_with_diagnostics(&work, |b| {
-        b.toc.enabled = false;
-        b.layout.include_title_page = true;
-        b.layout.trim_width_mm = 74.0;
-        b.layout.trim_height_mm = 105.0;
-        b.title = "A distant shore ".repeat(16);
-        b.subtitle = Some("Along the coast ".repeat(16));
-        b.author_line = Some("A travelling author ".repeat(12));
-    }) else {
+    let Some((doc, diag, layout)) = compile_with_diagnostics(&work, three_page_title) else {
         return;
     };
     let opening = printed(&doc)

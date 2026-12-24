@@ -16,9 +16,9 @@ use crate::model::{
     AccentTargetsPatch, AddedPage, AssetId, BookLanguage, ChapterHeadingOrnamentPosition,
     ChapterHeadingStyle, ChapterLabelMode, ChapterLabelWord, ChapterStart, ContractBounds,
     DropCapStyle, LayoutSpec, NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle,
-    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PageSizeMode, PdfSourceInfo,
-    ProjectCapabilities, RunningHeadRecto, SourceFormat, SourceKind, SourceWritingMode, TextCase,
-    TextDirection, TocConfig, TrimPreset,
+    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PageOrnamentPatch, PageSizeMode,
+    PdfSourceInfo, ProjectCapabilities, RunningHeadRecto, SourceFormat, SourceKind,
+    SourceWritingMode, TextCase, TextDirection, TocConfig, TrimPreset,
 };
 use crate::structure::{BookPageEntry, TocPreviewEntry, VolumeEstimate};
 use crate::typeset::{EndPageLines, TitlePageLines};
@@ -475,7 +475,11 @@ pub struct TypographyPatch {
     #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 10)))]
     pub indent_em: Option<f64>,
     /// Book language as a BCP-47 tag (`null` uses the manuscript's own language).
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(
         feature = "schemars",
         schemars(with = "Option<String>", description = "BCP-47 (null = source).")
@@ -509,7 +513,11 @@ pub struct TypographyPatch {
     pub chapter_top_space_mm: Option<f64>,
     pub chapter_heading_style: Option<ChapterHeadingStyle>,
     /// Optional display font family for chapter headings, dividers, and Contents title (`null` matches body font).
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(
         feature = "schemars",
         schemars(with = "Option<String>", description = "null = body.")
@@ -520,7 +528,8 @@ pub struct TypographyPatch {
     #[serde(
         default,
         alias = "code_font_family",
-        deserialize_with = "crate::model::deserialize_double_option"
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
     )]
     #[cfg_attr(
         feature = "schemars",
@@ -537,7 +546,11 @@ pub struct TypographyPatch {
     #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 0.4)))]
     pub chapter_title_tracking_em: Option<f64>,
     /// Second ink `#RRGGBB` (`null` prints black).
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(
         feature = "schemars",
         schemars(with = "Option<String>", description = "#RRGGBB ink (null = black).")
@@ -547,7 +560,11 @@ pub struct TypographyPatch {
     pub accent_targets: Option<AccentTargetsPatch>,
     pub chapter_label_mode: Option<ChapterLabelMode>,
     /// Word before the chapter number (`null` uses the book language's word).
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(
         feature = "schemars",
         schemars(
@@ -567,10 +584,14 @@ pub struct TypographyPatch {
     pub chapter_after_space_mm: Option<f64>,
     /// Optional custom ornament image asset printed above, below, or behind chapter headings
     /// (`null` clears).
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(
         feature = "schemars",
-        schemars(with = "Option<AssetId>", description = "Asset (null clears).")
+        schemars(with = "Option<AssetId>", description = "")
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub chapter_heading_ornament_asset: Option<Option<AssetId>>,
@@ -609,10 +630,14 @@ pub struct TypographyPatch {
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub toc: Option<TocPatch>,
     pub scene_break_glyph: Option<String>,
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(
         feature = "schemars",
-        schemars(with = "Option<AssetId>", description = "Asset (null clears).")
+        schemars(with = "Option<AssetId>", description = "")
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub scene_break_asset: Option<Option<AssetId>>,
@@ -625,31 +650,43 @@ pub struct TypographyPatch {
     /// Optional volume metadata updates (applied to the PhysicalBook's title page & headers).
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub title: Option<String>,
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub subtitle: Option<Option<String>>,
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub author_line: Option<Option<String>>,
     /// Full-page custom artwork replacing the auto-generated Title page (`null` clears).
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(
         feature = "schemars",
-        schemars(with = "Option<AssetId>", description = "Asset (null clears).")
+        schemars(with = "Option<AssetId>", description = "")
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub title_page_asset: Option<Option<AssetId>>,
     /// Partial framing patch (`fit`, `rotation`, `zoom`, `offset_x`, `offset_y`) for `title_page_asset`.
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub title_page_framing: Option<PageArtworkFramingPatch>,
+    /// Ornament and rule printed with the words of the Title page.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
+    pub title_page_ornament: Option<PageOrnamentPatch>,
     /// Map of container `NodeId` -> full-page custom divider artwork (`null` clears that divider).
     #[serde(default)]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "NodeId -> asset (null clears).")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = "NodeId -> asset."))]
     #[cfg_attr(
         feature = "ts-rs",
         ts(optional, type = "Record<string, AssetId | null>")
@@ -666,24 +703,42 @@ pub struct TypographyPatch {
         ts(optional, type = "Record<string, PageArtworkFramingPatch | null>")
     )]
     pub divider_page_framings: BTreeMap<NodeId, Option<PageArtworkFramingPatch>>,
+    /// Ornament and rule printed with every divider title that has no full-page artwork.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
+    pub divider_ornament: Option<PageOrnamentPatch>,
     /// Toggle optional End-of-Volume / Colophon closing page.
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub include_end_page: Option<bool>,
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub end_page_title: Option<Option<String>>,
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub end_page_subtitle: Option<Option<String>>,
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<AssetId>"))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub end_page_asset: Option<Option<AssetId>>,
     /// Partial framing patch (`fit`, `rotation`, `zoom`, `offset_x`, `offset_y`) for `end_page_asset`.
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub end_page_framing: Option<PageArtworkFramingPatch>,
+    /// Ornament and rule printed with the words of the End-of-Volume page.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
+    pub end_page_ornament: Option<PageOrnamentPatch>,
     /// Replaces the volume's ordered list of user-added single-page binder inserts.
     #[cfg_attr(
         feature = "schemars",
@@ -729,11 +784,15 @@ pub struct TypographyPatch {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct ChapterOverridePatch {
-    #[cfg_attr(feature = "schemars", schemars(range(min = -4.0, max = 4.0)))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = -4, max = 4)))]
     pub leading_delta_pt: Option<f64>,
     #[cfg_attr(feature = "schemars", schemars(range(min = -0.1, max = 0.2)))]
     pub tracking_em: Option<f64>,
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<AssetId>"))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub drop_cap_asset: Option<Option<AssetId>>,
@@ -802,7 +861,11 @@ pub struct ImpositionPatch {
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub uniform_signatures: Option<bool>,
     /// Explicit non-empty sheets-per-signature list (e.g. `[4, 4, 3]`); pass `null` to return to automatic signatures.
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(
         feature = "schemars",
         schemars(
@@ -913,7 +976,11 @@ pub struct ImpositionPatch {
     pub back_flyleaves: Option<usize>,
     /// Rebuild signatures from a 1-based page selection; `!N` entries drop pages. Pass `null`
     /// for all pages.
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "crate::model::deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(
         feature = "schemars",
         schemars(

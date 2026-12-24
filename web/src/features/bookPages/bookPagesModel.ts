@@ -11,6 +11,7 @@ import type {
   PageArtworkFit,
   PageArtworkFraming,
   PageArtworkFramingPatch,
+  PageOrnamentSpec,
   PreviewPageKind,
   TypographyPatch,
 } from '@/client/types';
@@ -21,7 +22,7 @@ import type { PageDesignTarget } from '@/state/store/types';
 import type { QSelectOption } from '@/ui';
 
 export type BookPagesView = 'page' | 'spread';
-export type BookPagesTab = 'text' | 'artwork' | 'placement';
+export type BookPagesTab = 'text' | 'ornament' | 'artwork' | 'placement';
 
 export const ADDED_PAGE_KINDS: readonly AddedPageKind[] = [
   'half_title',
@@ -508,6 +509,15 @@ export function halfTitlePrintedText(
     page.text?.trim() ||
     halfTitleFallbackText(bookTitle, page.name)
   );
+}
+
+/**
+ * Whether a title, divider or end page stacks a second part with its title (the rule, or an
+ * ornament above or below), so the gap of its ornament has space to set.
+ * // mirrors crates/quire-core/src/typeset/markup/title_stack.rs (title_stack)
+ */
+export function pageStackHasGap({ show_rule, asset, position }: PageOrnamentSpec): boolean {
+  return show_rule || (Boolean(asset) && position !== 'behind');
 }
 
 export function uploadedArtworkAssetId(filename: string, target: PageDesignTarget): string {

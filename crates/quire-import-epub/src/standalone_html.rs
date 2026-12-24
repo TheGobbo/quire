@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
-use quire_core::diagnostics::{ImportSplitRule, StructuredWarning};
+use quire_core::diagnostics::{ImportSplitRule, StructuredWarning, WarningDetail};
 use quire_core::importer::budget::{ImportContentBudget, short_path};
 use quire_core::importer::outline::{
     OutlineItem, OutlineMeta, PreambleDecision, StructureDecision, build_outline_tree,
@@ -25,7 +25,7 @@ use quire_core::policy::{MAX_NESTING_DEPTH, MAX_TITLE_CHARS, truncate_title};
 use crate::css::{CssRules, OriginAllocator};
 use crate::opf::{format_xml_error, local_name};
 use crate::xhtml::{
-    ComplexCssRuleCache, ImageSource, PendingNode, SectionToc, SpineDoc,
+    ComplexCssRuleCache, DocBase, ImageSource, PendingNode, SectionToc, SpineDoc,
     finalize_pending_nodes_with_alignment, parse_xhtml_sections, push_outline_items,
     strip_duplicate_leading_headings,
 };
@@ -87,9 +87,9 @@ impl Importer for HtmlImporter {
 
         let (sections, doc_meta) = parse_xhtml_sections(
             SpineDoc::Text(html),
-            &source_label,
-            "",
+            DocBase::standalone(&source_label),
             SectionToc::default(),
+            None,
             true,
             &manifest_css_rules,
             &mut origin_alloc,
@@ -257,9 +257,11 @@ impl Importer for HtmlImporter {
         if let Some((truncated, orig_len)) = truncate_title(&title) {
             title = truncated;
             ctx.warnings
-                .push_structured_summary(StructuredWarning::import_title_truncated(
-                    orig_len,
-                    MAX_TITLE_CHARS,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::EpubTitleTruncated {
+                        original_len: orig_len,
+                        max_len: MAX_TITLE_CHARS,
+                    },
                 ));
         }
 
@@ -293,6 +295,15 @@ impl Importer for HtmlImporter {
                 StructuredWarning::import_vertical_writing_fallback(false, "HTML file"),
             );
         }
+        if doc_meta.images_moved_out_of_text > 0 {
+            ctx.warnings
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::ImportInlineImagesMoved {
+                        count: doc_meta.images_moved_out_of_text,
+                    },
+                ));
+        }
+        doc_meta.notes.report(ctx.warnings);
         if doc_meta.reopened_formatting_count > 0 {
             let msg = if doc_meta.reopened_formatting_count == 1 {
                 "Recovered 1 inline formatting tag reopened across a block boundary.".to_string()

@@ -661,6 +661,7 @@ pub fn manuscript_as_exported(project: &Project) -> Option<Work> {
                 asset_id,
                 alt,
                 caption,
+                ..
             } => Block::Image {
                 asset_id: (*asset_id).clone(),
                 alt: (*alt).to_string(),

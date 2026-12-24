@@ -1450,13 +1450,17 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     });
     await expect(page.getByTestId('craft-inspector')).not.toContainText(/Done:/);
 
-    // Test Print shows blank versos explicitly rather than silently skipping them.
+    // Recompiling keeps the reader on the tuned chapter instead of resetting to Page 1.
     await page.getByTestId('craft-inspector-close').click();
-    await page.getByTestId('btn-next-spread').click();
+    await expect(page.getByTestId('spread-indicator')).not.toContainText(/^Page 1 of /);
+
+    // Jump to Chapter 1 (spread 2-3): Test Print shows blank versos explicitly rather than skipping them.
+    await page.getByTestId('tree-node-1').click();
     await page.getByTestId('btn-open-test-print').click();
     const testPrint = page.getByTestId('test-print-dialog');
     await expect(testPrint).toBeVisible();
     await expect(page.getByTestId('test-print-pick-p2')).toContainText('(blank)');
+    await page.getByTestId('test-print-pick-p2').click();
     await expect(page.getByTestId('test-print-blank-note')).toBeVisible();
     await page.getByTestId('test-print-pick-p3').click();
     await expect(page.getByTestId('test-print-blank-note')).toBeHidden();
@@ -1567,6 +1571,10 @@ test('Ctrl+F unfolds Manuscript, keeps drafts intact, and hands the query to Rep
   await id('ribbon-find-replace').click();
   await expect(id('input-find-text')).toHaveValue('Needle');
   await expect(id('edit-panel-drafts-note')).toBeVisible();
+  // Nothing to replace with yet would blank the title. The matches are listed all the same.
+  await expect(id('edit-blank-titles-note')).toHaveText('“Needle” would be left without a title');
+  await expect(id('edit-occ-check-1-title-0')).toBeVisible();
+  await expect(id('btn-replace-apply')).toBeDisabled();
   await id('proofing-tool-smart').click();
   await page.keyboard.press('Control+f');
   await expect(id('input-find-text')).toBeFocused();
@@ -1937,7 +1945,9 @@ test('proofing pings each explicit arrival, including repeats, and respects redu
   await expect(id('proof-position')).toHaveText('2 / 4');
   expect(await glyphs()).toEqual(before);
   await id('proof-skip').click();
-  await expect(current).toHaveCSS('outline-style', 'dashed');
+  // A mark touching adjacent text leaves its sides open, with dashes above and below.
+  await expect(current).toHaveCSS('border-top-style', 'dashed');
+  await expect(current).toHaveCSS('border-bottom-style', 'dashed');
   await id('proof-skip').click();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await id('proof-next').press('ArrowLeft');

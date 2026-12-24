@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::command::SessionLimitsReport;
-use crate::diagnostics::StructuredWarning;
-use crate::edit::ChangeOccurrence;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
+use crate::edit::{ChangeOccurrence, nodes_in_scope};
 use crate::error::SessionError;
 use crate::images::validate_and_decode_image_asset;
 use crate::impose::{ImpositionSpec, LoadedPdf, SourceRotation};
@@ -148,8 +148,8 @@ pub(super) struct ProjectSnapshot {
 impl ProjectSnapshot {
     /// Returns `true` if restoring this undo/redo snapshot would reference `id` in any volume
     /// layout artwork (`title_page_asset`, `end_page_asset`, `chapter_heading_ornament_asset`,
-    /// `scene_break_asset`, woodcut drop caps, `added_pages`, `divider_page_assets`,
-    /// `chapter_overrides`), `image_overrides`, or snapshotted tree blocks.
+    /// the title, divider and end page ornaments, `scene_break_asset`, woodcut drop caps,
+    /// `added_pages`, `divider_page_assets`, `chapter_overrides`), `image_overrides`, or snapshotted tree blocks.
     fn references_asset_id(&self, id: &AssetId) -> bool {
         fn blocks_reference(blocks: &[Block], id: &AssetId) -> bool {
             blocks.iter().any(|b| match b {
@@ -1709,6 +1709,7 @@ impl QuireSession {
         &self,
         action: impl Into<String>,
         scope: Option<&[NodeId]>,
+        own_only: bool,
         only: Option<&[ChangeOccurrence]>,
     ) -> Option<ProjectSnapshot> {
         let p = self.project.as_ref()?;
@@ -1717,7 +1718,7 @@ impl QuireSession {
         // capture its children but leave the edited part title out of Undo.
         let targets = match only {
             Some(occurrences) => Some(occurrences.iter().map(|o| o.node_id).collect()),
-            None => scope.and_then(|ids| work.expand_node_ids(ids).ok()),
+            None => nodes_in_scope(work, scope, own_only).ok().flatten(),
         };
         if let Some(ids) = targets {
             let node_map = work.node_map();
@@ -2119,7 +2120,8 @@ impl QuireSession {
             // Strictly bound combined undo + redo asset bytes <= max_undo_asset_bytes.
             if redo_entry.snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
                 self.redo_stack.clear();
-                structured_warnings.push(StructuredWarning::undo_budget_exceeded());
+                structured_warnings
+                    .push(StructuredWarning::from(WarningDetail::UndoBudgetExceeded));
             } else {
                 if self.redo_stack.len() == MAX_UNDO_DEPTH {
                     self.redo_stack.pop_front();
@@ -2128,7 +2130,8 @@ impl QuireSession {
                 self.trim_history_budgets();
                 if self.total_history_asset_bytes() > self.max_undo_asset_bytes {
                     self.redo_stack.clear();
-                    structured_warnings.push(StructuredWarning::undo_budget_exceeded());
+                    structured_warnings
+                        .push(StructuredWarning::from(WarningDetail::UndoBudgetExceeded));
                 }
             }
             let warnings = structured_warnings
@@ -2164,7 +2167,8 @@ impl QuireSession {
             let mut structured_warnings = Vec::new();
             if undo_entry.snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
                 self.undo_stack.clear();
-                structured_warnings.push(StructuredWarning::undo_budget_exceeded());
+                structured_warnings
+                    .push(StructuredWarning::from(WarningDetail::UndoBudgetExceeded));
             } else {
                 if self.undo_stack.len() == MAX_UNDO_DEPTH {
                     self.undo_stack.pop_front();
@@ -2173,7 +2177,8 @@ impl QuireSession {
                 self.trim_history_budgets();
                 if self.total_history_asset_bytes() > self.max_undo_asset_bytes {
                     self.undo_stack.clear();
-                    structured_warnings.push(StructuredWarning::undo_budget_exceeded());
+                    structured_warnings
+                        .push(StructuredWarning::from(WarningDetail::UndoBudgetExceeded));
                 }
             }
             let warnings = structured_warnings
@@ -3631,6 +3636,34 @@ mod tests {
 
     #[test]
     fn remove_custom_asset_pins_bytes_while_referenced_in_undo_or_redo_history() {
+        assert_history_pins_ornament(|asset| TypographyPatch {
+            chapter_heading_ornament_asset: Some(asset),
+            ..Default::default()
+        });
+        let on_page = |asset| {
+            Some(crate::model::PageOrnamentPatch {
+                asset: Some(asset),
+                ..Default::default()
+            })
+        };
+        assert_history_pins_ornament(|asset| TypographyPatch {
+            title_page_ornament: on_page(asset),
+            ..Default::default()
+        });
+        assert_history_pins_ornament(|asset| TypographyPatch {
+            divider_ornament: on_page(asset),
+            ..Default::default()
+        });
+        assert_history_pins_ornament(|asset| TypographyPatch {
+            include_end_page: Some(true),
+            end_page_ornament: on_page(asset),
+            ..Default::default()
+        });
+    }
+
+    /// Sets and clears one ornament slot through `slot`, checking that its file stays in the
+    /// library while only the undo or the redo history still needs it.
+    fn assert_history_pins_ornament(slot: impl Fn(Option<AssetId>) -> TypographyPatch) {
         let mut session = make_session_with_asset(
             "Opening prose for ornament pin test.",
             "inline.svg",
@@ -3648,23 +3681,11 @@ mod tests {
 
         // 1. Set ornament -> unlink -> remove from library -> Undo -> compile + save + load succeed.
         session
-            .set_typography(
-                1,
-                TypographyPatch {
-                    chapter_heading_ornament_asset: Some(Some(fleuron.clone())),
-                    ..Default::default()
-                },
-            )
-            .expect("set chapter heading ornament");
+            .set_typography(1, slot(Some(fleuron.clone())))
+            .expect("set ornament");
         session
-            .set_typography(
-                1,
-                TypographyPatch {
-                    chapter_heading_ornament_asset: Some(None),
-                    ..Default::default()
-                },
-            )
-            .expect("unlink chapter heading ornament");
+            .set_typography(1, slot(None))
+            .expect("unlink ornament");
 
         assert!(
             !session.remove_custom_asset(&fleuron),

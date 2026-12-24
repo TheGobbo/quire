@@ -80,6 +80,7 @@ export type {
   ApplyPresetArgs,
   ApplyReplaceManuscriptArgs,
   AssetBatchApplyReport,
+  AssetBatchDpi,
   AssetBatchRow,
   AccentTargets,
   AccentTargetsPatch,
@@ -119,6 +120,7 @@ export type {
   CraftPreset,
   CreepMode,
   DiffMark,
+  DiffRun,
   DiffSegment,
   DpiSeverity,
   DropCapStyle,
@@ -139,6 +141,9 @@ export type {
   PageArtworkFraming,
   PageArtworkFramingPatch,
   PageDesignBounds,
+  PageOrnamentBounds,
+  PageOrnamentPatch,
+  PageOrnamentSpec,
   PageNumberPosition,
   ImageAlignment,
   ImageBounds,
@@ -337,31 +342,33 @@ export interface EditBlockOptions {
   expectedStateVersion?: number;
 }
 
-export interface ReplaceTextOptions {
+/** What a reviewed text edit covers. */
+export interface TextEditScope {
   captionPlacements?: boolean;
   scopeNodeIds?: number[];
-  find: string;
-  replace: string;
-  caseSensitive: boolean;
-  dryRun: boolean;
-  includeTitles: boolean;
-  wholeWord?: boolean;
+  /** Only the title and text of the nodes in scope, without the chapters below them. */
+  ownOnly?: boolean;
   samples?: SampleWindow;
   skip?: ChangeOccurrence[];
   only?: ChangeOccurrence[];
+  dryRun: boolean;
   expectedStateVersion?: number;
 }
 
-export interface SmartTypographyOptions {
-  captionPlacements?: boolean;
-  scopeNodeIds?: number[];
-  dryRun: boolean;
+export interface ReplaceTextOptions extends TextEditScope {
+  find: string;
+  /** Left out, this is a search: the report lists every match, and `dryRun` must be set. */
+  replace?: string;
+  caseSensitive: boolean;
+  includeTitles: boolean;
+  wholeWord?: boolean;
+  /** Read `find` as a regular expression, and `$1` and `$$` in `replace` as a group and a dollar sign. */
+  regex?: boolean;
+}
+
+export interface SmartTypographyOptions extends TextEditScope {
   /** Rules to run; omitted runs every rule. */
   rules?: SmartRule[];
-  samples?: SampleWindow;
-  skip?: ChangeOccurrence[];
-  only?: ChangeOccurrence[];
-  expectedStateVersion?: number;
 }
 
 export interface StagedBatchFilePayload {
@@ -541,6 +548,12 @@ export class QuireError extends Error {
     this.code = code;
     this.detail = detail;
   }
+}
+
+/** The engine refused the typed pattern itself, so the field that holds it can say why. */
+export function isPatternFault(error: unknown): error is QuireError {
+  return error instanceof QuireError &&
+    (error.detail.reason === 'invalid_pattern' || error.detail.reason === 'pattern_too_complex');
 }
 
 // A failed upload or local read cannot have changed the engine's current project.

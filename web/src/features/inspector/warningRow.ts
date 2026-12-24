@@ -74,7 +74,7 @@ function warningTopic(warn: InspectorWarning, { t }: WarningI18n): string | unde
     case 'source_pdf_undecodable_streams':
       return t('inspector.topicSourcePdf');
     case 'heading_ornament_not_faded':
-      return imageRoleLabel('chapter_heading_ornament', t) ?? undefined;
+      return imageRoleLabel(detail.role, t) ?? undefined;
     case 'unreadable_layout_asset':
       return imageRoleLabel(detail.role, t) ?? t('images.openGallery');
     case 'unreadable_image':

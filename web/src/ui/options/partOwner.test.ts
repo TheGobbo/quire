@@ -78,6 +78,8 @@ describe('options part owner', () => {
       'glyph_standalone',
     );
     const withArt = { hasLibrary: true, art: 'vine', showRuleSection: true };
+    expect(findOwnerForSelector(SECTIONS, withArt, '[data-field="art"] [data-q-slot="select"] button')?.field.id)
+      .toBe('art');
     const owner = findOwnerForSelector(SECTIONS, withArt, '[data-testid="input-glyph"]');
     expect(owner?.field.id).toBe('art');
     expect(owner?.section.id).toBe('scene');

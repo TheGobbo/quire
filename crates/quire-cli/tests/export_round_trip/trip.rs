@@ -26,18 +26,33 @@ pub enum Format {
     Quire,
     Epub,
     Docx,
+    /// A Word file laid out as the printed book, with pages and running heads that Quire makes.
+    /// It holds the same manuscript as `Docx`.
+    DocxBook,
     Markdown,
 }
 
 impl Format {
-    pub const ALL: [Format; 4] = [Format::Quire, Format::Epub, Format::Docx, Format::Markdown];
-    pub const MANUSCRIPT: [Format; 3] = [Format::Epub, Format::Docx, Format::Markdown];
+    pub const ALL: [Format; 5] = [
+        Format::Quire,
+        Format::Epub,
+        Format::Docx,
+        Format::DocxBook,
+        Format::Markdown,
+    ];
+    pub const MANUSCRIPT: [Format; 4] = [
+        Format::Epub,
+        Format::Docx,
+        Format::DocxBook,
+        Format::Markdown,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Format::Quire => "quire",
             Format::Epub => "epub",
             Format::Docx => "docx",
+            Format::DocxBook => "docx book",
             Format::Markdown => "md",
         }
     }
@@ -46,7 +61,7 @@ impl Format {
         match self {
             Format::Quire => None,
             Format::Epub => Some(ExportManuscriptFormat::Epub),
-            Format::Docx => Some(ExportManuscriptFormat::Docx),
+            Format::Docx | Format::DocxBook => Some(ExportManuscriptFormat::Docx),
             Format::Markdown => Some(ExportManuscriptFormat::Markdown),
         }
     }
@@ -87,6 +102,7 @@ pub fn export(project: &Project, format: Format, chapters: Chapters) -> Exported
     };
     let mut args = ExportManuscriptArgs::new(manuscript);
     args.include_excluded = chapters == Chapters::All;
+    args.include_book_layout = format == Format::DocxBook;
     let mut session = open(project);
     match session
         .execute(CoreCommand::ExportManuscript(args))

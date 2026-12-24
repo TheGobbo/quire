@@ -43,6 +43,26 @@ async function expectInside(inner: Locator, outer: Locator) {
   expect(a!.y + a!.height).toBeLessThanOrEqual(b!.y + b!.height + 1);
 }
 
+/**
+ * Waits until `locator` keeps one box for three animation frames, however long they take: a slow
+ * machine waits longer instead of measuring a layout that is still moving.
+ */
+async function settleBox(locator: Locator) {
+  await locator.evaluate((el) => new Promise<void>((resolve) => {
+    let last = '';
+    let still = 0;
+    const frame = () => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      const box = [x, y, width, height].join(' ');
+      still = box === last ? still + 1 : 0;
+      last = box;
+      if (still === 3) resolve();
+      else requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }));
+}
+
 async function bootStudio(page: Page) {
   await page.goto('/studio');
   await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
@@ -1463,10 +1483,12 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const footBox = (await strip.boundingBox())!;
     expect(footBox.y + footBox.height).toBeGreaterThanOrEqual(843);
     expect(sheetBox.y + sheetBox.height).toBeLessThanOrEqual(footBox.y + 1);
-    // A resize re-reveals the selected opener, but the guide still owns the next tab to press.
+    // A resize re-reveals the selected opener, but the guide still owns the next tab to press: it
+    // scrolls that tab back a frame later, so the layout has to rest before it is measured.
     const heads = page.getByTestId('options-section-heads');
     for (const width of [390, 340, 390]) {
       await page.setViewportSize({ width, height: 844 });
+      await settleBox(heads);
       await expectRingOn(page, 'options-section-heads');
       await expectInside(heads, bookOptions.getByRole('tablist'));
     }
@@ -1528,12 +1550,12 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await exercise('svg-preview-stage', 'preview-svg-page-2');
     await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
-    await expect(page.getByTestId('spread-page-1')).toBeVisible({ timeout: 40_000 });
-    await page.getByTestId('btn-next-spread').click();
-    await exercise('spread-stage', 'spread-page-2');
+    // Compiling from Quick Preview page 2 lands on the matching compiled chapter spread (pages 4-5).
+    await expect(page.getByTestId('spread-page-4')).toBeVisible({ timeout: 40_000 });
+    await exercise('spread-stage', 'spread-page-4');
     await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-view').click();
-    await exercise('imposed-sheet-stage', 'imposed-side-1');
+    await exercise('imposed-sheet-stage', 'imposed-side-4');
   });
 
   test('zooming on a paired sheet keeps the chosen side and steps from its actual width fit', async ({ page }) => {
@@ -1594,6 +1616,11 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     });
     await expect(page.getByTestId('spread-stage')).toBeVisible();
     const spreadBar = page.getByTestId('spread-toolbar');
+    // Compiling from Quick Preview spread 2-3 keeps the reader on the matching compiled spread (4-5).
+    await expect(spreadBar).toHaveAttribute('data-quire-spread-left-page', '4');
+    // Step back to solo page 1 to verify solo-page framing during zoom.
+    await page.getByTestId('btn-prev-spread').click();
+    await page.getByTestId('btn-prev-spread').click();
     await expect(spreadBar).toHaveAttribute('data-quire-spread-right-page', '1');
     await expectSoloPageFramedWhileZooming(page, 'spread-stage', 'spread-page-1');
 

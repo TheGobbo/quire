@@ -55,7 +55,7 @@ describe('ribbon tabs and canvas views', () => {
       store.getState().setRibbonTab(tab);
       expect(shown()).toEqual({ tab: 'print', view: 'imposed' });
     }
-    // A PDF reads its pages in Spread with no Design tab to pair, so Print stays selected.
+    // Design is disabled for PDFs, so Print stays selected in Spread.
     store.getState().switchCanvasView('spread');
     expect(shown()).toEqual({ tab: 'print', view: 'spread' });
     store.getState().switchCanvasView('edit');

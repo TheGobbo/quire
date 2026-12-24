@@ -1234,6 +1234,7 @@ export function TextEditView({
     chapterPreview,
     structure,
     selectedNodeId,
+    openingChapter,
     activeChapter,
     volumeSettings,
     focusedBlock,
@@ -1275,6 +1276,7 @@ export function TextEditView({
     chapterPreview: s.chapterPreview,
     structure: s.structure,
     selectedNodeId: s.selectedNodeId,
+    openingChapter: !s.activeChapter && s.previewBusyLabel !== null,
     activeChapter: s.activeChapter,
     volumeSettings: s.volumeSettings,
     focusedBlock: s.focusedBlock,
@@ -1701,7 +1703,18 @@ export function TextEditView({
   if (!activeChapter) {
     return (
       <div className={studioStyles.canvasStage}>
-        <p style={{ color: 'var(--q-ink-muted)' }}>{t('edit.selectChapterPrompt')}</p>
+        {!openingChapter && !openingProject && (selectedNodeId !== null && canTypeset ? (
+          <QButton
+            variant="secondary"
+            testId="retry-open-chapter"
+            disabled={structuralBusy}
+            onClick={() => void storeApi.getState().selectNode(selectedNodeId)}
+          >
+            {t('edit.retryChapter')}
+          </QButton>
+        ) : (
+          <p style={{ color: 'var(--q-ink-muted)' }}>{t('edit.selectChapterPrompt')}</p>
+        ))}
       </div>
     );
   }

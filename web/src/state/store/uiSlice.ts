@@ -1,5 +1,6 @@
 import { humanizeError } from '@/client/humanizeError';
 import type { ChapterOverridePatch, MemoryProfile } from '@/client/types';
+import { readAutoCheckUpdates, writeAutoCheckUpdates } from '@/client/updateCheck';
 import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
 import {
   activeModalOf,
@@ -67,6 +68,7 @@ export type UiSliceActions = Pick<
   | 'setInspectorOverrideDraft'
   | 'clearInspectorOverrideDrafts'
   | 'setSettingsOpen'
+  | 'setFormatGuideOpen'
   | 'setBookshelfOpen'
   | 'setExportManuscriptOpen'
   | 'setPresetDialogOpen'
@@ -99,6 +101,7 @@ export type UiSliceActions = Pick<
   | 'setTutorialStep'
   | 'setDismissedOversize'
   | 'setLatestRelease'
+  | 'setAutoCheckUpdates'
   | 'pushToast'
   | 'dismissToast'
   | 'setToastsPaused'
@@ -258,6 +261,22 @@ export function createUiSlice(
     return tracked;
   };
 
+  const changeRoute = (route: AppRoute) => {
+    const previous = get().route;
+    if (previous === route) return;
+    set({
+      route,
+      downloadOpenedFromStudio: previous === 'studio' && route === 'download',
+      formatGuideOpen: false,
+    });
+  };
+
+  const changeView = (view: CanvasViewMode, patch: SliceStatePatch, sync = true) => {
+    const from = get().canvasView;
+    const commit = sync && from !== view ? internals.syncReadingPosition(from, view) : undefined;
+    (commit ?? set)({ ...patch, canvasView: view });
+  };
+
   /**
    * Selects `tab` and the view it pairs with. Only a tab the user chose unfolds a folded ribbon:
    * a view switch (Text, Spread, Sheets) changes the tab but leaves the ribbon as the user set it.
@@ -279,21 +298,16 @@ export function createUiSlice(
       get().setImposeOptionsOpen(false);
     }
 
-    const prevCanvasView = state.canvasView;
-    const nextCanvasView = tab === 'file' ? prevCanvasView : TAB_VIEW[tab];
+    const nextCanvasView = tab === 'file' ? state.canvasView : TAB_VIEW[tab];
 
     if (unfold) writeRibbonCollapsed(deps.localStorage, false);
     // Leave the proofing dialog and clear ribbon highlights when leaving Manuscript.
     const leavingEdit = tab !== 'manuscript';
-    set({
+    changeView(nextCanvasView, {
       ribbonTab: tab,
-      ...(unfold && { ribbonCollapsed: false }),
+      ...(unfold ? { ribbonCollapsed: false } : { ribbonSheetOpen: false }),
       ...(leavingEdit ? closeProofing(state) : {}),
-      canvasView: nextCanvasView,
-    });
-    if (opts?.syncPosition !== false && prevCanvasView !== nextCanvasView) {
-      internals.syncReadingPosition(prevCanvasView, nextCanvasView);
-    }
+    }, opts?.syncPosition);
   };
 
   return {
@@ -306,11 +320,7 @@ export function createUiSlice(
     },
 
     setRoute: (next: AppRoute) => {
-      set((s) => ({
-        route: next,
-        downloadOpenedFromStudio:
-          next === 'download' ? s.route === 'studio' || s.downloadOpenedFromStudio : false,
-      }));
+      changeRoute(next);
       const studioPath = get().client?.info.mode === 'local_native' ? '/' : '/studio';
       const targetPath = next === 'download' ? '/download' : studioPath;
       if (deps.getPathname() !== targetPath) {
@@ -319,12 +329,7 @@ export function createUiSlice(
     },
 
     syncRouteFromLocation: (pathname: string) => {
-      const next: AppRoute = isDownloadPathname(pathname) ? 'download' : 'studio';
-      set((s) => ({
-        route: next,
-        downloadOpenedFromStudio:
-          next === 'download' ? s.route === 'studio' || s.downloadOpenedFromStudio : false,
-      }));
+      changeRoute(isDownloadPathname(pathname) ? 'download' : 'studio');
     },
 
     setRibbonCollapsed: (collapsed: boolean) => {
@@ -357,25 +362,17 @@ export function createUiSlice(
 
     setCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => {
       const state = get();
-      const prev = state.canvasView;
       if (view === 'edit' && !state.capabilities.can_edit_text) return;
       if (view === 'imposed' && !state.capabilities.can_impose) return;
-      const leavingEdit = view !== 'edit';
-      set({
-        canvasView: view,
-        ...(leavingEdit ? closeProofing(state) : {}),
-      });
-      if (opts?.syncPosition !== false && prev !== view) {
-        internals.syncReadingPosition(prev, view);
-      }
+      changeView(view, view !== 'edit' ? closeProofing(state) : {}, opts?.syncPosition);
     },
 
     switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => {
-      set({ ribbonSheetOpen: false });
-      // An imported PDF has no Design tab: its Spread view keeps the tab it was on.
+      // For imported PDFs, Design is disabled, so Spread keeps the current tab.
       if (ribbonTabEnabled(VIEW_TAB[view], get())) {
         selectRibbonTab(VIEW_TAB[view], false, opts);
       } else {
+        if (get().ribbonSheetOpen) set({ ribbonSheetOpen: false });
         get().setCanvasView(view, opts);
       }
     },
@@ -517,6 +514,7 @@ export function createUiSlice(
         }
         return { inspectorOverrideDrafts: next };
       }),
+    setFormatGuideOpen: (open) => set({ formatGuideOpen: open }),
     setSettingsOpen: (open: boolean) =>
       set((s) => ({ settingsOpen: open, ribbonSheetOpen: open ? false : s.ribbonSheetOpen })),
     setBookshelfOpen: (open: boolean) => {
@@ -574,20 +572,29 @@ export function createUiSlice(
         if (!s.structure || !s.capabilities.can_typeset) return s;
         return { activeModal: { kind: 'replaceSource' }, ribbonSheetOpen: false };
       }),
-    setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => {
+    setAssetsOpen: (
+      open: boolean,
+      options?: { returnToBookOptions?: boolean; returnToPageDesign?: PageDesignTarget },
+    ) => {
       if (open) {
+        const page = options?.returnToPageDesign;
         set({
           activeModal: {
             kind: 'assets',
             returnToBookOptions: Boolean(options?.returnToBookOptions),
+            ...(page && { returnToPageDesign: page }),
           },
         });
         return;
       }
       const closed = closeModal('assets');
       if (!closed) return;
+      // The dialog that comes back flushes any deferred preview refresh when it closes itself.
+      if (closed.returnToPageDesign) {
+        get().setPageDesignTarget(closed.returnToPageDesign);
+        return;
+      }
       if (closed.returnToBookOptions) {
-        // Book Options flushes any deferred preview refresh when it closes itself.
         get().setBookOptionsOpen(true);
         return;
       }
@@ -721,16 +728,14 @@ export function createUiSlice(
       }
       if (!state.structure || !state.capabilities.can_edit_text) return;
       if (tool === 'chapters' && !state.capabilities.can_typeset) return;
-      set({
+      changeView('edit', {
         ...closeProofing(state),
         activeModal: { kind: 'proofing', tool },
         ribbonTab: 'manuscript',
         ribbonSheetOpen: false,
-        canvasView: 'edit',
         inspectorPeek: null,
         ...(state.leftPaneBeforeNarrowing !== null && { leftPaneOpen: false }),
       });
-      if (state.canvasView !== 'edit') internals.syncReadingPosition(state.canvasView, 'edit');
     },
 
     patchEditTool: (patch) =>
@@ -784,8 +789,13 @@ export function createUiSlice(
 
     setSelectedImageAssetId: (assetId: string | null) => set({ selectedImageAssetId: assetId }),
     setActiveSpreadPage: (page: number) => {
-      rt.spreadNavSeq += 1;
-      rt.lastNavSource = 'spread';
+      const s = get();
+      rt.bookOpeningUntouched = false;
+      rt.navAuthority = {
+        kind: 'spread',
+        volumeId: s.activeVolumeId,
+        synced: { edit: false, spread: true, imposed: false },
+      };
       set({ activeSpreadPage: page });
     },
     showBreakLines: () => {
@@ -795,8 +805,12 @@ export function createUiSlice(
       set({ breakCue: { token: breakCueToken, lines: diagnostics.widows_and_orphans, page, nodeId } });
     },
     setPreviewSpreadPage: (page: number) => {
-      rt.spreadNavSeq += 1;
-      rt.lastNavSource = 'spread';
+      const s = get();
+      rt.navAuthority = {
+        kind: 'preview',
+        volumeId: s.activeVolumeId,
+        synced: { edit: false, spread: true, imposed: false },
+      };
       set({ previewSpreadPage: page });
     },
     openSplitEditor: async (targetPages?: number) => {
@@ -855,12 +869,23 @@ export function createUiSlice(
     },
     setDismissedOversize: (key: string | null) => set({ dismissedOversize: key }),
     setLatestRelease: (manifest) => set({ latestRelease: manifest }),
+    setAutoCheckUpdates: (enabled: boolean) => {
+      const saved = writeAutoCheckUpdates(deps.localStorage, enabled);
+      if (!saved) {
+        set({ autoCheckUpdates: readAutoCheckUpdates(deps.localStorage) });
+        h.pushToast('warn', deps.i18n.t('toast.updatePrefSaveFailed'));
+        return false;
+      }
+      set({ autoCheckUpdates: enabled });
+      return true;
+    },
 
     pushToast: h.pushToast,
     dismissToast: h.dismissToast,
     setToastsPaused: h.setToastsPaused,
 
-    openSettingsAt: (focus) => set({ settingsFocus: focus, settingsOpen: true, ribbonSheetOpen: false }),
+    openSettingsAt: (focus) =>
+      set({ settingsFocus: focus, settingsOpen: true, ribbonSheetOpen: false, formatGuideOpen: false }),
     openDiagnostics: () => get().openSettingsAt('diagnostics'),
     setSettingsFocus: (focus) => set({ settingsFocus: focus }),
     clearProblemLog: () => {

@@ -4,9 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::SessionError;
-use crate::importer::postprocess::is_text_scene_break;
 use crate::model::{
     AssetId, Inline, NodeId, NodeKind, PageDirection, Project, SourceWritingMode, TextAlign, Work,
 };
@@ -14,9 +13,10 @@ use crate::model::{
 use super::{
     BoundedZipWriter, ExportBlock, ExportManuscriptArgs, ExportManuscriptFormat, ExportNode,
     FNV1A_64_OFFSET, ManuscriptExportResult, canonical_export_image_mime_ext, charge_export_bytes,
-    escape_xml_attr, escape_xml_text, fnv1a_64_update, inlines_plain_text,
-    is_already_compressed_mime, is_export_horizontal_rtl, list_item_starts_with_literal_bullet,
-    push_xml_text, resolve_export_blocks, resolve_export_selection, resolve_modified_utc,
+    escape_xml_attr, escape_xml_text, export_binding, fnv1a_64_update, is_already_compressed_mime,
+    is_export_horizontal_rtl, list_item_starts_with_literal_bullet, push_xml_text,
+    reads_back_as_scene_break, resolve_export_blocks, resolve_export_selection,
+    resolve_modified_utc,
 };
 
 struct ExportedImage<'a> {
@@ -297,8 +297,7 @@ impl<'a> EpubBuildCtx<'a> {
     ) -> Result<(), SessionError> {
         match blk {
             ExportBlock::Paragraph { content, align } => {
-                let plain = inlines_plain_text(content);
-                let is_literal = is_text_scene_break(&plain);
+                let is_literal = reads_back_as_scene_break(content);
                 let align_cls = align.map(align_class_name);
                 let before = out.len();
                 out.push_str("  <p");
@@ -508,6 +507,7 @@ impl<'a> EpubBuildCtx<'a> {
                 asset_id,
                 alt,
                 caption,
+                ..
             } => {
                 let Some(fname) = self.register_image(asset_id)? else {
                     return Ok(());
@@ -1012,15 +1012,12 @@ fn export_epub_with_budget(
     let is_vertical_rl = work.source_writing_mode == Some(SourceWritingMode::VerticalRl);
     let is_horizontal_rtl = is_export_horizontal_rtl(work, selection.layout, lang_opt);
     let dir = if is_horizontal_rtl { "rtl" } else { "ltr" };
-    let effective_ppd = if is_horizontal_rtl
-        || is_vertical_rl
-        || work.source_page_direction == Some(PageDirection::Rtl)
-        || selection.layout.page_direction == PageDirection::Rtl
-    {
-        Some(PageDirection::Rtl)
-    } else {
-        work.source_page_direction
-    };
+    let binding = export_binding(work, selection.layout, is_horizontal_rtl);
+    // Left is what readers assume, so it is written only to keep or to contradict something.
+    let page_direction = (binding.side == PageDirection::Rtl
+        || !binding.follows_text
+        || work.source_page_direction.is_some())
+    .then_some(binding.side);
 
     let mut ctx = EpubBuildCtx {
         work,
@@ -1062,7 +1059,7 @@ fn export_epub_with_budget(
         lang,
         &modified_utc,
         work.source_writing_mode,
-        effective_ppd,
+        page_direction,
         &ctx.chapters,
         &ctx.images,
     );
@@ -1090,8 +1087,10 @@ fn export_epub_with_budget(
 
     let mut structured_warnings = Vec::new();
     if ctx.hidden_images_omitted > 0 {
-        structured_warnings.push(StructuredWarning::export_hidden_images_omitted(
-            ctx.hidden_images_omitted,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::ExportHiddenImagesOmitted {
+                count: ctx.hidden_images_omitted,
+            },
         ));
     }
     structured_warnings.extend(ctx.omitted_asset_warnings);
@@ -1342,8 +1341,8 @@ mod tests {
                 Project::from_work(work)
             };
 
-        // 1. source_page_direction = Rtl (with source_writing_mode = None, untagged lang)
-        //    emits BOTH page-progression-direction="rtl" AND dir="rtl" (aligned with DOCX).
+        // 1. source_page_direction = Rtl alone (source_writing_mode = None, untagged lang) puts the
+        //    spine on the right with page-progression-direction="rtl". The text stays dir="ltr".
         let proj_ppd = make_single(None, Some(PageDirection::Rtl), None);
         let epub_ppd = export_epub(
             &proj_ppd,
@@ -1354,10 +1353,9 @@ mod tests {
             read_zip_text(&epub_ppd.bytes, "OEBPS/content.opf")
                 .contains("page-progression-direction=\"rtl\"")
         );
-        assert!(
-            read_zip_text(&epub_ppd.bytes, "OEBPS/text/node-0001.xhtml").contains("dir=\"rtl\"")
-        );
-        assert!(read_zip_text(&epub_ppd.bytes, "OEBPS/nav.xhtml").contains("dir=\"rtl\""));
+        for page in ["OEBPS/text/node-0001.xhtml", "OEBPS/nav.xhtml"] {
+            assert!(read_zip_text(&epub_ppd.bytes, page).contains("dir=\"ltr\""));
+        }
 
         // 2. source_writing_mode = HorizontalRtl (with source_page_direction = None)
         //    emits BOTH page-progression-direction="rtl" AND dir="rtl".
@@ -1371,9 +1369,9 @@ mod tests {
             read_zip_text(&epub_hrtl.bytes, "OEBPS/content.opf")
                 .contains("page-progression-direction=\"rtl\"")
         );
-        assert!(
-            read_zip_text(&epub_hrtl.bytes, "OEBPS/text/node-0001.xhtml").contains("dir=\"rtl\"")
-        );
+        for page in ["OEBPS/text/node-0001.xhtml", "OEBPS/nav.xhtml"] {
+            assert!(read_zip_text(&epub_hrtl.bytes, page).contains("dir=\"rtl\""));
+        }
 
         // 3. source_writing_mode = VerticalRl keeps page-progression-direction="rtl" and
         //    vertical-rl CSS while keeping dir="ltr" (top-to-bottom inline progression).

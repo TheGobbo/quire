@@ -2,14 +2,17 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{AssetDeltaSnapshot, QuireSession, ReplacedAssetMetaDelta, StagedBatchReplacement};
+use super::{
+    AssetDeltaSnapshot, QuireSession, ReplacedAssetMetaDelta, StagedAssetBatch,
+    StagedBatchReplacement,
+};
 use crate::archive::{EditCapacity, json_bytes};
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::edit::EditError;
 use crate::error::SessionError;
 use crate::images::{
-    AssetBatchApplyReport, AssetBatchSelectionReport, ImageDiagnostic,
-    validate_and_decode_image_asset,
+    AssetBatchApplyReport, AssetBatchSelectionReport, BatchTarget, ImageDiagnostic,
+    measure_batch_dpi, validate_and_decode_image_asset,
 };
 use crate::model::{Asset, AssetId, Work};
 use crate::trace::Stopwatch;
@@ -39,13 +42,12 @@ impl ReplacementImpact {
             .map_err(|n| EditError::ArchiveFull(n).into())
     }
 
-    pub(super) fn report(&self, batch_id: &str, state_version: u64) -> AssetBatchSelectionReport {
-        AssetBatchSelectionReport {
-            batch_id: batch_id.to_owned(),
-            state_version,
-            projected_delta_bytes: self.before.archive_left - self.after.archive_left,
-            over_limit_bytes: self.after.over_limit(self.before),
-        }
+    pub(super) fn projected_delta_bytes(&self) -> i64 {
+        self.before.archive_left - self.after.archive_left
+    }
+
+    pub(super) fn over_limit_bytes(&self) -> usize {
+        self.after.over_limit(self.before)
     }
 }
 
@@ -169,12 +171,13 @@ impl QuireSession {
         })
     }
 
+    /// The staged batch and the rows of it that `selected_asset_ids` names, or all of them.
     fn selected_replacements(
         &self,
         batch_id: &str,
         selected_asset_ids: Option<&[AssetId]>,
         expected_state_version: Option<u64>,
-    ) -> Result<(Vec<usize>, ReplacementImpact), SessionError> {
+    ) -> Result<(&StagedAssetBatch, Vec<usize>, ReplacementImpact), SessionError> {
         self.require_editable_work("replace_book_asset")?;
         self.check_expected_state_version(expected_state_version)?;
         let batch = self.staged_asset_batch.as_ref().ok_or_else(|| {
@@ -219,24 +222,35 @@ impl QuireSession {
                 out
             }
         };
-        if indices.is_empty() {
-            return Err(SessionError::InvalidInput(
-                "batch apply requires at least one matched illustration".into(),
-            ));
-        }
         let impact = self.replacement_impact(indices.iter().map(|&i| &batch.replacements[i]))?;
-        Ok((indices, impact))
+        Ok((batch, indices, impact))
     }
 
+    /// What applying a selection of the staged batch would do, which may be nothing yet.
     pub fn preview_book_asset_batch(
         &self,
         batch_id: &str,
         selected_asset_ids: Option<&[AssetId]>,
         expected_state_version: Option<u64>,
     ) -> Result<AssetBatchSelectionReport, SessionError> {
-        let (_, impact) =
+        let (batch, selected, impact) =
             self.selected_replacements(batch_id, selected_asset_ids, expected_state_version)?;
-        Ok(impact.report(batch_id, self.state_version))
+        let project = self.project()?;
+        let work = project
+            .work()
+            .ok_or(SessionError::UnsupportedForPdf("replace_book_asset"))?;
+        let targets = (batch.replacements.iter().enumerate()).map(|(index, row)| BatchTarget {
+            id: &row.asset_id,
+            replacement: Some(&row.asset),
+            selected: selected.binary_search(&index).is_ok(),
+        });
+        Ok(AssetBatchSelectionReport {
+            batch_id: batch_id.to_owned(),
+            state_version: self.state_version,
+            projected_delta_bytes: impact.projected_delta_bytes(),
+            over_limit_bytes: impact.over_limit_bytes(),
+            dpi: measure_batch_dpi(project, work, targets)?,
+        })
     }
 
     /// Applies the staged bulk illustration replacement batch (or a selected subset of its matched
@@ -249,8 +263,13 @@ impl QuireSession {
     ) -> Result<AssetBatchApplyReport, SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
-            let (indices, impact) =
+            let (_, indices, impact) =
                 self.selected_replacements(batch_id, selected_asset_ids, expected_state_version)?;
+            if indices.is_empty() {
+                return Err(SessionError::InvalidInput(
+                    "batch apply requires at least one matched illustration".into(),
+                ));
+            }
             // Keep the original batch available if this selection does not fit.
             impact.check()?;
             let batch = self
@@ -332,7 +351,7 @@ impl QuireSession {
             structured_warnings: Vec::new(),
         };
         if history_dropped {
-            let warning = StructuredWarning::undo_budget_exceeded();
+            let warning = StructuredWarning::from(WarningDetail::UndoBudgetExceeded);
             report.warnings.push(warning.message.clone());
             report.structured_warnings.push(warning);
         }

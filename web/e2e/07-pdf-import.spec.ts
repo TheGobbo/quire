@@ -154,7 +154,8 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     ['spread-stage', /\/assets\/Foxit[^/]+\.pfb$/],
   ] as const) {
     test(`reconnect repaints missing resources in place on ${stage}`, async ({ page, context, runtimeErrors }) => {
-      runtimeErrors.allow(/net::ERR_INTERNET_DISCONNECTED \(\S+\/assets\/(?:pdf-cmap-|Foxit)/);
+      // Going offline can also catch a request to the engine on its way.
+      runtimeErrors.allow(/net::ERR_INTERNET_DISCONNECTED \(\S+\/(?:mcp\)|assets\/(?:pdf-cmap-|Foxit))/);
       await page.route(resource, (route) => route.abort('internetdisconnected'));
       await page.goto('/studio');
       await importPdfFromWelcome(page, 'fonts.pdf', buildFontProofPdf(), 'Font proof');

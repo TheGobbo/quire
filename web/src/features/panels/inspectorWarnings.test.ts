@@ -12,6 +12,7 @@ import deMessages from '@/i18n/locales/de.json';
 import esMessages from '@/i18n/locales/es.json';
 import frMessages from '@/i18n/locales/fr.json';
 import ptBrMessages from '@/i18n/locales/pt-BR.json';
+import { testCatalogs } from '@/i18n/testCatalogs';
 import { makeTestImageDiagnostic } from '@/state/store/testFixtures';
 import { makeEpubReport } from '@/state/store/testHarness';
 import {
@@ -420,12 +421,25 @@ describe('inspectorWarnings', () => {
       'divider_page',
       'end_page',
       'chapter_heading_ornament',
+      'title_page_ornament',
+      'divider_ornament',
+      'end_page_ornament',
       'scene_break',
       'drop_cap',
     ] as const) {
       const label = imageRoleLabel(role, t);
       expect(label).toBeTruthy();
       expect(label).not.toMatch(/^images\./);
+    }
+  });
+
+  it('tells the ornament of each page from its artwork and from the other ornaments, in every language', () => {
+    for (const { locale, i18n } of testCatalogs) {
+      const labels = ([
+        'title_page_ornament', 'title_page', 'divider_ornament', 'divider_page', 'end_page_ornament',
+        'end_page', 'chapter_heading_ornament', 'scene_break',
+      ] as const).map((role) => imageRoleLabel(role, i18n.t));
+      expect(new Set(labels).size, `${locale}: ${labels.join(', ')}`).toBe(labels.length);
     }
   });
 
@@ -542,6 +556,23 @@ describe('inspectorWarnings', () => {
       enI18n,
     );
     expect(distinctIndexes).toHaveLength(2);
+  });
+
+  it('keeps one warning for each title whose ornament could not be faded, when all use the same picture', () => {
+    const unfaded = ([
+      'chapter_heading_ornament', 'title_page_ornament', 'divider_ornament', 'end_page_ornament',
+    ] as const).map((role) => ({
+      code: 'general' as const,
+      message: 'Behind-title ornament could not be faded',
+      informational: false,
+      detail: { kind: 'heading_ornament_not_faded' as const, role, asset_id: 'vine.svg' },
+    }));
+    // The settings and the typeset book both report them.
+    const reported = { warnings: [], structured_warnings: unfaded };
+    for (const { locale, i18n } of testCatalogs) {
+      const kept = collectEngineWarnings({ volumeSettings: reported, diagnostics: reported }, i18n);
+      expect(kept, locale).toEqual(unfaded);
+    }
   });
 
   const translators = [
@@ -786,6 +817,17 @@ describe('inspectorWarnings', () => {
         expect200: true,
         expectKey: (tr) => tr('assets.ornamentDpiTip', { dpi: 84 }),
       },
+      ...(['title_page_ornament', 'divider_ornament', 'end_page_ornament'] as const).map((role) => ({
+        name: role,
+        diag: makeTestImageDiagnostic({
+          role,
+          placement: 'inline',
+          severity: 'low',
+          effective_dpi: 171.8,
+        }),
+        expect200: true,
+        expectKey: (tr: typeof t) => tr('assets.ornamentDpiTip', { dpi: 171 }),
+      })),
       {
         name: 'scene-break ornament',
         diag: makeTestImageDiagnostic({

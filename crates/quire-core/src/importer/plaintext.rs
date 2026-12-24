@@ -9,7 +9,7 @@ use crate::importer::{ImportContext, ImportError, Importer};
 use crate::model::{Block, Inline, SourceFormat, Work, WorkMetadata};
 use crate::pdf::is_pdf_bytes;
 use crate::policy::{MAX_TITLE_CHARS, truncate_title};
-use crate::warning_classify::StructuredWarning;
+use crate::warning_classify::{StructuredWarning, WarningDetail};
 
 /// Deterministic, language-agnostic plain text importer (`.txt`).
 ///
@@ -92,9 +92,13 @@ impl Importer for PlainTextImporter {
                 // splits cleanly without requiring blank lines around explicit `# ` markers.
                 flush_para(&mut para_lines, &mut items, ctx)?;
                 let title = if let Some((truncated, orig_len)) = truncate_title(&raw_title) {
-                    ctx.warnings.push_structured_summary(
-                        StructuredWarning::import_title_truncated(orig_len, MAX_TITLE_CHARS),
-                    );
+                    ctx.warnings
+                        .push_structured_summary(StructuredWarning::from(
+                            WarningDetail::EpubTitleTruncated {
+                                original_len: orig_len,
+                                max_len: MAX_TITLE_CHARS,
+                            },
+                        ));
                     truncated
                 } else {
                     raw_title

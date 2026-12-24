@@ -6,7 +6,7 @@ use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
 use zip::ZipArchive;
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 use quire_core::images::sanitize_mime_essence;
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{
@@ -95,6 +95,34 @@ pub(crate) struct OpfData {
     /// Spine indices marked `linear="no"` so they stay standalone instead of merging as
     /// continuations into a preceding chapter.
     pub(crate) non_linear_indices: HashSet<usize>,
+}
+
+impl OpfData {
+    /// Gives every file the name its archive member has (`ZipIndex::canonical_path`), so a link
+    /// that spells it another way still reaches the same key. When two items turn out to be one
+    /// member, the media type stays that of the item that spells it the same.
+    pub(crate) fn use_archive_names(&mut self, zip_index: &ZipIndex) {
+        let rename = |path: &mut String| {
+            *path = zip_index.canonical_path(std::mem::take(path));
+        };
+        for item in self.manifest.values_mut() {
+            rename(&mut item.path);
+        }
+        self.nav_path.iter_mut().for_each(rename);
+        self.cover_path.iter_mut().for_each(rename);
+        let mut aliases: Vec<(String, String)> = self
+            .manifest_by_path
+            .keys()
+            .map(|path| (path.clone(), zip_index.canonical_path(path.clone())))
+            .filter(|(path, canonical)| path != canonical)
+            .collect();
+        aliases.sort_unstable();
+        for (path, canonical) in aliases {
+            if let Some(media_type) = self.manifest_by_path.remove(&path) {
+                self.manifest_by_path.entry(canonical).or_insert(media_type);
+            }
+        }
+    }
 }
 
 /// Maximum UTF-8 bytes retained for an EPUB 3 `<nav>` group label or a container title.
@@ -198,7 +226,7 @@ pub(crate) fn check_drm_encryption<R: Read + std::io::Seek>(
         }
     }
     if has_non_font_encryption {
-        warnings.push_structured_summary(StructuredWarning::epub_drm_detected());
+        warnings.push_structured_summary(StructuredWarning::from(WarningDetail::EpubDrmDetected));
     }
     Ok(has_non_font_encryption)
 }
@@ -305,8 +333,10 @@ pub(crate) fn parse_opf(
                                 "" | "default" => None,
                                 _ => {
                                     warnings.push_structured_with(|| {
-                                        StructuredWarning::epub_unrecognized_direction(
-                                            short_path(&ppd).into_owned(),
+                                        StructuredWarning::from(
+                                            WarningDetail::EpubUnrecognizedDirection {
+                                                value: short_path(&ppd).into_owned(),
+                                            },
                                         )
                                     });
                                     None
@@ -614,7 +644,23 @@ fn register_manifest_item(
     Ok(())
 }
 
+/// Reads the table of contents. Its links name each file as `OpfData::use_archive_names` does.
 pub(crate) fn load_toc<R: Read + std::io::Seek>(
+    archive: &mut ZipArchive<R>,
+    zip_index: &ZipIndex,
+    opf: &OpfData,
+    budget: &mut ZipBudget,
+    content_budget: &mut ImportContentBudget,
+    warnings: &mut ImportWarningLog,
+) -> Result<OpfToc, ImportError> {
+    let mut toc = read_toc(archive, zip_index, opf, budget, content_budget, warnings)?;
+    for link in toc.entries.iter_mut().filter_map(|e| e.link.as_mut()) {
+        link.file_path = zip_index.canonical_path(std::mem::take(&mut link.file_path));
+    }
+    Ok(toc)
+}
+
+fn read_toc<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     zip_index: &ZipIndex,
     opf: &OpfData,

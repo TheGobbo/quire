@@ -2436,7 +2436,7 @@
       "term": "ornament / fleuron",
       "domain": "typography",
       "partOfSpeech": "noun",
-      "description": "Small decorative typographic piece or custom graphic used between scenes or with chapter headings.",
+      "description": "Small decorative typographic piece or custom graphic used between scenes, with chapter headings, or on Title, Divider, and End pages.",
       "preferred": {
         "en": [
           "ornament",

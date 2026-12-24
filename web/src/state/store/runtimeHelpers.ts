@@ -88,7 +88,8 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
     tone: ToastNotice['tone'],
     content: NoticeContent,
     action?: ToastNotice['action'],
-  ) => void;
+    opts?: Pick<ToastNotice, 'onDismiss' | 'persistent'>,
+  ) => number;
   dismissToast: (id: number) => void;
   setToastsPaused: (paused: boolean) => void;
   reportProblem: (errOrRaw: unknown, context: string | null, shown?: NoticeContent, tone?: 'warn' | 'danger') => void;
@@ -234,6 +235,7 @@ export function createRuntimeHelpers(
   };
 
   const dismissToast = (id: number) => {
+    const dismissed = get().toasts.find((item) => item.id === id);
     const timer = rt.toastTimers.get(id);
     if (timer !== undefined) {
       globalThis.clearTimeout(timer);
@@ -241,6 +243,7 @@ export function createRuntimeHelpers(
     }
     rt.toastDeadlines.delete(id);
     set((s) => ({ toasts: s.toasts.filter((item) => item.id !== id) }));
+    dismissed?.onDismiss?.();
   };
 
   const scheduleToastTimer = (id: number, delayMs: number) => {
@@ -282,7 +285,7 @@ export function createRuntimeHelpers(
     }
   };
 
-  const pushToast: RuntimeHelpers['pushToast'] = (tone, content, action) => {
+  const pushToast: RuntimeHelpers['pushToast'] = (tone, content, action, opts) => {
     const { message, summary } = typeof content === 'string' ? { message: content } : content;
     const id = rt.toastSeq++;
     const removedIds: number[] = [];
@@ -296,13 +299,13 @@ export function createRuntimeHelpers(
           deduped.push(item);
         }
       }
-      const overflow = Math.max(0, deduped.length - 2);
-      for (let i = 0; i < overflow; i += 1) {
-        removedIds.push(deduped[i].id);
+      while (deduped.length >= 3) {
+        const oldestTimed = deduped.findIndex((item) => !item.persistent);
+        removedIds.push(deduped.splice(Math.max(0, oldestTimed), 1)[0].id);
       }
       return {
         lastToast: message,
-        toasts: [...deduped.slice(-2), { id, tone, message, summary, action }],
+        toasts: [...deduped, { id, tone, message, summary, action, ...opts }],
       };
     });
     for (const oldId of removedIds) {
@@ -313,9 +316,11 @@ export function createRuntimeHelpers(
       }
       rt.toastDeadlines.delete(oldId);
     }
+    if (opts?.persistent) return id;
     // The stack shows the message, or the summary where only a compact row fits.
     const letters = Math.max(readingLetters(message), readingLetters(summary?.label, summary?.subject));
     scheduleToastTimer(id, noticeReadMs(tone, letters));
+    return id;
   };
 
   const reportProblem = (
@@ -644,8 +649,11 @@ export function createRuntimeHelpers(
     rt.impPendingByVol.clear();
   };
 
+  // Every settings reply carries a complete volume. A later write may already be on screen by the
+  // time it arrives, with its queued edits applied, so an older reply never replaces it.
   const withQueuedOptimistic = (volId: number, base: VolumeSettingsView): VolumeSettingsView => {
-    const gen = get().projectGen;
+    const { projectGen: gen, volumeSettings: live } = get();
+    if (live?.volume_id === volId && live.state_version > base.state_version) return live;
     let shown = base;
     const typoQueue = rt.typoPendingByVol.get(volId);
     if (typoQueue) {
@@ -706,8 +714,13 @@ export function createRuntimeHelpers(
       invalidation += 1;
       retireInspectorPages();
     }
-    if (volId === undefined) rt.compiledByVol.clear();
-    else rt.compiledByVol.delete(volId);
+    if (volId === undefined) {
+      rt.compiledByVol.clear();
+      rt.lastImposedMeta = null;
+    } else {
+      rt.compiledByVol.delete(volId);
+      if (rt.lastImposedMeta?.volumeId === volId) rt.lastImposedMeta = null;
+    }
   };
 
   const isStillActive = (gen: number, volId: number) =>
@@ -758,10 +771,7 @@ export function createRuntimeHelpers(
       globalThis.clearTimeout(rt.imposeTimer);
       rt.imposeTimer = null;
     }
-    if (rt.previewDebounceTimer !== null) {
-      globalThis.clearTimeout(rt.previewDebounceTimer);
-      rt.previewDebounceTimer = null;
-    }
+    internals.cancelQueuedPreview();
     if (rt.spotlightTimer !== null) {
       globalThis.clearTimeout(rt.spotlightTimer);
       rt.spotlightTimer = null;

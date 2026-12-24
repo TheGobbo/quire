@@ -40,7 +40,7 @@ pub fn limits(format: Format) -> Vec<Limit> {
     match format {
         Format::Quire => return out,
         Format::Epub => {}
-        Format::Docx => {
+        Format::Docx | Format::DocxBook => {
             out.push(limit(
                 Feature::Preformatted,
                 Allowance::SilentGap("adjacent code or verse blocks merge into one"),

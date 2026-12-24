@@ -1,7 +1,7 @@
 use std::fs;
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use crate::files::FileStore;
 use crate::mcp::{HttpContext, McpServer};
@@ -596,7 +596,6 @@ fn mcp_read_chapter_markup_edit_block_alignment_and_undo_redo_roundtrip() {
 #[test]
 fn mcp_proof_book_walk_every_action_errors_and_undo_to_zero() {
     use super::encode_base64;
-    use serde_json::Value;
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use zip::write::SimpleFileOptions;
@@ -903,6 +902,116 @@ fn mcp_set_typography_chapter_heading_hooks_schema_and_execution() {
             .is_none()
             || cleared["layout"]["chapter_heading_ornament_asset"].is_null()
     );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+/// The ornament settings of title, divider and end pages reach the printed page through MCP: its
+/// preview draws the ornament and the rule, a patch keeps what it omits, `null` clears the
+/// ornament, a value outside its range is refused, and a reset restores the page in one step.
+#[test]
+fn mcp_set_typography_styles_title_divider_and_end_pages_and_reset_settings_restores_them() {
+    use quire_core::archive::export_project_archive;
+    use quire_core::model::{
+        AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
+    };
+
+    let (tmp, host) = temp_mcp_host("page-ornaments");
+    let mut srv = McpServer::with_host(host, false);
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Ornament MCP".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(10),
+            kind: NodeKind::Part,
+            title: "Part One".into(),
+            blocks: Vec::new(),
+            children: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Opening.".into())])],
+                children: Vec::new(),
+            }],
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let archive = export_project_archive(&Project::from_work(work)).unwrap();
+    srv.session.load_project_archive(&archive).unwrap();
+    let svg =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 10"><path d="M0 5 H40"/></svg>"#;
+    srv.session
+        .add_custom_asset("mcp-fleuron", "image/svg+xml", svg.to_vec())
+        .unwrap();
+
+    // A new book prints a rule on its dividers and its end page.
+    for (page, field, node, default_rule) in [
+        ("title_page", "title_page_ornament", None, false),
+        ("divider_page", "divider_ornament", Some(10), true),
+        ("end_page", "end_page_ornament", None, true),
+    ] {
+        let patch = |srv: &mut McpServer, change: Value| {
+            let patch = Map::from_iter([(field.to_string(), change)]);
+            srv.dispatch_tool(
+                "set_typography",
+                &json!({ "volume_id": 1, "patch": patch }),
+                None,
+            )
+        };
+        // The images and stroked lines drawn on the page.
+        let drawn = |srv: &mut McpServer| {
+            let preview = srv
+                .dispatch_tool(
+                    "preview_chapter",
+                    &json!({ "volume_id": 1, "node_id": node, "page_kind": page }),
+                    None,
+                )
+                .expect("page preview");
+            let svg = preview["svgs"][0].as_str().expect("page SVG").to_owned();
+            (
+                svg.matches("<image ").count(),
+                svg.matches("stroke=").count(),
+            )
+        };
+        let plain = (0, usize::from(default_rule));
+        assert_eq!(drawn(&mut srv), plain, "{page}");
+
+        let settings = json!({
+            "asset": "mcp-fleuron", "position": "behind", "height_mm": 32.5, "opacity": 0.4,
+            "gap_mm": 0.0, "show_rule": !default_rule
+        });
+        let styled = patch(&mut srv, settings.clone()).expect("ornament patch");
+        assert_eq!(styled["layout"][field], settings);
+        assert_eq!(drawn(&mut srv), (1, usize::from(!default_rule)), "{page}");
+
+        let refused = patch(&mut srv, json!({ "gap_mm": 20.5 })).expect_err("a gap past its range");
+        let range = refused.structured.range.expect("typed range");
+        assert_eq!((range.min, range.max), (0.0, 20.0));
+        let unknown = patch(&mut srv, json!({ "width_mm": 5 })).expect_err("an unknown setting");
+        assert_eq!(unknown.structured.code, "invalid_input");
+
+        let cleared = patch(&mut srv, json!({ "asset": null })).expect("clear");
+        let left = &cleared["layout"][field];
+        assert!(left.get("asset").is_none_or(Value::is_null));
+        assert_eq!(left["height_mm"], 32.5);
+        assert_eq!(drawn(&mut srv), (0, usize::from(!default_rule)), "{page}");
+
+        let settings = srv
+            .dispatch_tool("get_volume_settings", &json!({ "volume_id": 1 }), None)
+            .unwrap();
+        let changed = settings["non_default"]["typography"].clone();
+        assert_eq!(changed, json!([field]));
+        srv.dispatch_tool(
+            "reset_settings",
+            &json!({ "volume_id": 1, "typography": changed }),
+            None,
+        )
+        .expect("reset the page's settings");
+        assert_eq!(drawn(&mut srv), plain, "{page}");
+    }
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -1286,6 +1395,7 @@ fn mcp_docx_combine_http_stored_bundle_and_append_manuscript() {
 #[test]
 fn mcp_export_manuscript_http_stdio_and_pdf_gating() {
     use super::encode_base64;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
 
     let (tmp, host) = temp_mcp_host("wave4e-export");
     let mut srv = McpServer::with_host(host, false);
@@ -1381,6 +1491,44 @@ fn mcp_export_manuscript_http_stdio_and_pdf_gating() {
         .expect("stdio export markdown");
     assert_eq!(stdio_ok["filename_ext"], "md");
     assert!(fs::read_to_string(&out_md).unwrap().contains("Chapter One"));
+
+    // Both transports hand `include_book_layout` to core, which uses it for `.docx` alone.
+    for (fmt, format, ext) in [
+        ("docx", ExportManuscriptFormat::Docx, "docx"),
+        ("epub", ExportManuscriptFormat::Epub, "epub"),
+        ("markdown", ExportManuscriptFormat::Markdown, "md"),
+        ("typst_bundle", ExportManuscriptFormat::TypstBundle, "zip"),
+    ] {
+        let stamp = "2026-12-22T00:00:00Z";
+        let [clean, laid_out] = [false, true].map(|include_book_layout| {
+            let args = ExportManuscriptArgs {
+                include_book_layout,
+                modified_utc: Some(stamp.into()),
+                ..ExportManuscriptArgs::new(format)
+            };
+            srv.session.export_manuscript(&args).expect("export").bytes
+        });
+        assert_eq!(clean != laid_out, fmt == "docx", "{fmt}");
+
+        let mut args = json!({ "format": fmt, "include_book_layout": true, "modified_utc": stamp });
+        let over_http = srv
+            .dispatch_tool("export_manuscript", &args, Some(&http_ctx))
+            .expect("export a book layout over HTTP");
+        let url = over_http["download_url"].as_str().expect("download_url");
+        let stored = files
+            .get_for_session(url.rsplit('/').next().unwrap(), "quire-w4e")
+            .expect("stored file");
+        assert!(
+            fs::read(&stored.path).unwrap() == laid_out,
+            "{fmt} over HTTP"
+        );
+
+        let path = tmp.join(format!("layout.{ext}"));
+        args["output_path"] = json!(path.to_string_lossy());
+        srv.dispatch_tool("export_manuscript", &args, None)
+            .expect("export a book layout over stdio");
+        assert!(fs::read(&path).unwrap() == laid_out, "{fmt} over stdio");
+    }
 
     // 3b. Over stdio, writing a Markdown `.zip` image bundle to a `.md` path fails cleanly with InvalidInput.
     const TINY_PNG: &[u8] = &[
@@ -1953,7 +2101,7 @@ fn mcp_replace_manuscript_positional_review_rows_default_drop_and_keep_migrates(
     )
     .expect("exclude Chapter Two");
 
-    let stage = |srv: &mut McpServer, extra: serde_json::Value| {
+    let stage = |srv: &mut McpServer, extra: Value| {
         let mut args = json!({
             "base64_data": encode_base64(v2_md),
             "filename": "v2.md"

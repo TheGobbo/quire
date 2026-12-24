@@ -18,7 +18,7 @@ const browserAssetMocks = vi.hoisted(() => ({
 vi.mock('./browserAssetStore', () => browserAssetMocks);
 
 import { FONT_QUARANTINE_STORAGE_KEY, OWNER_LOCK_PREFIX } from './fontQuarantine';
-import { QuireError } from './types';
+import { isPatternFault, QuireError } from './types';
 import { WasmWorkerQuireClient } from './wasmClient';
 
 interface PostedMessage {
@@ -441,9 +441,12 @@ describe('WasmWorkerQuireClient', () => {
       );
       await client.setTypography(1, { font_size_pt: 11 });
       await client.replaceText({
-        find: 'foo',
-        replace: 'bar',
+        scopeNodeIds: [2],
+        ownOnly: true,
+        find: '(foo)',
+        replace: '$1bar',
         caseSensitive: true,
+        regex: true,
         dryRun: false,
         includeTitles: false,
         captionPlacements: true,
@@ -547,12 +550,15 @@ describe('WasmWorkerQuireClient', () => {
         {
           edit_text: {
             replace: {
-              find: 'foo',
-              replace: 'bar',
+              scope_node_ids: [2],
+              find: '(foo)',
+              replace: '$1bar',
               options: {
                 case_sensitive: true,
+                regex: true,
                 include_titles: false,
                 caption_placements: true,
+                own_only: true,
                 only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
               },
               dry_run: false,
@@ -586,6 +592,48 @@ describe('WasmWorkerQuireClient', () => {
 
       await client.dispose();
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reports a refused pattern and a PDF refusal of a replace by code and reason', async () => {
+    const refusals = [
+      { errorCode: 'invalid_input', errorDetail: { reason: 'invalid_pattern', causes: ['unclosed group'] } },
+      { errorCode: 'invalid_input', errorDetail: { reason: 'pattern_too_complex', limit: 1_048_576 } },
+      { errorCode: 'unsupported_for_pdf' },
+    ];
+    class FakeWorker {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      constructor(_url: string | URL, _opts?: WorkerOptions) {}
+      postMessage({ id, method }: PostedMessage) {
+        this.onmessage?.({ data: method === 'init'
+          ? { id, ok: true, result: { version: '2026.12.08' } }
+          : { id, ok: false, error: 'Refused', ...refusals.shift() },
+        } as MessageEvent);
+      }
+      terminate() {}
+    }
+    vi.stubGlobal('Worker', FakeWorker);
+    const client = new WasmWorkerQuireClient();
+    const search = () => client.replaceText({
+      find: '(', replace: '', caseSensitive: false, regex: true, includeTitles: true, dryRun: true,
+    }).catch((error: unknown) => error);
+    try {
+      await client.init();
+      const invalid = await search();
+      expect(invalid).toMatchObject({
+        code: 'invalid_input', detail: { reason: 'invalid_pattern', causes: ['unclosed group'] },
+      });
+      const complex = await search();
+      expect(complex).toMatchObject({
+        code: 'invalid_input', detail: { reason: 'pattern_too_complex', limit: 1_048_576 },
+      });
+      const pdf = await search();
+      expect(pdf).toMatchObject({ code: 'unsupported_for_pdf' });
+      expect([invalid, complex, pdf].map(isPatternFault)).toEqual([true, true, false]);
+    } finally {
+      await client.dispose();
       vi.unstubAllGlobals();
     }
   });

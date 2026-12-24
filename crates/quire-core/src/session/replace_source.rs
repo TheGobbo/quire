@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::{ErrorReason, SessionError};
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::zip_io::ZipBudget;
@@ -302,7 +302,7 @@ impl QuireSession {
                 report.structured_warnings.push(warning);
             }
             if history_dropped {
-                let warn = StructuredWarning::undo_budget_exceeded();
+                let warn = StructuredWarning::from(WarningDetail::UndoBudgetExceeded);
                 report.warnings.push(warn.message.clone());
                 report.structured_warnings.push(warn);
             }
@@ -1153,6 +1153,16 @@ mod tests {
         project.volumes[0].layout.title_page_asset = Some(AssetId("OEBPS/kept-cover.svg".into()));
         project.volumes[0].layout.scene_break_asset =
             Some(AssetId("OEBPS/old-ornament.svg".into()));
+        {
+            let l = &mut project.volumes[0].layout;
+            for ornament in [
+                &mut l.title_page_ornament,
+                &mut l.divider_ornament,
+                &mut l.end_page_ornament,
+            ] {
+                ornament.asset = Some(AssetId("OEBPS/old-ornament.svg".into()));
+            }
+        }
 
         let mut session = QuireSession::new();
         session.replace_project(project, AssetStore::default());
@@ -1211,9 +1221,18 @@ mod tests {
             proj_after.volumes[0].layout.title_page_asset,
             Some(AssetId("OEBPS/kept-cover.svg".into()))
         );
+        let ornaments = |project: &Project| {
+            let l = &project.volumes[0].layout;
+            [
+                l.scene_break_asset.clone(),
+                l.title_page_ornament.asset.clone(),
+                l.divider_ornament.asset.clone(),
+                l.end_page_ornament.asset.clone(),
+            ]
+        };
         assert_eq!(
-            proj_after.volumes[0].layout.scene_break_asset.as_ref(),
-            Some(&promoted_id)
+            ornaments(proj_after),
+            std::array::from_fn(|_| Some(promoted_id.clone()))
         );
         assert_eq!(
             proj_after.custom_assets.get(&promoted_id).unwrap().bytes,
@@ -1224,9 +1243,10 @@ mod tests {
         session.undo().expect("undo promoted chrome");
         let proj_undone = session.project().unwrap();
         assert!(proj_undone.custom_assets.get(&promoted_id).is_none());
+        let original = Some(AssetId("OEBPS/old-ornament.svg".into()));
         assert_eq!(
-            proj_undone.volumes[0].layout.scene_break_asset,
-            Some(AssetId("OEBPS/old-ornament.svg".into()))
+            ornaments(proj_undone),
+            std::array::from_fn(|_| original.clone())
         );
 
         // 2. `ClearUnmatched`: old-ornament -> Cleared (`None`), custom_assets untouched!
@@ -1253,12 +1273,7 @@ mod tests {
                 source_digest: stage_clear.source_digest,
             })
             .expect("apply clear chrome");
-        assert!(
-            session.project().unwrap().volumes[0]
-                .layout
-                .scene_break_asset
-                .is_none()
-        );
+        assert_eq!(ornaments(session.project().unwrap()), [const { None }; 4]);
         assert!(session.project().unwrap().custom_assets.is_empty());
     }
 

@@ -8,8 +8,9 @@ use quire_core::command::{
     DiscardBookAssetBatchCommand, DiscardReplaceManuscriptArgs, EditTextCommand, GetTracesArgs,
     GetVolumeSettingsArgs, ImposePdfArgs, InspectImagesArgs, InspectStructureArgs,
     NudgeTrailingPagesArgs, OrganizeLiteraryCommand, PhysicalSplitsCommand, PreviewChapterArgs,
-    PreviewImpositionArgs, ReadChapterArgs, SessionLimitsReport, SetImpositionArgs,
-    SetNodesExcludedArgs, SetSessionLimitsArgs, SetTypographyArgs, SplitAtArgs,
+    PreviewImpositionArgs, ReadChapterArgs, ReplaceTextArgs, SessionLimitsReport,
+    SetImpositionArgs, SetNodesExcludedArgs, SetSessionLimitsArgs, SetTypographyArgs,
+    SmartTypographyArgs, SplitAtArgs,
 };
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, ClipSide, FolioMark, ImportSplitRule,
@@ -19,10 +20,10 @@ use quire_core::diagnostics::{
 };
 use quire_core::edit::{
     BlockAlignPatch, BoilerplateCandidate, ChangeOccurrence, ChapterNeighbor, ChapterSeamKind,
-    ChapterView, DiffMark, DiffSegment, EditBlockResult, NodeMatchCount, NodeTypographyCount,
-    ReadableBlock, ReplaceOptions, ReplaceReport, RuleSamplePair, SampleLocationKind, SampleWindow,
-    SmartRule, SmartTypographyOptions, SplitChapterUnavailableReason, TextFormat,
-    TypographyCleanReport, TypographyDiffSample,
+    ChapterView, DiffMark, DiffRun, DiffSegment, EditBlockResult, NodeMatchCount,
+    NodeTypographyCount, ReadableBlock, ReplaceOptions, ReplaceReport, RuleSamplePair,
+    SampleLocationKind, SampleWindow, SmartRule, SmartTypographyOptions,
+    SplitChapterUnavailableReason, TextFormat, TypographyCleanReport, TypographyDiffSample,
 };
 use quire_core::error::{
     ErrorCode, ErrorReason, MarginAxis, MarkupErrorDetail, OversizeErrorDetails, RangeUnit,
@@ -33,10 +34,10 @@ use quire_core::export::{
     ExportScope, InspectPresetArgs, ManuscriptExportReport, PresetAccentTargets, PresetApplied,
     PresetAssetRef, PresetDirectionSpec, PresetDropCapSpec, PresetExported, PresetImpositionSpec,
     PresetInspection, PresetKeptSettings, PresetLayoutSpec, PresetPageArtworkFraming,
-    PresetTocConfig,
+    PresetPageOrnament, PresetTocConfig,
 };
 use quire_core::images::{
-    AssetBatchApplyReport, AssetBatchFileRange, AssetBatchRow, AssetBatchRowStatus,
+    AssetBatchApplyReport, AssetBatchDpi, AssetBatchFileRange, AssetBatchRow, AssetBatchRowStatus,
     AssetBatchSelectionReport, AssetBatchStageReport, DpiSeverity, ImageDiagnostic, ImageDpiMark,
     ImageHeldBy, ImageLimits, ImageOccurrenceCaption, ImageRole, RasterOverflow,
 };
@@ -62,9 +63,10 @@ use quire_core::model::{
     ImpositionBounds, Inline, IntBound, LayoutBounds, LayoutSpec, MarginAnchor, NodeId, NodeKind,
     NudgeBounds, NumericBound, OpeningLeadIn, OpeningLeadInStyle, PageArtworkBounds,
     PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch, PageDesignBounds, PageDirection,
-    PageNumberPosition, PageSizeMode, PdfSourceInfo, PlainInlineSpan, PlainSpanKind,
-    ProjectCapabilities, RunningHeadRecto, SourceFormat, SourceKind, SourceWritingMode, TextAlign,
-    TextCase, TextDirection, TocConfig, TocStyle, TrimPreset,
+    PageNumberPosition, PageOrnamentBounds, PageOrnamentPatch, PageOrnamentSpec, PageSizeMode,
+    PdfSourceInfo, PlainInlineSpan, PlainSpanKind, ProjectCapabilities, RunningHeadRecto,
+    SourceFormat, SourceKind, SourceWritingMode, TextAlign, TextCase, TextDirection, TocConfig,
+    TocStyle, TrimPreset,
 };
 use quire_core::session::{
     ApplyReplaceManuscriptArgs, ChapterOverridePatch, ChromeAssetAction, ChromeAssetMigrationItem,
@@ -129,6 +131,7 @@ fn render_core_ts() -> String {
     export_decl::<ChapterOverrideBounds>(&cfg, &mut out);
     export_decl::<ImageBounds>(&cfg, &mut out);
     export_decl::<PageArtworkBounds>(&cfg, &mut out);
+    export_decl::<PageOrnamentBounds>(&cfg, &mut out);
     export_decl::<PageDesignBounds>(&cfg, &mut out);
     export_decl::<EditBounds>(&cfg, &mut out);
     export_decl::<ImportBounds>(&cfg, &mut out);
@@ -168,6 +171,8 @@ fn render_core_ts() -> String {
     export_decl::<PageArtworkFit>(&cfg, &mut out);
     export_decl::<PageArtworkFraming>(&cfg, &mut out);
     export_decl::<PageArtworkFramingPatch>(&cfg, &mut out);
+    export_decl::<PageOrnamentSpec>(&cfg, &mut out);
+    export_decl::<PageOrnamentPatch>(&cfg, &mut out);
     export_decl::<ImageSpec>(&cfg, &mut out);
     export_decl::<ImageSpecPatch>(&cfg, &mut out);
     export_decl::<AddedPageKind>(&cfg, &mut out);
@@ -254,6 +259,7 @@ fn render_core_ts() -> String {
     export_decl::<ChangeOccurrence>(&cfg, &mut out);
     export_decl::<SampleWindow>(&cfg, &mut out);
     export_decl::<DiffMark>(&cfg, &mut out);
+    export_decl::<DiffRun>(&cfg, &mut out);
     export_decl::<DiffSegment>(&cfg, &mut out);
     export_decl::<SampleLocationKind>(&cfg, &mut out);
     export_decl::<TypographyDiffSample>(&cfg, &mut out);
@@ -277,6 +283,7 @@ fn render_core_ts() -> String {
     export_decl::<AssetBatchRow>(&cfg, &mut out);
     export_decl::<AssetBatchFileRange>(&cfg, &mut out);
     export_decl::<AssetBatchStageReport>(&cfg, &mut out);
+    export_decl::<AssetBatchDpi>(&cfg, &mut out);
     export_decl::<AssetBatchSelectionReport>(&cfg, &mut out);
     export_decl::<AssetBatchApplyReport>(&cfg, &mut out);
 
@@ -324,6 +331,7 @@ fn render_core_ts() -> String {
     export_decl::<PresetTocConfig>(&cfg, &mut out);
     export_decl::<PresetAccentTargets>(&cfg, &mut out);
     export_decl::<PresetPageArtworkFraming>(&cfg, &mut out);
+    export_decl::<PresetPageOrnament>(&cfg, &mut out);
     export_decl::<PresetDropCapSpec>(&cfg, &mut out);
     export_decl::<PresetLayoutSpec>(&cfg, &mut out);
     export_decl::<PresetImpositionSpec>(&cfg, &mut out);
@@ -388,6 +396,8 @@ fn render_core_ts() -> String {
     export_decl::<quire_core::command::SplitParagraphArgs>(&cfg, &mut out);
     export_decl::<quire_core::command::JoinParagraphArgs>(&cfg, &mut out);
     export_decl::<quire_core::command::MoveFigureArgs>(&cfg, &mut out);
+    export_decl::<ReplaceTextArgs>(&cfg, &mut out);
+    export_decl::<SmartTypographyArgs>(&cfg, &mut out);
     export_decl::<EditTextCommand>(&cfg, &mut out);
     export_decl::<InspectImagesArgs>(&cfg, &mut out);
     export_decl::<ConfigureImageArgs>(&cfg, &mut out);

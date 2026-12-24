@@ -4,7 +4,7 @@
 use std::io::{Cursor, Read, Write};
 
 use quire_core::diagnostics::WarningDetail;
-use quire_core::model::{Block, PageNumberPosition, QUIRE_VERSION, TextAlign};
+use quire_core::model::{Block, LayoutSpec, PageNumberPosition, QUIRE_VERSION, TextAlign};
 use quire_core::session::QuireSession;
 use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
@@ -108,6 +108,11 @@ fn a_book_saved_by_2026_11_29_opens_without_warnings_and_keeps_every_setting() {
     let project = session.project().unwrap();
     let layout = &project.volumes[0].layout;
     assert_eq!(layout.page_number_position, PageNumberPosition::TopOuter);
+    // Settings that release did not have open at their defaults.
+    let default = LayoutSpec::default();
+    assert_eq!(layout.title_page_ornament, default.title_page_ornament);
+    assert_eq!(layout.divider_ornament, default.divider_ornament);
+    assert_eq!(layout.end_page_ornament, default.end_page_ornament);
     let first = &project.work().unwrap().tree[1].children[0].blocks[0];
     assert!(
         matches!(first, Block::Paragraph { content, align: None } if content.len() == 1),

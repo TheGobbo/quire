@@ -29,8 +29,8 @@ mod artwork;
 mod batch_dpi;
 mod illustration;
 pub use artwork::inspect_layout_artwork;
-pub(crate) use artwork::{PrintedDecorations, inspect_placed_artwork};
-pub(crate) use batch_dpi::measure_batch_dpi;
+pub(crate) use artwork::{PrintedDecorations, inspect_placed_artwork, prints_ornament};
+pub(crate) use batch_dpi::{BatchTarget, measure_batch_dpi};
 pub(crate) use illustration::inspect_image_with_occurrences_for_volume;
 pub use illustration::{inspect_image, inspect_image_with_caption, inspect_image_with_occurrences};
 
@@ -143,9 +143,9 @@ pub enum DpiSeverity {
 }
 
 /// Where an inspected image prints: a chapter illustration, or one of the book's layout artwork
-/// slots (custom title, divider and end pages, chapter-heading or scene-break ornament, woodcut
-/// drop-cap initial).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// slots (custom title, divider and end pages, the ornaments of chapter headings, of those pages
+/// and of scene breaks, woodcut drop-cap initial).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ImageRole {
@@ -156,6 +156,9 @@ pub enum ImageRole {
     EndPage,
     AddedPage,
     ChapterHeadingOrnament,
+    TitlePageOrnament,
+    DividerOrnament,
+    EndPageOrnament,
     SceneBreak,
     DropCap,
 }
@@ -396,6 +399,40 @@ pub struct AssetBatchSelectionReport {
     pub projected_delta_bytes: i64,
     /// Additional bytes over the project.json or total limit for the selected rows.
     pub over_limit_bytes: usize,
+    /// Every matched illustration of the batch, selected or not, in the order of its rows.
+    pub dpi: Vec<AssetBatchDpi>,
+}
+
+/// Print resolution of an illustration with the file it has, and with the one of its batch once the
+/// selected files are in place. A side that is not printed has neither value.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct AssetBatchDpi {
+    pub asset_id: AssetId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub dpi_before: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub severity_before: Option<DpiSeverity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub dpi_after: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub severity_after: Option<DpiSeverity>,
+}
+
+impl AssetBatchDpi {
+    fn not_printed(asset_id: AssetId) -> Self {
+        Self {
+            asset_id,
+            dpi_before: None,
+            severity_before: None,
+            dpi_after: None,
+            severity_after: None,
+        }
+    }
 }
 
 /// Result returned by `apply_book_asset_batch`.
@@ -989,6 +1026,27 @@ pub fn resolve_asset<'a>(
     extra_assets: &'a AssetStore,
 ) -> Option<&'a Asset> {
     work_assets.get(id).or_else(|| extra_assets.get(id))
+}
+
+/// The file with this ID when it can print, or the reason why it cannot.
+pub(crate) fn printable_asset<'a>(
+    id: &AssetId,
+    work_assets: &'a AssetStore,
+    extra_assets: &'a AssetStore,
+) -> Result<(&'a Asset, ImageIntrinsicDims), &'a str> {
+    let asset =
+        resolve_asset(id, work_assets, extra_assets).ok_or("missing from project assets")?;
+    Ok((asset, asset.cached_intrinsic_dims()?))
+}
+
+/// Whether the typesetter can print the file with this ID. Page artwork without one falls back to
+/// the words of its page.
+pub(crate) fn asset_loads(
+    id: &AssetId,
+    work_assets: &AssetStore,
+    extra_assets: &AssetStore,
+) -> bool {
+    printable_asset(id, work_assets, extra_assets).is_ok()
 }
 
 /// Maximum length of the type or subtype token in a sanitized MIME essence.

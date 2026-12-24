@@ -157,11 +157,13 @@ export function findOwnerForSelector<V, TPart extends string, TView extends stri
   selector: string | null | undefined,
 ): SelectorOwnerMatch<V, TPart, TView> | null {
   const testId = extractTestIdFromSelector(selector);
-  if (!testId) return null;
+  const fieldId = selector?.match(/\[data-field="([^"]+)"\]/)?.[1];
+  if (!testId && !fieldId) return null;
   // `chipView` is `undefined` for a matching field and the chip's view for a matching chip.
   const match = (
     field: OptionsFieldDef<V, TPart, TView>,
   ): { chipView?: OptionsViewResolver<V, TView> } | null => {
+    if (!testId) return field.id === fieldId ? {} : null;
     if (field.testId === testId || field.rowTestId === testId || field.subTestId === testId) {
       return {};
     }

@@ -6,9 +6,8 @@ import { useShelfOrder } from '@/features/useShelfOrder';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton } from '@/ui';
-import { Assets, BookMarked, GraduationCap, TriangleAlert } from '@/ui/icons';
+import { Assets, BookMarked, FileText, GraduationCap, TriangleAlert } from '@/ui/icons';
 import { FirstVisit } from './FirstVisit';
-import { FormatGuide } from './FormatGuide';
 import { deriveLanding } from './landingModel';
 import { RecoveryBar } from './RecoveryBar';
 import { ShelfGrid } from './ShelfGrid';
@@ -27,6 +26,7 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
     recoveredDraft,
     tutorialProgress,
     setBookshelfOpen,
+    setFormatGuideOpen,
     setAssetsOpen,
     requestTutorial,
   } = useStudioShallow((s) => ({
@@ -36,6 +36,7 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
     recoveredDraft: s.recoveredDraft,
     tutorialProgress: s.tutorialProgress,
     setBookshelfOpen: s.setBookshelfOpen,
+    setFormatGuideOpen: s.setFormatGuideOpen,
     setAssetsOpen: s.setAssetsOpen,
     requestTutorial: s.requestTutorial,
   }));
@@ -86,7 +87,18 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
               {usageLine}
             </p>
             <div className={styles.actions}>
-              {model.head.formatGuide && <FormatGuide />}
+              <QButton
+                variant={firstVisit ? 'secondary' : 'ghost'}
+                size="sm"
+                icon={<FileText size={16} />}
+                className={firstVisit ? undefined : styles.quiet}
+                ariaLabel={t('canvas.formatGuideToggle')}
+                title={t('canvas.formatGuideTitle')}
+                testId="welcome-format-guide-toggle"
+                onClick={() => setFormatGuideOpen(true)}
+              >
+                <span className={firstVisit ? undefined : styles.actionLabel}>{t('canvas.formatGuideToggle')}</span>
+              </QButton>
               {model.head.tutorial && (
                 <QButton
                   variant="ghost"

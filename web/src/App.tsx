@@ -9,12 +9,12 @@ import { BusyOverlay } from '@/features/canvas/BusyOverlay';
 import { pageTurnFocus } from '@/features/canvas/canvasHooks';
 import { DetachedTextDrafts } from '@/features/canvas/DraftRecovery';
 import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
-import { syncPdfDocCache } from '@/features/canvas/pdfDocCache';
 import { setPhoneKeyBarHostEl } from '@/features/canvas/phoneKeyBarHost';
 import { SpreadView } from '@/features/canvas/SpreadView';
 import { CraftInspectorDock } from '@/features/inspector/CraftInspectorDock';
 import { StudioLanding } from '@/features/landing/StudioLanding';
 import { QuarantinedFontBanner } from '@/features/panels/FontQuarantine';
+import { StudioFormatGuide } from '@/features/panels/FormatGuideDialog';
 import { activeMissingGlyphWarning } from '@/features/panels/inspectorWarnings';
 import { ReplaceBookConfirmDialog } from '@/features/panels/ReplaceBookConfirmDialog';
 import { SettingsDialog } from '@/features/panels/SettingsDialog';
@@ -23,7 +23,7 @@ import { StatusBar } from '@/features/panels/StatusBar';
 import { Ribbon } from '@/features/ribbon/Ribbon';
 import { TutorialProvider, useTutorial } from '@/features/tutorial/TutorialRuntime';
 import { I18nProvider, type LocaleMessages, useI18n } from '@/i18n';
-import { LEFT_PANE_DRAWER_MAX_WIDTH } from '@/state/store/helpers';
+import { LEFT_PANE_DRAWER_MAX_WIDTH, suspendedModalsOf } from '@/state/store/helpers';
 import type { StudioStore } from '@/state/store/types';
 import {
   StudioProvider,
@@ -569,6 +569,7 @@ function StudioOverlays() {
   const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const {
     activeModal,
+    bookPagesMounted,
     bookshelfOpen,
     settingsOpen,
     exportPreflightOpen,
@@ -581,6 +582,8 @@ function StudioOverlays() {
     setCommandPaletteOpen,
   } = useStudioShallow((s) => ({
     activeModal: s.activeModal?.kind ?? null,
+    bookPagesMounted:
+      s.activeModal?.kind === 'pageDesign' || suspendedModalsOf(s).includes('pageDesign'),
     bookshelfOpen: s.bookshelfOpen,
     settingsOpen: s.settingsOpen,
     exportPreflightOpen: s.exportPreflight !== null,
@@ -646,9 +649,9 @@ function StudioOverlays() {
           <IllustrationsDialog />
         </LazyDialogSlot>
       )}
-      {activeModal === 'pageDesign' && (
+      {bookPagesMounted && (
         <LazyDialogSlot
-          resetKey={activeModal}
+          resetKey={bookPagesMounted}
           title={t('pageDesign.dialogTitle')}
           onClose={() => store.getState().setPageDesignTarget(null)}
           onError={notifyLoadError}
@@ -787,6 +790,7 @@ function StudioOverlays() {
           <CombineImportDialog />
         </LazyDialogSlot>
       )}
+      <StudioFormatGuide />
       {pendingReplaceOpen && <ReplaceBookConfirmDialog />}
       <div data-testid="tutorial-layer-host">
         <LazySlot resetKey={tutorialArrivalKey} onError={handleTutorialLayerError}>
@@ -945,17 +949,9 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
   useLayoutEffect(() => {
     const syncState = (state: ReturnType<typeof store.getState>) => {
       applyStudioTelemetryAttrs(shellRef.current, state);
-      syncPdfDocCache({
-        memoryProfile: state.memoryProfile,
-        activeSources: [state.compiledPdfBytes, state.imposedOutput?.pdfBytes],
-      });
     };
     syncState(store.getState());
-    const unsub = store.subscribe(syncState);
-    return () => {
-      unsub();
-      syncPdfDocCache({ memoryProfile: 'balanced', activeSources: [] });
-    };
+    return store.subscribe(syncState);
   }, [store, initError, serverStopped]);
 
   useEffect(() => {

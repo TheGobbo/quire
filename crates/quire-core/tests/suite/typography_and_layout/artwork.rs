@@ -157,6 +157,7 @@ fn unprinted_page_vectors_keep_their_viewport_without_print_diagnostics() {
 #[test]
 fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
     use quire_core::images::ImageRole;
+    use quire_core::model::PageOrnamentPatch;
     use quire_core::session::ChapterOverridePatch;
     use quire_core::structure::PhysicalSplitSpec;
 
@@ -215,6 +216,7 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
         ("divider-lowres", "image/png", common::make_png(96, 96)),
         ("end-lowres", "image/png", common::make_png(96, 96)),
         ("ch-orn-lowres", "image/png", common::make_png(32, 8)),
+        ("div-orn-lowres", "image/png", common::make_png(48, 12)),
         ("orn-lowres", "image/png", common::make_png(40, 10)),
         ("cap-lowres", "image/png", common::make_png(20, 20)),
         ("cap-override", "image/png", common::make_png(16, 16)),
@@ -238,6 +240,10 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
                 divider_page_assets: BTreeMap::from([(NodeId(10), Some(aid("divider-lowres")))]),
                 chapter_heading_ornament_asset: Some(Some(aid("ch-orn-lowres"))),
                 chapter_heading_ornament_height_mm: Some(12.0),
+                divider_ornament: Some(PageOrnamentPatch {
+                    asset: Some(Some(aid("div-orn-lowres"))),
+                    ..Default::default()
+                }),
                 scene_break_asset: Some(Some(aid("orn-lowres"))),
                 drop_cap: Some(DropCapStyle::WoodcutImages {
                     assets_by_letter: BTreeMap::from([
@@ -285,24 +291,22 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
         find(ImageRole::EndPage, "end-lowres").severity,
         DpiSeverity::Critical
     );
-    let ch_ornament = find(ImageRole::ChapterHeadingOrnament, "ch-orn-lowres");
-    assert_eq!(ch_ornament.severity, DpiSeverity::Critical);
-    assert!(
-        ch_ornament
-            .note
-            .as_deref()
-            .unwrap()
-            .contains("ornament height")
-    );
-    let ornament = find(ImageRole::SceneBreak, "orn-lowres");
-    assert_eq!(ornament.severity, DpiSeverity::Critical);
-    assert!(
-        ornament
-            .note
-            .as_deref()
-            .unwrap()
-            .contains("ornament height")
-    );
+    for (role, asset) in [
+        (ImageRole::ChapterHeadingOrnament, "ch-orn-lowres"),
+        (ImageRole::DividerOrnament, "div-orn-lowres"),
+        (ImageRole::SceneBreak, "orn-lowres"),
+    ] {
+        let ornament = find(role, asset);
+        assert_eq!(ornament.severity, DpiSeverity::Critical, "{role:?}");
+        assert!(
+            ornament
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("ornament height"),
+            "{role:?}"
+        );
+    }
     let woodcuts: Vec<_> = artwork
         .iter()
         .filter(|d| d.role == ImageRole::DropCap && d.asset_id.0 == "cap-lowres")
@@ -329,7 +333,11 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
     assert_eq!(vector.effective_dpi, None);
 
     // Part B starts in Book 1, so Book 2 prints no divider for it; a disabled title page and
-    // end page print no artwork either.
+    // end page print no artwork and no ornament either.
+    let ornament = Some(PageOrnamentPatch {
+        asset: Some(Some(aid("orn-lowres"))),
+        ..Default::default()
+    });
     session
         .set_typography(
             2,
@@ -339,6 +347,8 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
                 include_end_page: Some(false),
                 end_page_asset: Some(Some(aid("end-lowres"))),
                 divider_page_assets: BTreeMap::from([(NodeId(20), Some(aid("divider-lowres")))]),
+                title_page_ornament: ornament.clone(),
+                end_page_ornament: ornament,
                 ..Default::default()
             },
         )
@@ -877,7 +887,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
             width_px: Some(400),
             height_px: Some(100),
             intrinsic_size: Some((400.0, 100.0)),
-            faded_vpath: None,
+            faded_vpaths: Default::default(),
         },
     )]);
     let leaf_nodes = [&work.tree[0].children[0], &work.tree[0].children[1]];
@@ -905,13 +915,14 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
         !&markup[subheading_start..].contains("DisplayFace"),
         "h2..h6 subheadings and Added Pages must stay in body font"
     );
-    // Left alignment uses explicit aspect-aware width (32mm x 8mm) inside #align(start), never width: 100%.
+    // Left alignment gives the ornament a width from its own proportions (32mm x 8mm) inside
+    // align(start), never the width of the column.
     assert!(
-        heading_rules_slice.contains("#align(start)[")
+        heading_rules_slice.contains("align(start)[")
+            && heading_rules_slice.contains("let height = calc.min(8mm, ")
             && heading_rules_slice
-                .contains("#block(image(\"/assets/orn.png\", width: 32mm, height: 8mm")
-            && !heading_rules_slice.contains("width: 100%, height: 8"),
-        "Left heading ornament must use explicit mm width inside #align(start):\n{heading_rules_slice}"
+                .contains("#block(image(\"/assets/orn.png\", width: height * 4, height: height,"),
+        "Left heading ornament must be as wide as its proportions inside align(start):\n{heading_rules_slice}"
     );
 
     // 2. Ornamental + Below replaces the built-in 28mm rule; Ornamental + Above keeps it.
@@ -968,7 +979,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
             width_px: Some(400),
             height_px: Some(20),
             intrinsic_size: Some((400.0, 20.0)),
-            faded_vpath: None,
+            faded_vpaths: Default::default(),
         },
     )]);
     let pocket_markup = generate_typst_source(
@@ -979,7 +990,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
         &BTreeMap::new(),
     );
     assert!(
-        pocket_markup.contains("width: 84mm, height: 4.2mm"),
+        pocket_markup.contains("calc.min(4.2mm, ") && pocket_markup.contains("width: height * 20,"),
         "wide ornament on 110mm trim must clamp cleanly to 84mm body width"
     );
 
@@ -991,7 +1002,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
             width_px: None,
             height_px: None,
             intrinsic_size: None,
-            faded_vpath: None,
+            faded_vpaths: Default::default(),
         },
     )]);
     let novb_markup = generate_typst_source(
@@ -1003,7 +1014,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
     );
     assert!(
         novb_markup.contains(
-            "#block(image(\"/assets/novb.svg\", width: 8mm, height: 8mm, fit: \"contain\"))"
+            "#block(image(\"/assets/novb.svg\", width: height * 1, height: height, fit: \"contain\"))"
         ) && !novb_markup.contains("box(width: auto")
             && !novb_markup.contains("#context { let img = image(\"/assets/novb.svg\""),
         "dim-less ornament must fall back to a uniform square fit_contain block image without #context:\n{novb_markup}"
@@ -1377,7 +1388,7 @@ fn flow_chapter_heading_ornament_never_splits_across_page_break() {
             width_px: Some(400),
             height_px: Some(100),
             intrinsic_size: Some((400.0, 100.0)),
-            faded_vpath: None,
+            faded_vpaths: Default::default(),
         },
     )]);
     let probe_markup = generate_typst_source(
@@ -1967,7 +1978,7 @@ fn behind_heading_ornament_that_cannot_be_faded_emits_structured_warning() {
     assert!(
         diag.structured_warnings.iter().any(|w| matches!(
             &w.detail,
-            Some(WarningDetail::HeadingOrnamentNotFaded { asset_id })
+            Some(WarningDetail::HeadingOrnamentNotFaded { asset_id, .. })
                 if asset_id == "ornaments/unfadeable.svg"
         )),
         "expected HeadingOrnamentNotFaded warning, got: {:?}",

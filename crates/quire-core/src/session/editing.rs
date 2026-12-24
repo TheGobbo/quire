@@ -14,13 +14,13 @@ use crate::edit::{
     BlockAlignPatch, BoilerplateCandidate, ChangeOccurrence, ChapterNeighbor, ChapterView,
     EditBlockResult, EditBudget, EditError, ReadChapterOptions, ReplaceOptions, ReplaceReport,
     SampleWindow, SmartTypographyOptions, TextFormat, TypographyCleanReport, delete_blocks,
-    edit_block_text_with_detail, read_chapter_with, replace_text_with_budget,
+    edit_block_text_with_detail, read_chapter_with, replace_text_with_budget, search_text,
     smarten::apply_smart_typography_with_budget,
 };
-use crate::error::{ErrorReason, PatternFault, RangeUnit, SessionError, SpecError};
+use crate::error::{ErrorReason, RangeUnit, SessionError, SpecError};
 use crate::images::{
-    AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, ImageDiagnostic,
-    ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, batch_export_names,
+    AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, BatchTarget,
+    ImageDiagnostic, ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, batch_export_names,
     collect_image_occurrences_with_title, collect_image_usages, collect_source_captions,
     compute_book_asset_export_names, inspect_image_with_occurrences_for_volume,
     inspect_layout_artwork, measure_batch_dpi, resolve_asset, validate_and_decode_image_asset,
@@ -68,6 +68,7 @@ impl From<EditError> for SessionError {
             EditError::Markup(err) => Self::InvalidMarkup(err),
             EditError::InvalidInput(msg) => Self::InvalidInput(msg),
             EditError::Spec(err) => err.into(),
+            EditError::Pattern(err) => err.into(),
             EditError::ArchiveFull(_) => Self::Rejected {
                 reason: ErrorReason::ArchiveSizeLimit,
                 message: error.into_message(),
@@ -265,8 +266,11 @@ impl QuireSession {
                     && work.source_writing_mode != Some(SourceWritingMode::VerticalRl)
                     && work.source_page_direction.is_none()
                 {
-                    structured_warnings
-                        .push(StructuredWarning::book_cjk_default_ltr(lang.to_string()));
+                    structured_warnings.push(StructuredWarning::from(
+                        WarningDetail::BookCjkDefaultLtr {
+                            lang: lang.to_string(),
+                        },
+                    ));
                 }
                 let every_language_chosen = project
                     .volumes
@@ -564,6 +568,7 @@ impl QuireSession {
         let book_pages = project.work().map_or_else(Vec::new, |work| {
             build_book_pages_sequence(
                 work,
+                &project.custom_assets,
                 vol,
                 &continued_containers,
                 &project.chapter_numbers(),
@@ -1884,9 +1889,11 @@ impl QuireSession {
     ) -> Result<ReplaceReport, SessionError> {
         let opts = ReplaceOptions {
             caption_placements: false,
+            own_only: false,
             case_sensitive,
             include_titles,
             whole_word: false,
+            regex: false,
             samples: SampleWindow::default(),
             skip: None,
             only: None,
@@ -1906,7 +1913,32 @@ impl QuireSession {
         self.replace_text_with_version(scope, find, replace, opts, dry_run, None)
     }
 
-    /// Find & Replace with optional stale-preview `expected_state_version` guard.
+    /// Every match of `find` in scope, in the shape of a replacement preview. It reads the
+    /// manuscript and leaves everything else alone.
+    pub fn search_text(
+        &mut self,
+        scope: Option<&[NodeId]>,
+        find: &str,
+        opts: &ReplaceOptions,
+        expected_state_version: Option<u64>,
+    ) -> Result<ReplaceReport, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            self.require_editable_work("search_text")?;
+            self.check_expected_state_version(expected_state_version)?;
+            let project = self.project()?;
+            let work = project.work().expect("editable work checked");
+            let mut report = search_text(work, &project.image_overrides, scope, find, opts)?;
+            report.state_version = self.state_version;
+            Ok(report)
+        })();
+        self.record_result("search_text", &sw, res, |r| {
+            format!("matches={} nodes={}", r.matches, r.affected_nodes.len())
+        })
+    }
+
+    /// Find & Replace with optional stale-preview `expected_state_version` guard. An edit that
+    /// leaves the manuscript as it was keeps the compiled pages, the state version and Redo.
     pub fn replace_text_with_version(
         &mut self,
         scope: Option<&[NodeId]>,
@@ -1926,22 +1958,17 @@ impl QuireSession {
                     "find text must not be empty".into(),
                 ));
             }
-            if opts.case_sensitive && find == replace {
-                return Ok(ReplaceReport {
-                    preceding_match_nodes: None,
-                    dry_run,
-                    replacements: 0,
-                    affected_nodes: Vec::new(),
-                    by_node: Vec::new(),
-                    samples_total: 0,
-                    samples: Vec::new(),
-                    state_version: self.state_version,
-                });
-            }
             let mut report = self.checked_text_edit(
                 dry_run,
                 &mut snap,
-                |s| s.capture_scoped_text_snapshot("replace_text", scope, opts.only.as_deref()),
+                |s| {
+                    s.capture_scoped_text_snapshot(
+                        "replace_text",
+                        scope,
+                        opts.own_only,
+                        opts.only.as_deref(),
+                    )
+                },
                 |project, preview, capacity| {
                     let ProjectSource::Literary(work) = &mut project.source else {
                         unreachable!("editable work checked")
@@ -1980,7 +2007,8 @@ impl QuireSession {
         }
         self.record_result("replace_text", &sw, res, |r| {
             format!(
-                "dry_run={dry_run} replacements={} affected_nodes={}",
+                "dry_run={dry_run} matches={} replacements={} affected_nodes={}",
+                r.matches,
                 r.replacements,
                 r.affected_nodes.len()
             )
@@ -2025,6 +2053,7 @@ impl QuireSession {
                     s.capture_scoped_text_snapshot(
                         "apply_smart_typography",
                         scope,
+                        opts.own_only,
                         opts.only.as_deref(),
                     )
                 },
@@ -2636,14 +2665,30 @@ impl QuireSession {
                 row.index = rows.len();
                 rows.push(row);
             }
-            measure_batch_dpi(
-                project,
-                work,
-                &mut rows,
-                staged_replacements
-                    .iter()
-                    .map(|(_, r)| (&r.asset_id, &r.asset)),
-            )?;
+            let staged: HashMap<&AssetId, &Asset> = (staged_replacements.iter())
+                .map(|(_, r)| (&r.asset_id, &r.asset))
+                .collect();
+            let mut matches: Vec<&mut AssetBatchRow> = (rows.iter_mut())
+                .filter(|row| {
+                    matches!(
+                        row.status,
+                        AssetBatchRowStatus::Matched | AssetBatchRowStatus::Unchanged
+                    )
+                })
+                .collect();
+            let targets = matches.iter().map(|row| {
+                let id = row.matched_asset_id.as_ref().expect("a match has one");
+                BatchTarget {
+                    id,
+                    replacement: staged.get(id).copied(),
+                    selected: true,
+                }
+            });
+            let measured = measure_batch_dpi(project, work, targets)?;
+            for (row, dpi) in matches.iter_mut().zip(measured) {
+                (row.dpi_before, row.severity_before) = (dpi.dpi_before, dpi.severity_before);
+                (row.dpi_after, row.severity_after) = (dpi.dpi_after, dpi.severity_after);
+            }
             let unmatched_omitted = unmatched_count.saturating_sub(unmatched_kept);
             let state_version = self.state_version;
             self.next_batch_seq = self.next_batch_seq.wrapping_add(1).max(1);
@@ -2662,7 +2707,6 @@ impl QuireSession {
             }
 
             let impact = self.replacement_impact(staged_replacements.iter().map(|(_, r)| r))?;
-            let selection = impact.report(&batch_id, state_version);
             // Replace any prior staged batch so at most one lives in session memory (L8).
             self.staged_asset_batch = Some(super::StagedAssetBatch {
                 batch_id: batch_id.clone(),
@@ -2685,8 +2729,8 @@ impl QuireSession {
                 unmatched_count,
                 unmatched_omitted,
                 project_headroom_bytes: impact.before.archive_left,
-                projected_delta_bytes: selection.projected_delta_bytes,
-                over_limit_bytes: selection.over_limit_bytes,
+                projected_delta_bytes: impact.projected_delta_bytes(),
+                over_limit_bytes: impact.over_limit_bytes(),
                 rows,
             })
         })();
@@ -2781,7 +2825,7 @@ fn split_error(error: SplitError) -> SessionError {
     match error {
         SplitError::NodeNotFound(id) => SessionError::NodeNotFound(id.0),
         SplitError::Invalid(message) => SessionError::InvalidInput(message),
-        SplitError::InvalidPattern(cause) => SessionError::InvalidPattern(PatternFault(cause)),
+        SplitError::Pattern(error) => error.into(),
         SplitError::OutOfRange(range) => SessionError::OutOfRange(range),
         SplitError::Rejected { reason, message } => SessionError::Rejected { reason, message },
     }

@@ -1,19 +1,22 @@
 //! Pre-compile content checks: unreadable layout assets, missing glyphs, missing style faces,
 //! script and page direction mismatches, and drop caps skipped on connected scripts.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::diagnostics::StructuredWarning;
-use crate::images::{ImageRole, plate_frame_mm_with_caption};
+use crate::diagnostics::{StructuredWarning, WarningDetail};
+use crate::images::{ImageRole, plate_frame_mm_with_caption, prints_ornament};
 use crate::model::{
-    AddedPageKind, AssetId, Block, Caption, ChapterHeadingOrnamentPosition, ChapterNumbers,
-    DropCapStyle, ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId,
-    OpeningLeadIn, OpeningLeadInStyle, PageDirection, PhysicalBook, SourceWritingMode, TextCase,
-    TextDirection, Work, is_cjk_traditionally_vertical_language, is_rtl_language,
+    AddedPageKind, AssetId, Block, Caption, ChapterNumbers, DropCapStyle, ImagePlacement,
+    ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, OpeningLeadIn, OpeningLeadInStyle,
+    PageDirection, PhysicalBook, SourceWritingMode, TextCase, TextDirection, Work,
+    is_cjk_traditionally_vertical_language, is_rtl_language,
 };
+use crate::structure::{VolumeDivider, VolumeOpenings};
 
 use super::fonts::FontRegistry;
-use super::markup::{PreparedAsset, resolve_end_page_lines_for_work};
+use super::markup::{
+    PreparedAsset, divider_artwork, page_artwork, resolve_end_page_lines_for_work,
+};
 use super::script_fonts::{
     FontScanText, is_cursive_joining_char, is_ignorable_glyph_char, is_rtl_script_char,
 };
@@ -62,10 +65,10 @@ impl MissingGlyphTracker {
             .map(|c| format!("'{c}' (U+{:04X})", *c as u32))
             .collect::<Vec<_>>()
             .join(", ");
-        Some(StructuredWarning::missing_glyphs(
-            self.missing_total,
+        Some(StructuredWarning::from(WarningDetail::MissingGlyphs {
+            distinct_count: self.missing_total,
             samples,
-        ))
+        }))
     }
 }
 
@@ -115,10 +118,12 @@ impl<'a> FamilyGlyphTracker<'a> {
             return None;
         }
         let samples = self.format_samples();
-        Some(StructuredWarning::chapter_heading_font_missing_glyphs(
-            self.font_family.to_string(),
-            self.missing_total,
-            samples,
+        Some(StructuredWarning::from(
+            WarningDetail::ChapterHeadingFontMissingGlyphs {
+                font_family: self.font_family.to_string(),
+                count: self.missing_total,
+                samples,
+            },
         ))
     }
 
@@ -127,10 +132,12 @@ impl<'a> FamilyGlyphTracker<'a> {
             return None;
         }
         let samples = self.format_samples();
-        Some(StructuredWarning::monospace_font_missing_glyphs(
-            self.font_family.to_string(),
-            self.missing_total,
-            samples,
+        Some(StructuredWarning::from(
+            WarningDetail::MonospaceFontMissingGlyphs {
+                font_family: self.font_family.to_string(),
+                count: self.missing_total,
+                samples,
+            },
         ))
     }
 }
@@ -143,12 +150,78 @@ fn push_missing_body_font_warning(
     let body_family = layout.font_family.trim();
     let has_body_family = fonts.has_family(body_family);
     if !has_body_family {
-        out.push(StructuredWarning::font_fallback(
-            body_family.to_string(),
-            fonts.families().join(", "),
-        ));
+        out.push(StructuredWarning::from(WarningDetail::FontFallback {
+            requested_font: body_family.to_string(),
+            loaded_fonts: fonts.families().join(", "),
+        }));
     }
     has_body_family
+}
+
+/// Reports the ornament set for `role` when it cannot print as set: the picture does not load, or
+/// it prints behind the title at full strength because it could not be faded.
+pub(super) fn push_ornament_warning(
+    role: ImageRole,
+    layout: &LayoutSpec,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+    bad_assets: &HashMap<AssetId, String>,
+    out: &mut Vec<StructuredWarning>,
+) {
+    let Some(ornament) = layout.title_ornaments().find(|o| o.role == role) else {
+        return;
+    };
+    let asset_id = ornament.asset.0.clone();
+    if let Some(reason) = bad_assets.get(ornament.asset) {
+        out.push(StructuredWarning::unreadable_layout_asset(
+            role, asset_id, None, None, reason,
+        ));
+    } else if let Some(opacity) = ornament.fade()
+        && prepared_assets
+            .get(ornament.asset)
+            .is_some_and(|pa| pa.faded_vpath(opacity).is_none())
+    {
+        out.push(StructuredWarning::from(
+            WarningDetail::HeadingOrnamentNotFaded { role, asset_id },
+        ));
+    }
+}
+
+/// Reports every ornament that a volume with these `openings` prints other than as set.
+pub(crate) fn push_volume_ornament_warnings(
+    layout: &LayoutSpec,
+    openings: &VolumeOpenings,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+    bad_assets: &HashMap<AssetId, String>,
+    out: &mut Vec<StructuredWarning>,
+) {
+    let loads = |id: &AssetId| prepared_assets.contains_key(id);
+    for ornament in layout.title_ornaments() {
+        if prints_ornament(layout, ornament.role, openings, &loads) {
+            push_ornament_warning(ornament.role, layout, prepared_assets, bad_assets, out);
+        }
+    }
+}
+
+/// Reports the full-page artwork of these `dividers` that does not load.
+pub(crate) fn push_divider_artwork_warnings(
+    layout: &LayoutSpec,
+    dividers: &[VolumeDivider],
+    bad_assets: &HashMap<AssetId, String>,
+    out: &mut Vec<StructuredWarning>,
+) {
+    for divider in dividers {
+        if let Some(asset) = layout.divider_page_assets.get(&divider.id)
+            && let Some(reason) = bad_assets.get(asset)
+        {
+            out.push(StructuredWarning::unreadable_layout_asset(
+                ImageRole::DividerPage,
+                asset.0.clone(),
+                None,
+                Some(divider.id.0),
+                reason,
+            ));
+        }
+    }
 }
 
 pub(super) fn collect_divider_warnings(
@@ -156,6 +229,7 @@ pub(super) fn collect_divider_warnings(
     container: &LiteraryNode,
     display_title: &str,
     fonts: &FontRegistry,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
     bad_assets: &HashMap<AssetId, String>,
 ) -> Vec<StructuredWarning> {
     let mut out = Vec::new();
@@ -170,8 +244,18 @@ pub(super) fn collect_divider_warnings(
             reason,
         ));
     }
+    let prints_title = divider_artwork(layout, container.id, prepared_assets).is_none();
+    if prints_title {
+        push_ornament_warning(
+            ImageRole::DividerOrnament,
+            layout,
+            prepared_assets,
+            bad_assets,
+            &mut out,
+        );
+    }
     push_missing_body_font_warning(fonts, layout, &mut out);
-    if !layout.divider_page_assets.contains_key(&container.id)
+    if prints_title
         && let Some(hf) = layout
             .chapter_heading_font
             .as_deref()
@@ -179,8 +263,10 @@ pub(super) fn collect_divider_warnings(
             .filter(|s| !s.is_empty())
     {
         if !fonts.has_family(hf) {
-            out.push(StructuredWarning::chapter_heading_font_fallback(
-                hf.to_string(),
+            out.push(StructuredWarning::from(
+                WarningDetail::ChapterHeadingFontFallback {
+                    requested_font: hf.to_string(),
+                },
             ));
         } else {
             let mut heading_glyphs = FamilyGlyphTracker::new(hf);
@@ -208,9 +294,20 @@ pub(super) fn collect_content_warnings(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     bad_assets: &HashMap<AssetId, String>,
+    continued_containers: &BTreeSet<NodeId>,
     chapter_numbers: &ChapterNumbers,
 ) -> Vec<StructuredWarning> {
     let layout = &book.layout;
+    let resolved_titles = work.resolved_titles_for(layout, chapter_numbers);
+    let text = FontScanText::new(
+        work,
+        &resolved_titles,
+        image_overrides,
+        emit_dividers,
+        super::SceneArtwork::Prepared(prepared_assets),
+        chapter_numbers,
+    );
+    let openings = text.volume_openings(nodes, continued_containers);
     // Filter out any legacy static CJK LTR-default hint saved inside older `.quire` archives
     // once the user has switched the volume to right-bound or RTL layout.
     let is_rtl =
@@ -227,25 +324,17 @@ pub(super) fn collect_content_warnings(
         .cloned()
         .collect();
 
-    if let Some(ref orn_id) = layout.chapter_heading_ornament_asset {
-        if let Some(reason) = bad_assets.get(orn_id) {
-            out.push(StructuredWarning::unreadable_layout_asset(
-                ImageRole::ChapterHeadingOrnament,
-                orn_id.0.clone(),
-                None,
-                None,
-                reason,
-            ));
-        } else if layout.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Behind
-            && layout.chapter_heading_ornament_opacity < 0.999
-            && prepared_assets
-                .get(orn_id)
-                .is_some_and(|pa| pa.faded_vpath.is_none())
-        {
-            out.push(StructuredWarning::heading_ornament_not_faded(
-                orn_id.0.clone(),
-            ));
-        }
+    if let Some(openings) = &openings {
+        push_volume_ornament_warnings(layout, openings, prepared_assets, bad_assets, &mut out);
+    } else {
+        // The preview of a chapter prints none of the pages around it.
+        push_ornament_warning(
+            ImageRole::ChapterHeadingOrnament,
+            layout,
+            prepared_assets,
+            bad_assets,
+            &mut out,
+        );
     }
     if let Some(ref sb_id) = layout.scene_break_asset
         && let Some(reason) = bad_assets.get(sb_id)
@@ -282,18 +371,8 @@ pub(super) fn collect_content_warnings(
             reason,
         ));
     }
-    if emit_dividers {
-        for (nid, aid) in &layout.divider_page_assets {
-            if let Some(reason) = bad_assets.get(aid) {
-                out.push(StructuredWarning::unreadable_layout_asset(
-                    ImageRole::DividerPage,
-                    aid.0.clone(),
-                    None,
-                    Some(nid.0),
-                    reason,
-                ));
-            }
-        }
+    if let Some(openings) = &openings {
+        push_divider_artwork_warnings(layout, &openings.dividers, bad_assets, &mut out);
     }
     if let DropCapStyle::WoodcutImages {
         ref assets_by_letter,
@@ -322,8 +401,10 @@ pub(super) fn collect_content_warnings(
         .filter(|s| !s.is_empty())
     {
         if !fonts.has_family(hf) {
-            out.push(StructuredWarning::chapter_heading_font_fallback(
-                hf.to_string(),
+            out.push(StructuredWarning::from(
+                WarningDetail::ChapterHeadingFontFallback {
+                    requested_font: hf.to_string(),
+                },
             ));
         } else {
             heading_glyphs = Some(FamilyGlyphTracker::new(hf));
@@ -336,8 +417,10 @@ pub(super) fn collect_content_warnings(
     {
         let dc_trimmed = dc_font.trim();
         if !dc_trimmed.is_empty() && !fonts.has_family(dc_trimmed) {
-            out.push(StructuredWarning::drop_cap_font_fallback(
-                dc_trimmed.to_string(),
+            out.push(StructuredWarning::from(
+                WarningDetail::DropCapFontFallback {
+                    requested_font: dc_trimmed.to_string(),
+                },
             ));
         }
     }
@@ -474,8 +557,10 @@ pub(super) fn collect_content_warnings(
                             let (_, overflows) =
                                 plate_frame_mm_with_caption(self.layout, s.plate_fit, Some(&plain));
                             if overflows && self.warned_plate_captions.insert(asset_id.clone()) {
-                                self.warnings.push(StructuredWarning::plate_caption_long(
-                                    asset_id.0.clone(),
+                                self.warnings.push(StructuredWarning::from(
+                                    WarningDetail::PlateCaptionLong {
+                                        asset_id: asset_id.0.clone(),
+                                    },
                                 ));
                             }
                         }
@@ -497,10 +582,11 @@ pub(super) fn collect_content_warnings(
                                 || spec.brightness.abs() > 1e-3)
                             && self.warned_svgs.insert(asset_id.clone())
                         {
-                            self.warnings
-                                .push(StructuredWarning::svg_ignores_raster_settings(
-                                    asset_id.0.clone(),
-                                ));
+                            self.warnings.push(StructuredWarning::from(
+                                WarningDetail::SvgIgnoresRasterSettings {
+                                    asset_id: asset_id.0.clone(),
+                                },
+                            ));
                         }
                         idx += if consumed_caption { 2 } else { 1 };
                         continue;
@@ -554,22 +640,19 @@ pub(super) fn collect_content_warnings(
             hg.scan_str(fonts, toc_title);
         }
     }
-    let resolved_titles = work.resolved_titles_for(&book.layout, chapter_numbers);
-    let text = FontScanText::new(
-        work,
-        &resolved_titles,
-        image_overrides,
-        emit_dividers,
-        super::SceneArtwork::Prepared(prepared_assets),
-        chapter_numbers,
-    );
-    if emit_dividers {
+    if let Some(openings) = &openings {
+        // A container continued from an earlier volume has no divider here, so its title prints in
+        // the Contents and running heads but never in the heading font.
+        let printed_dividers = openings.divider_ids();
+        let shows_title = |id| {
+            printed_dividers.contains(&id) && divider_artwork(layout, id, prepared_assets).is_none()
+        };
         let mut seen_dividers = HashSet::new();
         for node in nodes {
             for &(anc_id, anc) in text.dividers(node.id) {
-                if seen_dividers.insert((anc_id, anc)) {
+                if seen_dividers.insert(anc_id) {
                     scan.scan_str(anc, false);
-                    if !layout.divider_page_assets.contains_key(&anc_id)
+                    if shows_title(anc_id)
                         && let Some(ref mut hg) = heading_glyphs
                     {
                         hg.scan_str(fonts, anc);
@@ -577,7 +660,9 @@ pub(super) fn collect_content_warnings(
                 }
             }
         }
-        if layout.include_end_page && layout.end_page_asset.is_none() {
+        if layout.include_end_page
+            && page_artwork(layout.end_page_asset.as_ref(), prepared_assets).is_none()
+        {
             let end_lines = resolve_end_page_lines_for_work(work, book);
             scan.scan_str(&end_lines.title, false);
             if let Some(ref sub) = end_lines.subtitle {
@@ -636,12 +721,14 @@ pub(super) fn collect_content_warnings(
     }
     let mut out = scan.warnings;
     if has_body_family && scan.body_alpha_total > 0 && !scan.body_family_covered_any {
-        out.push(StructuredWarning::body_font_no_coverage(
-            body_family.to_string(),
-        ));
+        out.push(StructuredWarning::from(WarningDetail::BodyFontNoCoverage {
+            font_family: body_family.to_string(),
+        }));
     }
     if skipped_cursive_drop_cap {
-        out.push(StructuredWarning::drop_cap_cursive_skipped());
+        out.push(StructuredWarning::from(
+            WarningDetail::DropCapCursiveSkipped,
+        ));
     }
     // Emit an explicit informational note whenever small caps are synthesized because the chosen
     // loaded font lacks an OpenType `smcp` feature.
@@ -653,7 +740,9 @@ pub(super) fn collect_content_warnings(
                 .any(|f| f.eq_ignore_ascii_case(fam))
             {
                 drawn_sc_families.push(fam.to_string());
-                out.push(StructuredWarning::drawn_small_caps(fam.to_string()));
+                out.push(StructuredWarning::from(WarningDetail::DrawnSmallCaps {
+                    font_family: fam.to_string(),
+                }));
             }
         };
         let eff_heading_family = layout
@@ -683,19 +772,23 @@ pub(super) fn collect_content_warnings(
         && scan.rtl_letters >= 50
         && scan.rtl_letters > scan.ltr_letters.saturating_mul(4)
     {
-        out.push(StructuredWarning::body_script_direction_mismatch(
-            true,
-            scan.rtl_letters,
-            scan.ltr_letters,
+        out.push(StructuredWarning::from(
+            WarningDetail::BodyScriptDirectionMismatch {
+                rtl_text: true,
+                rtl_letters: scan.rtl_letters,
+                ltr_letters: scan.ltr_letters,
+            },
         ));
     } else if layout.text_direction == TextDirection::Rtl
         && scan.ltr_letters >= 50
         && scan.ltr_letters > scan.rtl_letters.saturating_mul(4)
     {
-        out.push(StructuredWarning::body_script_direction_mismatch(
-            false,
-            scan.rtl_letters,
-            scan.ltr_letters,
+        out.push(StructuredWarning::from(
+            WarningDetail::BodyScriptDirectionMismatch {
+                rtl_text: false,
+                rtl_letters: scan.rtl_letters,
+                ltr_letters: scan.ltr_letters,
+            },
         ));
     }
 
@@ -707,20 +800,24 @@ pub(super) fn collect_content_warnings(
         && layout.page_direction == PageDirection::Ltr
         && layout.text_direction == TextDirection::Ltr
     {
-        out.push(StructuredWarning::book_cjk_default_ltr(
-            eff_lang.to_string(),
-        ));
+        out.push(StructuredWarning::from(WarningDetail::BookCjkDefaultLtr {
+            lang: eff_lang.to_string(),
+        }));
     }
     if has_body_family && scan.uses_bold && !fonts.family_has_bold(body_family) {
-        out.push(StructuredWarning::font_missing_style_face(
-            body_family.to_string(),
-            false,
+        out.push(StructuredWarning::from(
+            WarningDetail::FontMissingStyleFace {
+                font_family: body_family.to_string(),
+                italic: false,
+            },
         ));
     }
     if has_body_family && scan.uses_italic && !fonts.family_has_italic(body_family) {
-        out.push(StructuredWarning::font_missing_style_face(
-            body_family.to_string(),
-            true,
+        out.push(StructuredWarning::from(
+            WarningDetail::FontMissingStyleFace {
+                font_family: body_family.to_string(),
+                italic: true,
+            },
         ));
     }
     if let Some(warning) = heading_glyphs.and_then(FamilyGlyphTracker::into_heading_warning) {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createStudioStore, type StudioStoreHandle } from '@/state/store/createStudioStore';
 import { applyOptimisticImposition } from '@/state/store/helpers';
-import { answerPrintCheck, createMockClient, makeFile } from '@/state/store/testHarness';
+import { answerPrintCheck, createMockClient, makeFile, makePreview } from '@/state/store/testHarness';
 import { SAMPLE_MANIFEST as M } from './manifest';
 import { latchRows, STEPS, type CheckContext, type StepId } from './steps';
 import { arrivalGuard } from './TutorialRuntime';
@@ -53,6 +53,46 @@ describe('tutorial step starters on a real store', () => {
 
     get().setActiveSpreadPage(3);
     expect(latchRows(step('spreads'), 0, get(), ctx)).toBe(1);
+  });
+
+  it('the spreads step leaves a fresh book on its opening, so the first Typeset shows the title page', async () => {
+    const { get, client } = await openBook();
+    const compile = vi.mocked(client.compileBook);
+    const answer = compile.getMockImplementation()!;
+    const chapters = [[1, 3], [2, 6]].map(([node_id, start_page]) => ({
+      node_id, title: `Chapter ${node_id}`, start_page, end_page: start_page + 2, page_span: 3,
+      trailing_lines: 20, trailing_fill_ratio: 0.8,
+    }));
+    compile.mockImplementation(async (...args) => {
+      const out = await answer(...args);
+      return { ...out, diagnostics: { ...out.diagnostics, chapters } };
+    });
+    await step('spreads').starter(get, M, always);
+    await get().compileActiveVolume();
+    expect(get().activeSpreadPage).toBe(1);
+
+    // A reader who turned to the first page did navigate, and Typeset follows the open chapter.
+    get().setActiveSpreadPage(1);
+    await get().compileActiveVolume();
+    expect(get().activeSpreadPage).toBe(3);
+  });
+
+  it('a return to the spreads step from Text drops the place read there, even with both counters at 1', async () => {
+    const { get, client } = await openBook();
+    vi.mocked(client.previewChapterSvg).mockImplementation(async (_, nodeId = 1) => ({
+      ...makePreview(nodeId), rendered_pages: 4, total_chapter_pages: 4, svgs: Array(4).fill('<svg></svg>'),
+    }));
+    await get().selectNode(1, false);
+    await vi.waitFor(() => expect(get().chapterPreview?.total_chapter_pages).toBe(4));
+    get().switchCanvasView('edit');
+    get().setTextReadingBlock(get().projectGen, 1, 1);
+    expect([get().activeSpreadPage, get().previewSpreadPage]).toEqual([1, 1]);
+
+    await step('spreads').starter(get, M, always);
+    const ctx: CheckContext = { starter: get(), manifest: M };
+    get().switchCanvasView('edit');
+    get().switchCanvasView('spread');
+    expect(latchRows(step('spreads'), 0, get(), ctx)).toBe(0);
   });
 
   it('the edit lesson opens the first chapter on the page even when entered from Text', async () => {

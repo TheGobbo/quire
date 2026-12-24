@@ -22,8 +22,9 @@ use thiserror::Error;
 
 use crate::error::{ErrorReason, SessionError};
 
-use crate::model::Work;
+use crate::model::{PageDirection, Work};
 use crate::pdf::is_pdf_bytes;
+use crate::warning_classify::{StructuredWarning, WarningDetail};
 
 use budget::{ImportContentBudget, ImportWarningLog};
 use zip_io::{
@@ -209,6 +210,16 @@ pub trait Importer: Send + Sync {
         let mut work = self.import_with_context(bytes, &mut ctx)?;
         work.attach_import_warnings(warnings);
         Ok(work)
+    }
+}
+
+/// Reports a source that binds right-to-left text on the left. A new book starts bound on the
+/// right all the same ([`Work::starts_right_to_left`]), in every format.
+pub fn report_binding_conflict(work: &Work, warnings: &mut ImportWarningLog) {
+    if work.starts_right_to_left() && work.source_page_direction == Some(PageDirection::Ltr) {
+        warnings.push_structured_summary(StructuredWarning::from(
+            WarningDetail::EpubRtlDirectionConflict,
+        ));
     }
 }
 

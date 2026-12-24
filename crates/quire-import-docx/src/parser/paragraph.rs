@@ -7,28 +7,25 @@ use quick_xml::events::{BytesStart, Event};
 use quire_core::edit::normalize_inlines as merge_inlines;
 use quire_core::importer::budget::format_bounded_display;
 use quire_core::importer::postprocess::{
-    collapse_title_ws, collapse_ws, is_text_scene_break, normalize_inlines as trim_inlines,
-    strip_leading_list_bullet,
+    collapse_title_ws, collapse_ws, has_ruby_or_footnote, is_text_scene_break,
+    normalize_inlines as trim_inlines, strip_leading_list_bullet,
 };
 use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{Block, Inline, TAB_STOP_COLUMNS, TextAlign};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
-use super::fields::{FieldKind, classify_field_instr, count_field, field_suppresses_output};
 use super::runs::{
-    count_non_footnote_inline_nodes, extract_omath_text, inlines_have_footnotes,
-    inlines_plain_text, inlines_plain_text_without_footnotes, parse_run,
+    count_non_footnote_inline_nodes, extract_omath_text, inlines_plain_text,
+    inlines_plain_text_without_footnotes, parse_run,
 };
 use super::{
-    AltContentFrame, DocxListInfo, DocxParseContext, ParsedItem, ParsedParagraph,
-    PendingDeletedMarkPara, flush_pending_deleted_mark_para, flush_pending_drop_cap,
-    handled_alt_counter, parse_sect_pr,
+    DocxListInfo, DocxParseContext, ParsedItem, ParsedParagraph, PendingDeletedMarkPara,
+    flush_pending_deleted_mark_para, flush_pending_drop_cap, parse_sect_pr,
 };
-use crate::opc::{
-    RelTarget, attr_value, attr_value_capped, attr_value_qualified, local_name, skip_subtree,
-};
+use crate::opc::{RelTarget, attr_id, attr_value, local_name, rel_id, skip_subtree};
 use crate::styles::{
-    MAX_STYLE_ID_BYTES, QuireStyle, RawParagraphProps, RawRunProps, apply_p_pr_tag,
+    MAX_STYLE_ID_BYTES, QuireStyle, RawParagraphProps, RawRunProps, ResolvedParagraphStyle,
+    apply_p_pr_tag,
 };
 
 fn heading_already_has_prefix(plain: &str, prefix: &str) -> bool {
@@ -66,32 +63,68 @@ fn heading_already_has_prefix(plain: &str, prefix: &str) -> bool {
 
 #[derive(Default)]
 pub(super) struct ParsedParaRaw {
-    style_id: Option<String>,
+    pub(super) style_id: Option<String>,
     direct_p_pr: RawParagraphProps,
     is_drop_cap: bool,
     has_vml_hr: bool,
     has_page_or_column_break: bool,
     para_mark_deleted: bool,
+    /// The paragraph belongs to a book layout around the manuscript, so it holds nothing here.
+    pub(super) is_generated: bool,
+    ends_section: bool,
     pub(super) inlines: Vec<Inline>,
     pub(super) images: Vec<Block>,
 }
 
+impl ParsedParaRaw {
+    /// Whether the paragraph holds anything but spaces and line breaks.
+    fn has_content(&self) -> bool {
+        !self.images.is_empty() || !inlines_plain_text(&self.inlines).trim().is_empty()
+    }
+}
+
+/// The list (`w:num`) that a paragraph is in and its level there, or `None` when it is in none.
+pub(super) fn list_level<R: Read + std::io::Seek>(
+    ctx: &DocxParseContext<'_, R>,
+    raw: &ParsedParaRaw,
+    style: &ResolvedParagraphStyle,
+) -> Option<(String, u8)> {
+    let direct = &raw.direct_p_pr;
+    let num_id = direct.num_id.as_ref().or(style.p_pr.num_id.as_ref())?;
+    if num_id == "0" {
+        return None;
+    }
+    let ilvl = direct
+        .ilvl
+        .or_else(|| {
+            ctx.numbering
+                .style_level(num_id, raw.style_id.as_deref(), ctx.styles)
+        })
+        .or(style.p_pr.ilvl)
+        .unwrap_or(0);
+    Some((num_id.clone(), ilvl))
+}
+
+/// Adds the paragraph to `items` and returns whether it gave the book anything. The length of
+/// `items` cannot tell: the paragraph may wait for the next one, join the one before it, or caption
+/// a picture, and an empty paragraph can release one that waited. A paragraph of spaces that waits
+/// gives nothing: its space only parts the words on either side.
 pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     reader: &mut Reader<&[u8]>,
     depth: &mut usize,
     ctx: &mut DocxParseContext<'_, R>,
     items: &mut Vec<ParsedItem>,
-) -> Result<(), ImportError> {
-    let started_suppressed = field_suppresses_output(&ctx.field_stack);
+) -> Result<bool, ImportError> {
+    let started_hidden = ctx.fields.hides();
     let mut raw = parse_raw_paragraph(reader, depth, ctx)?;
-    if (started_suppressed || field_suppresses_output(&ctx.field_stack))
-        && raw.inlines.is_empty()
-        && raw.images.is_empty()
-    {
-        return Ok(());
+    let resolved = ctx.styles.resolve_paragraph(raw.style_id.as_deref());
+    if raw.is_generated {
+        return Ok(false);
+    }
+    if (started_hidden || ctx.fields.hides()) && raw.inlines.is_empty() && raw.images.is_empty() {
+        return Ok(false);
     }
 
-    let resolved = ctx.styles.resolve_paragraph(raw.style_id.as_deref());
     let eff_p_pr: Cow<'_, RawParagraphProps> = if raw.direct_p_pr.is_empty() {
         Cow::Borrowed(&resolved.p_pr)
     } else {
@@ -107,12 +140,15 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
 
     let is_bidi = eff_p_pr.bidi.unwrap_or(false);
     let quire_style = resolved.quire_style;
-    if matches!(quire_style, Some(QuireStyle::SceneBreak)) && raw.images.is_empty() {
+    if matches!(quire_style, Some(QuireStyle::SceneBreak))
+        && raw.images.is_empty()
+        && !has_ruby_or_footnote(&raw.inlines)
+    {
         flush_pending_deleted_mark_para(ctx, items)?;
         flush_pending_drop_cap(ctx, items);
         ctx.content_budget.add_blocks(1)?;
         items.push(ParsedItem::SceneBreak);
-        return Ok(());
+        return Ok(true);
     }
     let direct_outline_lvl = raw.direct_p_pr.outline_lvl.filter(|&v| v <= 8);
 
@@ -162,16 +198,23 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             } else {
                 a
             };
-            (cleaned, false)
+            // A direct `w:jc` that departs from the alignment the style sets is the author's (a
+            // left paragraph in justified body text) and stays, however many paragraphs have one.
+            // Where the style sets none, or the same one, a direct start edge only restates the
+            // default, as some converters do on every paragraph, and
+            // `suppress_dominant_start_edge_alignment` decides for the whole document.
+            let overrides_style = a.is_some()
+                && raw.direct_p_pr.jc.is_some()
+                && resolved
+                    .p_pr
+                    .jc
+                    .is_some_and(|style_jc| style_jc.to_text_align(is_bidi) != a);
+            (cleaned, overrides_style)
         }
     };
 
-    let active_num_id = eff_p_pr
-        .num_id
-        .as_deref()
-        .filter(|id| !id.is_empty() && *id != "0");
-    let ilvl = eff_p_pr.ilvl.unwrap_or(0);
-    let is_list = !is_structural_heading && active_num_id.is_some();
+    let list_level = list_level(ctx, &raw, &resolved);
+    let is_list = !is_structural_heading && list_level.is_some();
     let is_code = resolved.is_code && !is_structural_heading && !is_list;
     let is_quote = !is_structural_heading
         && !is_list
@@ -198,11 +241,12 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
 
     if is_mergeable_plain_para {
         if let Some(mut pending) = ctx.pending_deleted_mark_para.take() {
+            let has_content = raw.has_content();
             pending.inlines.extend(std::mem::take(&mut raw.inlines));
             pending.images.extend(std::mem::take(&mut raw.images));
             if raw.para_mark_deleted {
                 ctx.pending_deleted_mark_para = Some(pending);
-                return Ok(());
+                return Ok(has_content);
             }
             raw.inlines = pending.inlines;
             raw.images = pending.images;
@@ -215,6 +259,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             }
             effective_is_quote = effective_is_quote || pending.is_quote;
         } else if raw.para_mark_deleted {
+            let has_content = raw.has_content();
             // Merge any held drop-cap into raw inlines before deferring for paragraph join.
             if let Some(mut dc) = ctx.pending_drop_cap.take() {
                 ctx.stats.drop_caps_flattened = ctx.stats.drop_caps_flattened.saturating_add(1);
@@ -229,7 +274,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
                 quire_style: effective_quire_style,
                 is_quote: effective_is_quote,
             });
-            return Ok(());
+            return Ok(has_content);
         }
     } else if !(raw.inlines.is_empty() && raw.images.is_empty() && raw.para_mark_deleted) {
         flush_pending_deleted_mark_para(ctx, items)?;
@@ -256,11 +301,14 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     let mut plain = collapse_title_ws(&inlines_plain_text_without_footnotes(&inlines));
 
     // Handle auto-numbered headings (`w:numPr` on heading paragraph or inherited from heading style).
+    // A heading deleted together with its mark is gone, and has no number.
+    let is_deleted = raw.para_mark_deleted && inlines.is_empty() && raw.images.is_empty();
     if is_structural_heading
-        && let Some(num_id) = active_num_id
-        && let Some(prefix) =
-            ctx.heading_tracker
-                .next_prefix(ctx.numbering, num_id, ilvl, plain.is_empty())
+        && !is_deleted
+        && let Some((num_id, ilvl)) = &list_level
+        && let Some(prefix) = ctx
+            .numbering_tracker
+            .heading_prefix(ctx.numbering, num_id, *ilvl)
     {
         if plain.is_empty() {
             if inlines.is_empty() {
@@ -283,7 +331,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     if raw.is_drop_cap && !inlines.is_empty() && raw.images.is_empty() && !is_structural_heading {
         flush_pending_drop_cap(ctx, items);
         ctx.pending_drop_cap = Some(inlines);
-        return Ok(());
+        return Ok(true);
     }
 
     // Horizontal-rule scene break (`w:pBdr/w:bottom` or `w:pBdr/w:top` or `<v:rect o:hr="t"/>`) on empty paragraph.
@@ -293,7 +341,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             flush_pending_drop_cap(ctx, items);
             ctx.content_budget.add_blocks(1)?;
             items.push(ParsedItem::SceneBreak);
-            return Ok(());
+            return Ok(true);
         }
         // Keep non-deleted empty headings (`Heading 1..6` and `Quire*` container/leaf styles)
         // so the shared Outline IR enforces pure local chapter/subheading rules and preserves
@@ -305,9 +353,21 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             );
         // An empty code paragraph is a blank line of the code block it sits in.
         if !(keep_empty_heading || is_code) || raw.para_mark_deleted {
-            return Ok(());
+            return Ok(false);
         }
     }
+
+    // The book keeps the paragraph from here on, so one in a list has its number, also as a picture
+    // or a caption, which do not show it.
+    let list_info = list_level
+        .filter(|_| is_list)
+        .map(|(num_id, ilvl)| DocxListInfo {
+            number: ctx
+                .numbering_tracker
+                .list_number(ctx.numbering, &num_id, ilvl),
+            num_id,
+            ilvl,
+        });
 
     // Images-only paragraph (no text): emit `Block::Image`s cleanly so following `Caption` attaches.
     if inlines.is_empty() && !raw.images.is_empty() {
@@ -316,7 +376,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             ctx.content_budget.add_blocks(1)?;
             items.push(ParsedItem::Image(img));
         }
-        return Ok(());
+        return Ok(true);
     }
 
     // Non-empty text paragraph: check Caption attachment to an immediately preceding uncaptioned Image.
@@ -333,7 +393,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             && caption.is_none()
         {
             *caption = Some(collapse_title_ws(&inlines_plain_text(&inlines)));
-            return Ok(());
+            return Ok(true);
         }
     }
 
@@ -362,12 +422,12 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         && !resolved.is_caption
         && !matches!(effective_quire_style, Some(QuireStyle::LiteralParagraph))
         && raw.images.is_empty()
-        && !inlines_have_footnotes(&inlines)
         && is_text_scene_break(&plain)
+        && !has_ruby_or_footnote(&inlines)
     {
         ctx.content_budget.add_blocks(1)?;
         items.push(ParsedItem::SceneBreak);
-        return Ok(());
+        return Ok(true);
     }
 
     // Track paragraph bidi counts on body prose for RTL document detection.
@@ -379,28 +439,15 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         }
     }
 
-    let list_info = if is_list {
-        let num_id = active_num_id.unwrap().to_string();
-        if ilvl > 0 {
+    if let Some(info) = &list_info {
+        if info.ilvl > 0 {
             ctx.stats.nested_lists_flattened = ctx.stats.nested_lists_flattened.saturating_add(1);
         }
         if !matches!(effective_quire_style, Some(QuireStyle::LiteralListItem)) {
             strip_leading_list_bullet(&mut inlines);
         }
         plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
-        let (ordered, initial_start, list_style, restart_threshold) =
-            ctx.numbering.list_level_spec(&num_id, ilvl);
-        Some(DocxListInfo {
-            num_id,
-            ilvl,
-            ordered,
-            initial_start,
-            list_style,
-            restart_threshold,
-        })
-    } else {
-        None
-    };
+    }
 
     ctx.content_budget.add_blocks(1)?;
     // Footnote references are already billed pre-clone in `parse_run`; bill only
@@ -436,7 +483,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         ctx.content_budget.add_blocks(1)?;
         items.push(ParsedItem::Image(img));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Counts tab characters stored in non-footnote inline text so code-paragraph tab expansion
@@ -471,7 +518,6 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
     let mut in_p_pr_r_pr = false;
     let mut in_num_pr = false;
     let mut in_p_bdr = false;
-    let mut alt_stack: Vec<AltContentFrame> = Vec::new();
     let styles = ctx.styles;
     let mut cached_para_run_ctx: Option<(Cow<'_, RawRunProps>, bool)> = None;
 
@@ -499,12 +545,12 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                         b"rPr" => in_p_pr_r_pr = true,
                         b"del" if in_p_pr_r_pr => {
                             out.para_mark_deleted = true;
-                            ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
                             skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                         }
                         b"numPr" => in_num_pr = true,
                         b"pBdr" => in_p_bdr = true,
                         b"sectPr" => {
+                            apply_para_prop_tag(&e, in_num_pr, in_p_bdr, &mut out)?;
                             parse_sect_pr(
                                 reader,
                                 depth,
@@ -585,46 +631,37 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                         )?;
                     }
                     b"del" | b"moveFrom" => {
-                        ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
+                        ctx.fields.report_deletion(ctx.stats);
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                     }
                     b"ins" | b"moveTo" => {
-                        ctx.stats.track_insertions = ctx.stats.track_insertions.saturating_add(1);
+                        (ctx.fields).report(ctx.stats, |markup| markup.insertions += 1);
                     }
                     b"hyperlink" => {
-                        if let Some(rid) = attr_value_qualified(&e, Some(b"r"), b"id")?
+                        if let Some(rid) = rel_id(&e, &[b"r:id"])?
                             && let Some(rel) = ctx.rels.by_id.get(&rid)
                             && matches!(rel.target, RelTarget::External(_))
                         {
-                            ctx.stats.links_stripped = ctx.stats.links_stripped.saturating_add(1);
+                            (ctx.fields).report(ctx.stats, |markup| markup.links += 1);
                         }
                     }
-                    b"dir" => {
-                        if let Some(val) = attr_value(&e, b"val")?
-                            && val.eq_ignore_ascii_case("rtl")
-                        {
-                            ctx.stats.dir_rtl_seen = true;
-                        }
-                    }
-                    b"bdo" => {
-                        ctx.stats.bidi_overrides_flattened =
-                            ctx.stats.bidi_overrides_flattened.saturating_add(1);
-                        if let Some(val) = attr_value(&e, b"val")?
-                            && val.eq_ignore_ascii_case("rtl")
-                        {
-                            ctx.stats.dir_rtl_seen = true;
-                        }
+                    b"dir" | b"bdo" => {
+                        let is_rtl = attr_value(&e, b"val")?
+                            .is_some_and(|val| val.eq_ignore_ascii_case("rtl"));
+                        ctx.fields.report(ctx.stats, |markup| {
+                            markup.has_rtl |= is_rtl;
+                            markup.bidi_overrides += usize::from(loc == b"bdo");
+                        });
                     }
                     b"fldSimple" => {
                         let instr = attr_value(&e, b"instr")?.unwrap_or_default();
-                        let kind = classify_field_instr(&instr);
-                        count_field(kind, ctx.stats);
-                        if kind == FieldKind::Drop {
+                        if ctx.fields.omits_simple_field(&instr, ctx.stats) {
                             skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                         }
                     }
                     b"oMathPara" | b"oMath" => {
-                        if !field_suppresses_output(&ctx.field_stack) {
+                        ctx.fields.meet_element(loc, ctx.stats);
+                        if !ctx.fields.hides() {
                             let eq_text = extract_omath_text(
                                 reader,
                                 depth,
@@ -640,25 +677,12 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                             skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                         }
                     }
-                    b"AlternateContent" => {
-                        alt_stack.push(AltContentFrame {
-                            in_choice: false,
-                            choice_start_images: out.images.len(),
-                            choice_start_inlines: out.inlines.len(),
-                            choice_start_handled: handled_alt_counter(ctx.stats),
-                            choice_yielded: false,
-                        });
-                    }
-                    b"Choice" => {
-                        if let Some(frame) = alt_stack.last_mut() {
-                            frame.in_choice = true;
-                            frame.choice_start_images = out.images.len();
-                            frame.choice_start_inlines = out.inlines.len();
-                            frame.choice_start_handled = handled_alt_counter(ctx.stats);
-                        }
-                    }
-                    b"Fallback" if alt_stack.last().is_some_and(|f| f.choice_yielded) => {
+                    b"AlternateContent" => ctx.open_alternate(*depth),
+                    b"Choice" | b"Fallback" if ctx.branch_is_superseded(*depth) => {
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
+                    }
+                    b"Choice" | b"Fallback" => {
+                        ctx.open_branch(*depth, out.images.len() + out.inlines.len());
                     }
                     // Transparent wrappers (`w:sdt`, `w:sdtContent`, `w:smartTag`, `w:customXml`, etc.)
                     _ => {}
@@ -677,12 +701,11 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                 ctx.content_budget.add_xml_element()?;
                 if in_p_pr && in_p_pr_r_pr && local_name(e.name().into_inner()) == b"del" {
                     out.para_mark_deleted = true;
-                    ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
                 } else if in_p_pr && !in_p_pr_r_pr {
                     apply_para_prop_tag(&e, in_num_pr, in_p_bdr, &mut out)?;
                 } else if !in_p_pr && local_name(e.name().into_inner()) == b"fldSimple" {
                     let instr = attr_value(&e, b"instr")?.unwrap_or_default();
-                    count_field(classify_field_instr(&instr), ctx.stats);
+                    ctx.fields.omits_simple_field(&instr, ctx.stats);
                 }
             }
             Ok(Event::End(e)) => {
@@ -698,25 +721,21 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                             in_p_pr_r_pr = false;
                             in_num_pr = false;
                             in_p_bdr = false;
+                            if let Some(id) = &out.style_id {
+                                ctx.fields.start_runs(ctx.styles.paragraph_kind(id));
+                            }
+                            if out.para_mark_deleted {
+                                (ctx.fields).report(ctx.stats, |markup| markup.deletions += 1);
+                            }
                         }
                         _ => {}
                     }
                 } else {
                     match loc {
-                        b"Choice" => {
-                            if let Some(frame) = alt_stack.last_mut() {
-                                frame.in_choice = false;
-                                if out.images.len() > frame.choice_start_images
-                                    || out.inlines.len() > frame.choice_start_inlines
-                                    || handled_alt_counter(ctx.stats) > frame.choice_start_handled
-                                {
-                                    frame.choice_yielded = true;
-                                }
-                            }
+                        b"Choice" | b"Fallback" => {
+                            ctx.close_branch(*depth + 1, out.images.len() + out.inlines.len());
                         }
-                        b"AlternateContent" => {
-                            alt_stack.pop();
-                        }
+                        b"AlternateContent" => ctx.close_alternate(*depth + 1),
                         _ => {}
                     }
                 }
@@ -734,6 +753,9 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
             _ => {}
         }
     }
+    let style = ctx.styles.resolve_paragraph(out.style_id.as_deref());
+    out.is_generated =
+        (ctx.fields).end_paragraph(out.has_content(), &style, out.ends_section, ctx.stats);
     Ok(out)
 }
 
@@ -745,9 +767,7 @@ fn apply_para_prop_tag(
 ) -> Result<(), ImportError> {
     match local_name(e.name().into_inner()) {
         b"pStyle" => {
-            if let Some(v) = attr_value_capped(e, b"val", MAX_STYLE_ID_BYTES)?
-                && !v.is_empty()
-            {
+            if let Some(v) = attr_id(e, b"val", MAX_STYLE_ID_BYTES)? {
                 out.style_id = Some(v);
             }
         }
@@ -758,6 +778,7 @@ fn apply_para_prop_tag(
                 out.is_drop_cap = true;
             }
         }
+        b"sectPr" => out.ends_section = true,
         _ => apply_p_pr_tag(e, in_num_pr, in_p_bdr, &mut out.direct_p_pr)?,
     }
     Ok(())

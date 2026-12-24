@@ -14,7 +14,7 @@ import styles from '@/components/studio.module.css';
 import { BookFileInput } from '@/features/BookFileInput';
 import { TutorialToggle } from '@/features/tutorial/TutorialToggle';
 import { type MessageKey, useI18n } from '@/i18n';
-import { selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
+import { selectCurrentSheets, suspendedModalsOf } from '@/state/store/helpers';
 import { ribbonTabEnabled } from '@/state/store/ribbonTabs';
 import { type RibbonTabId, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { ChevronDown, ChevronUp, FileEdit, FolderOpen, Printer, Type } from '@/ui/icons';
@@ -117,7 +117,7 @@ export function Ribbon() {
     compileState: s.compileState,
     typographyPending: s.typographyPending,
     bookOptionsMounted:
-      s.activeModal?.kind === 'bookOptions' || suspendedModalOf(s) === 'bookOptions',
+      s.activeModal?.kind === 'bookOptions' || suspendedModalsOf(s).includes('bookOptions'),
     pagePaperMounted: s.activeModal?.kind === 'pagePaper',
     imposeOptionsMounted: s.activeModal?.kind === 'imposeOptions',
     structureDialog:
@@ -411,7 +411,7 @@ export function Ribbon() {
             <QTabsPanel value="design">
               <DesignTab fontFamilies={fontFamilies} />
             </QTabsPanel>
-            <QTabsPanel value="print">
+            <QTabsPanel value="print" className={styles.compactCommands}>
               <PrintTab />
             </QTabsPanel>
             <button

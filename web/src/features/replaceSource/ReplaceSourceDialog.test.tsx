@@ -106,9 +106,20 @@ async function mountDialog(client: ReturnType<typeof createMockClient>) {
   };
 }
 
-describe('ReplaceSourceDialog stage-scoped discard', () => {
+describe('ReplaceSourceDialog file selection and stage cleanup', () => {
   afterEach(() => {
     document.body.innerHTML = '';
+  });
+
+  it('offers both plain Markdown and exported Markdown image bundles in the picker', async () => {
+    const { renderDialog, dispose } = await mountDialog(createMockClient());
+    try {
+      renderDialog(true);
+      const input = document.querySelector<HTMLInputElement>('[data-testid="replace-source-input"]');
+      expect(input?.accept.split(',')).toEqual(expect.arrayContaining(['.md', '.zip']));
+    } finally {
+      dispose();
+    }
   });
 
   it.each(['empty', 'pending', 'ready'])(

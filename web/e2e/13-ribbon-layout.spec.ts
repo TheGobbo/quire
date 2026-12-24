@@ -1,18 +1,20 @@
 import { readFileSync } from 'node:fs';
 import { SUPPORTED_LOCALES } from '../src/i18n/registry';
 import { expect, type Locator, type Page, test } from './test';
-import { buildSampleEpub, buildZip, extractZipEntries } from './fixtures';
+import { buildSampleEpub, buildSamplePdf, buildZip, extractZipEntries } from './fixtures';
 import {
   chooseExport,
   closeTutorialGuide,
   dismissVisibleNotices,
   downloadCalibrationSheet,
   importEpubFromWelcome,
+  importPdfFromWelcome,
   openOptionsSection,
   openPagePaper,
   openStudio,
   openTab,
   readDownloadBuffer,
+  settleRibbon,
   showSignaturesView,
   startTutorialFromWelcome,
 } from './helpers';
@@ -72,8 +74,8 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
       }
       return px;
     };
-    // Only File and Manuscript use compact widths. A tab's own CSS cannot redefine its expected width.
-    const compactTab = (tabId === 'file' || tabId === 'manuscript') && matchMedia('(max-width: 1180px)').matches;
+    // Every tab but Design uses compact widths. A tab's own CSS cannot redefine its expected width.
+    const compactTab = tabId !== 'design' && matchMedia('(max-width: 1180px)').matches;
     const btnW = readTokenPx(compactTab ? '--q-ribbon-btn-w-compact' : '--q-ribbon-btn-w');
     const btnWWide = readTokenPx(compactTab ? '--q-ribbon-btn-w-compact-wide' : '--q-ribbon-btn-w-wide');
     const commands = [
@@ -523,10 +525,6 @@ async function pinnedClearOfTrack(page: Page, tab: string) {
   });
 }
 
-const settleRibbon = (page: Page) => page.evaluate(() => new Promise<void>((resolve) =>
-  requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-));
-
 for (const locale of ALL_LOCALES) {
   test.describe(`touch ribbon with larger text in ${locale}`, () => {
     test.use({ locale, hasTouch: true });
@@ -601,36 +599,93 @@ test.describe('focus in the touch ribbon', () => {
       has: page.locator('[data-q-slot="ribbon-label"]'),
     }).all();
     await expect(panel.locator('[data-q-slot="ribbon-scroll-next"]')).toBeVisible();
-    await commands[0].focus();
+    const [paper, signatures, ...rest] = commands;
+    await expect(paper).toHaveAttribute('data-testid', 'ribbon-impose-page-paper');
+    await expect(signatures).toHaveAttribute('data-testid', 'ribbon-signatures-map');
+    const checkedSegment = (id: string) => panel.getByTestId(id).locator('[aria-checked="true"]');
+    const stops = [
+      paper,
+      panel.getByTestId('select-sheet-preset'),
+      checkedSegment('sheet-orientation-control'),
+      panel.getByTestId('select-impose-format'),
+      panel.getByTestId('select-duplex-mode'),
+      checkedSegment('select-flip-edge'),
+      panel.getByTestId('ribbon-printer-options'),
+      signatures,
+      ...rest,
+    ];
+    await paper.focus();
     for (const key of ['Tab', 'Shift+Tab']) {
-      for (const command of commands.slice(1)) {
+      for (const stop of stops.slice(1)) {
         await page.keyboard.press(key);
-        await expect(command).toBeFocused();
-        await expect(command.locator('[data-q-slot="ribbon-label"]')).toBeInViewport({ ratio: 1 });
+        await expect(stop).toBeFocused();
+        if (commands.includes(stop)) {
+          await expect(stop.locator('[data-q-slot="ribbon-label"]')).toBeInViewport({ ratio: 1 });
+        }
+        if (stop === signatures && key === 'Tab') {
+          await page.keyboard.press('Enter');
+          await expect(page.getByTestId('signatures-dialog')).toBeVisible();
+          await page.keyboard.press('Escape');
+          await expect(signatures).toBeFocused();
+        }
       }
-      commands.reverse();
+      stops.reverse();
     }
-    // The first labelled command, Binding's Signatures, has the focus again.
-    await expect(commands[0]).toHaveAttribute('data-testid', 'ribbon-signatures-map');
     await page.keyboard.press('Enter');
-    await expect(page.getByTestId('signatures-dialog')).toBeVisible();
+    await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
   });
 
-  test('a tablet opens Page & Paper and Printer & duplex from 36x24 launchers that leave the Print ribbon its width', async ({ page }) => {
+  test('a touch tablet scrolls a custom sheet with the longest Portuguese fold name clear of pinned output', async ({ page }) => {
+    const catalog = CATALOGS['pt-BR'];
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'pt-BR'));
+    await openTutorial(page, { width: 1024, height: 768 });
+    const panel = page.getByTestId('ribbon-panel-print');
+    await page.getByTestId('ribbon-tab-print').tap();
+    await panel.getByTestId('select-sheet-preset').tap();
+    await page.getByRole('option', { name: catalog['common.customMm'] }).tap();
+    await expect(panel.getByTestId('input-sheet-height')).toBeVisible();
+    const fold = panel.getByTestId('select-impose-format');
+    await fold.tap();
+    await page.getByRole('option', { name: catalog['impose.formatSextodecimoShort'] }).tap();
+    await expect(fold).toContainText(catalog['impose.formatSextodecimoShort']);
+    await settleRibbon(page);
+
+    const track = panel.locator('[data-q-slot="ribbon-track"]');
+    const output = panel.getByTestId('ribbon-impose-download');
+    for (const id of ['input-sheet-width', 'input-sheet-height']) {
+      const field = panel.locator('[data-q-slot="number-input"]').filter({ has: page.getByTestId(id) });
+      await expect(field).toBeInViewport({ ratio: 1 });
+    }
+    await expect(fold).toBeInViewport({ ratio: 1 });
+    await expect(output).toBeInViewport({ ratio: 1 });
+    await expectCleanBars(page, 'Portuguese touch sheet');
+    await panel.locator('[data-q-slot="ribbon-scroll-next"]').tap();
+    await settledRibbon(track);
+    await expect(panel.getByTestId('ribbon-impose-options')).toBeInViewport({ ratio: 1 });
+    await expect(output).toBeInViewport({ ratio: 1 });
+    await expectCleanBars(page, 'Portuguese touch binding');
+    await panel.locator('[data-q-slot="ribbon-scroll-prev"]').tap();
+    await expect.poll(() => track.evaluate((el) => el.scrollLeft)).toBe(0);
+    await expect(panel.getByTestId('ribbon-impose-page-paper')).toBeInViewport({ ratio: 1 });
+  });
+
+  test('a tablet opens Page & Paper from a full command and Printer & duplex from a 36x24 launcher, and the Print ribbon fits', async ({ page }) => {
     await openTutorial(page, { width: 1024, height: 768 });
     await page.getByTestId('ribbon-tab-print').tap();
     await settleRibbon(page);
-    const launchers = ['ribbon-impose-page-paper', 'ribbon-printer-options'] as const;
     for (const custom of [false, true]) {
       if (custom) {
         await page.getByTestId('select-sheet-preset').tap();
         await page.getByRole('option', { name: 'Custom (mm)' }).tap();
         await expect(page.getByTestId('input-sheet-width')).toBeVisible();
       }
-      for (const launcher of launchers) {
-        const box = (await page.getByTestId(launcher).boundingBox())!;
-        expect(box.width, `${launcher}, custom ${custom}: width`).toBeGreaterThanOrEqual(36);
-        expect(box.height, `${launcher}, custom ${custom}: height`).toBeGreaterThanOrEqual(24);
+      for (const [control, width, height] of [
+        ['ribbon-impose-page-paper', 44, 44],
+        ['ribbon-printer-options', 36, 24],
+      ] as const) {
+        const box = (await page.getByTestId(control).boundingBox())!;
+        expect(box.width, `${control}, custom ${custom}: width`).toBeGreaterThanOrEqual(width);
+        expect(box.height, `${control}, custom ${custom}: height`).toBeGreaterThanOrEqual(height);
       }
       expect((await measureTab(page, 'print')).overflow, `custom ${custom}: track`).toBe(0);
       await expectCleanBars(page, `touch impose, custom ${custom}`);
@@ -734,6 +789,60 @@ for (const locale of ALL_LOCALES) {
   });
 }
 
+// For imported PDFs, the Design tab is disabled. Print must still offer Page & Paper,
+// even with the longest fold name and a custom sheet's fields.
+for (const locale of ALL_LOCALES) {
+  test.describe(`Print ribbon in ${locale}`, () => {
+    test.use({ locale });
+
+    test('leads with Page & Paper and fits every command, for a manuscript and for a PDF', async ({ page }) => {
+      const id = (key: string) => page.getByTestId(key);
+      const cat = CATALOGS[locale];
+      const arrows = id('ribbon-panel-print').locator('[data-q-slot^="ribbon-scroll-"]');
+      for (const source of ['manuscript', 'pdf'] as const) {
+        const title = `Ribbon fit, ${source}`;
+        await openStudio(page, { width: 1366, height: 768 });
+        if (source === 'pdf') {
+          await importPdfFromWelcome(page, 'book.pdf', buildSamplePdf({ pages: 16, title }), title);
+          await expect(id('ribbon-tab-design')).toBeDisabled();
+        } else {
+          await importEpubFromWelcome(page, 'book.epub', buildSampleEpub({ title, chapters: 1 }), title);
+        }
+        await openTab(page, 'print');
+        const expectFit = async (sheet: string) => {
+          for (const width of [1366, 1024]) {
+            await page.setViewportSize({ width, height: 768 });
+            await settleRibbon(page);
+            const where = `${locale} ${source} ${sheet} at ${width}px`;
+            const { commands, overflow } = await measureTab(page, 'print');
+            expect(commands[0].id, `${where}: first command`).toBe('ribbon-impose-page-paper');
+            for (const command of commands) {
+              expect(command.clipped, `${where} ${command.id}: label not clipped`).toBe(false);
+              expect(command.lines, `${where} ${command.id}: label within two lines`).toBeLessThanOrEqual(2);
+            }
+            expect(overflow, `${where}: no horizontal scroll`).toBeLessThanOrEqual(0);
+            await expect(arrows, `${where}: no scroll arrows`).toHaveCount(0);
+            await expectCleanBars(page, where);
+          }
+        };
+        await expectFit('A4');
+        await expectCustomSheetRow(page, cat['common.customMm']);
+        await expectFit('custom');
+        await id('select-impose-format').click();
+        await page.getByRole('option', { name: cat['impose.formatSextodecimoShort'] }).click();
+        await expect(id('select-impose-format')).toContainText(cat['impose.formatSextodecimoShort']);
+        await expectFit('custom sextodecimo');
+
+        await id('ribbon-impose-page-paper').click();
+        await expect(id('page-paper-dialog')).toBeVisible();
+        await expect(id('ribbon-tab-print')).toHaveAttribute('aria-selected', 'true');
+        await id('page-paper-close').click();
+        await expect(id('page-paper-dialog')).toBeHidden();
+      }
+    });
+  });
+}
+
 /** The Manuscript ribbon's groups by their commands: book-wide commands only, two or more a group. */
 const MANUSCRIPT_GROUPS = [
   ['ribbon-split-books', 'ribbon-exclude-boilerplate'],
@@ -747,7 +856,10 @@ for (const locale of ALL_LOCALES) {
 
     test('keeps its book-wide groups whole and unobstructed on desktop and the phone sheet', async ({
       page,
+      runtimeErrors,
     }) => {
+      // Local Native answers the bad pattern with HTTP 400, which Chrome logs.
+      runtimeErrors.allow(/status of 400 \(Bad Request\) \(\S+\/api\/replace-text\)$/);
       await openTutorial(page, { width: 1366, height: 768 });
       const sheet = page.getByTestId('phone-ribbon-sheet');
       for (const viewport of [
@@ -790,19 +902,46 @@ for (const locale of ALL_LOCALES) {
         }
         const find = page.getByTestId('ribbon-find');
         const options = page.getByTestId('ribbon-find-options');
+        const prev = page.getByTestId('ribbon-find-prev');
+        const count = page.getByTestId('ribbon-find-count');
         const next = page.getByTestId('ribbon-find-next');
-        const resting = await next.boundingBox();
+        const replace = page.getByTestId('ribbon-find-replace');
+        const restingPrev = (await prev.boundingBox())!;
+        const restingReplace = (await replace.boundingBox())!;
+        const restingOptions = (await options.boundingBox())!;
         await find.fill('the');
         await expect(next).toBeEnabled();
-        expect(await next.boundingBox(), where).toEqual(resting);
+        // `< 1 of N >` stays compactly grouped on the left while Replace and Aa.* stay pinned right.
+        expect(await prev.boundingBox(), `${where}: prev stays put`).toEqual(restingPrev);
+        expect(await replace.boundingBox(), `${where}: replace stays put`).toEqual(restingReplace);
+        expect(await options.boundingBox(), `${where}: options stays put`).toEqual(restingOptions);
+        const countBox = (await count.boundingBox())!;
+        const nextBox = (await next.boundingBox())!;
+        expect(countBox.x, `${where}: count sits right after prev`).toBeGreaterThanOrEqual(restingPrev.x + restingPrev.width);
+        expect(nextBox.x - (countBox.x + countBox.width), `${where}: next hugs count tightly`).toBeLessThanOrEqual(8);
+        expect(nextBox.x + nextBox.width, `${where}: stepper stays left of replace`).toBeLessThan(restingReplace.x);
         await expectCleanBars(page, where);
         await options.click();
         await expect(page.getByTestId('ribbon-find-reset-options')).toBeVisible();
         await settleRibbon(page);
         await expectCleanBars(page, where);
+        await page.getByRole('checkbox', { name: CATALOGS[locale]['edit.regex'], exact: true }).click();
         await page.keyboard.press('Escape');
         await expect(options).toBeFocused();
         await expect(find).toHaveValue('the');
+        // A pattern cut short names its fault, whole, in the stepper's place. Nothing else moves.
+        const resting = await panel.boundingBox();
+        await find.fill('(');
+        await expect(count).toHaveText(CATALOGS[locale]['edit.patternFault']);
+        expect(await count.evaluate((el) => el.scrollWidth - el.clientWidth), `${where}: fault cut`).toBeLessThanOrEqual(0);
+        expect(await panel.boundingBox(), `${where}: ribbon keeps its size`).toEqual(resting);
+        expect(await replace.boundingBox(), `${where}: replace stays put`).toEqual(restingReplace);
+        expect(await options.boundingBox(), `${where}: options stays put`).toEqual(restingOptions);
+        await expectCleanBars(page, where);
+        await options.click();
+        await page.getByTestId('ribbon-find-reset-options').click();
+        await page.keyboard.press('Escape');
+        await expect(options).toBeFocused();
         await page.getByTestId('ribbon-find-clear').click();
         await expect(find).toBeFocused();
         await expect(find).toHaveValue('');
@@ -853,11 +992,11 @@ for (const locale of ['pt-BR', 'es', 'fr', 'de'] as const) {
         ).toBeLessThanOrEqual(0);
         await expect(page.getByTestId('ribbon-signatures-map')).toBeInViewport({ ratio: 1 });
       }
-      // Page & Paper opens from the Sheet group's label row, which costs the track no width.
-      const launcher = page.getByTestId('ribbon-impose-page-paper');
-      await expect(launcher).toBeInViewport({ ratio: 1 });
-      await expect(launcher).toHaveAccessibleName(cat['typeset.pagePaper']);
-      await launcher.click();
+      // Page & Paper leads the Sheet group, and is named by its label without the line break.
+      const pagePaper = page.getByTestId('ribbon-impose-page-paper');
+      await expect(pagePaper).toBeInViewport({ ratio: 1 });
+      await expect(pagePaper).toHaveAccessibleName(cat['typeset.pagePaper']);
+      await pagePaper.click();
       const paper = page.getByTestId('page-paper-dialog');
       await expect(paper).toBeVisible();
       expect((await auditLayout(page)).clippedControls, 'page & paper: clipped controls').toEqual([]);

@@ -573,14 +573,13 @@ test('focus-visible rings never clip on the sheet orientation pair and the Impos
   for (const id of ['sheet-orientation-portrait', 'sheet-orientation-landscape']) {
     await expectUnclippedFocusRing(page, page.getByTestId(id), `ribbon ${id}`);
   }
-  // Group launchers are 14px tall: each ring clears its icon and stands out on the ribbon.
-  for (const [testId, name] of [
-    ['ribbon-impose-page-paper', 'Page & Paper launcher'],
+  for (const [id, name] of [
+    ['ribbon-impose-page-paper', 'Page & Paper'],
     ['ribbon-printer-options', 'Printer & duplex launcher'],
   ] as const) {
-    const launcher = page.getByTestId(testId);
-    const ring = await expectUnclippedFocusRing(page, launcher, name);
-    const fit = await launcher.evaluate((el, offset) => {
+    const control = page.getByTestId(id);
+    const ring = await expectUnclippedFocusRing(page, control, name);
+    const fit = await control.evaluate((el, offset) => {
       const box = el.getBoundingClientRect();
       const icon = el.querySelector('svg')!.getBoundingClientRect();
       let bg = 'rgba(0, 0, 0, 0)';
@@ -594,8 +593,8 @@ test('focus-visible rings never clip on the sheet orientation pair and the Impos
         bg,
       };
     }, ring.outlineOffset);
-    expect(fit.clear, `${name}: ring clears its icon`).toBe(true);
-    expect(ring.outlineColor, `${name}: ring differs from the ribbon`).not.toBe(fit.bg);
+    expect(fit.clear, `${name} ring clears its icon`).toBe(true);
+    expect(ring.outlineColor, `${name} ring differs from the ribbon`).not.toBe(fit.bg);
   }
 
   await page.getByTestId('ribbon-impose-options').click();

@@ -80,7 +80,7 @@ use super::tags::{
     Close, PARA_SCOPE, STYLES, Tag, TagSet, ascii_lowercase, element_marks, is_pruned_element, mark,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct NodeId(u32);
 
 pub(super) const ROOT: NodeId = NodeId(0);
@@ -423,7 +423,7 @@ impl Dom {
 
 /// A document's tree and, when the XML was malformed past recovery, the parse error that the
 /// import reports for it. The tree then holds what came before the error.
-pub(super) struct Built {
+pub(crate) struct Built {
     pub(super) dom: Dom,
     pub(super) error: Option<String>,
     /// Number of times formatting closed across a block boundary was reopened as copies.

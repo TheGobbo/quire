@@ -307,8 +307,12 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                 const isMatched = entry.status === 'matched' && Boolean(entry.matched_asset_id);
                 const checked = isMatched && selectedIds.has(entry.matched_asset_id!);
                 const hasDecoded = entry.status === 'matched' || entry.status === 'unchanged';
-                const before = hasDecoded ? reviewBadge(entry.dpi_before, entry.severity_before, t) : null;
-                const after = isMatched ? reviewBadge(entry.dpi_after, entry.severity_after, t) : null;
+                const dpi = selection.dpiOf(entry);
+                const before = hasDecoded ? reviewBadge(dpi.dpi_before, dpi.severity_before, t) : null;
+                const after = isMatched ? reviewBadge(dpi.dpi_after, dpi.severity_after, t) : null;
+                // A repaired plate can end the only use of an ornament, or a broken one begin it.
+                const notPrinted = isMatched && (before || after) &&
+                  <QBadge tone="neutral">{t('pageDesign.notPrinted')}</QBadge>;
                 const target = targetName(entry);
                 const pair = entry.matched_asset_id ? `${entry.filename} → ${entry.matched_asset_id}` : entry.filename;
                 const meta = entry.review_target && !checked
@@ -364,9 +368,13 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                         : ''}
                     </span>
                     <span role="gridcell" className={styles.raDpiCell}>
-                      {before?.label}
-                      {before && after && <span className={styles.raArrowCell} aria-hidden="true">→</span>}
-                      {after?.label}
+                      {before?.label ?? notPrinted}
+                      {notPrinted && (
+                        <>
+                          <span className={styles.raArrowCell} aria-hidden="true">→</span>
+                          {after?.label ?? notPrinted}
+                        </>
+                      )}
                     </span>
                     <span role="gridcell" className={`${styles.raMetaCell} ${styles.raRightCol} q-mono`}>
                       {entry.size_bytes < 1024

@@ -18,6 +18,7 @@ export interface SettingsDialogValues {
   locale: string;
   memoryProfile: MemoryProfile;
   compileLimit: SettingsCompileLimit;
+  autoCheckUpdates: boolean;
   mcpProvider: SettingsMcpProvider;
 }
 
@@ -41,6 +42,7 @@ export interface SettingsDialogBuilderContext {
   isNative: boolean;
   customThemeCssPresent: boolean;
   renderAccent: () => ReactNode;
+  openFormatGuide: () => void;
   renderRuntime: () => ReactNode;
   renderCustomTheme: () => ReactNode;
   renderMcpActions: (values: SettingsDialogValues) => ReactNode;
@@ -174,6 +176,14 @@ export function buildSettingsDialogSections(ctx: SettingsDialogBuilderContext): 
       testId: 'settings-diagnostics',
       items: [
         {
+          id: 'formatGuide',
+          label: t('canvas.formatGuideTitle'),
+          control: 'button',
+          buttonLabel: t('canvas.formatGuideToggle'),
+          testId: 'settings-format-guide',
+          onAction: ctx.openFormatGuide,
+        },
+        {
           id: 'runtime',
           label: t('settings.runtime'),
           control: 'custom',
@@ -190,6 +200,17 @@ export function buildSettingsDialogSections(ctx: SettingsDialogBuilderContext): 
           testId: 'settings-check-updates',
           render: ctx.renderVersion,
         },
+        ...(isNative
+          ? [
+              {
+                id: 'autoCheckUpdates' as const,
+                label: t('settings.autoCheckUpdates'),
+                title: t('settings.autoCheckUpdatesTip'),
+                control: 'switch' as const,
+                testId: 'settings-auto-check-updates',
+              },
+            ]
+          : []),
         {
           id: 'diagnostics',
           label: t('settings.diagnostics'),

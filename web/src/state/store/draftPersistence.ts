@@ -3,6 +3,8 @@ import type { QuireClient, StructureReport } from '@/client/types';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SliceSet, StoreGet, StudioDeps, StudioRuntime } from './types';
 
+const NATIVE_DRAFT_LIMIT_MIB = 4;
+
 type PersistenceHelpers = Pick<RuntimeHelpers,
   'tutorial' | 'markSaved' | 'refreshShelfState' | 'notifyDraftStorageFull' | 'pushToast' |
   'waitForOutput' | 'hasPendingPatches' | 'pendingBookMutations' | 'pendingBookWrites'
@@ -21,11 +23,20 @@ export function createDraftPersistence(
   const browserAutosaves = () =>
     rt.shelf?.kind === 'browser_storage' && Boolean(get().runtime?.capabilities.draftRecovery);
 
-  // On Local Native, skip IndexedDB crash-recovery snapshots for large pre-typeset PDFs
-  // (>= 4 MiB, which have no text edits), very large illustrated manuscripts (>= 32 MiB,
-  // using core's authoritative `StructureReport.asset_bytes` covering book assets, referenced
-  // custom artwork, referenced fonts, and source PDF bytes), and books whose post-mutation
+  // On Local Native, skip IndexedDB crash-recovery snapshots once core's authoritative
+  // `StructureReport.asset_bytes` (covering book assets, referenced custom artwork, referenced
+  // fonts, and source PDF bytes) reaches `NATIVE_DRAFT_LIMIT_MIB`, or while post-mutation
   // structure/size could not yet be verified.
+  const isNativeRecoverySuppressedBySize = (
+    client: QuireClient,
+    structure: StructureReport | null,
+    assetBytes?: number,
+  ): boolean => {
+    if (client.info.mode !== 'local_native') return false;
+    const sourceBytes = Math.max(assetBytes ?? 0, structure?.asset_bytes ?? 0);
+    return sourceBytes >= NATIVE_DRAFT_LIMIT_MIB * 1024 * 1024;
+  };
+
   const isNativeRecoverySuppressed = (
     client: QuireClient,
     structure: StructureReport | null,
@@ -33,9 +44,7 @@ export function createDraftPersistence(
   ): boolean => {
     if (client.info.mode !== 'local_native') return false;
     if (!structure || rt.structureUnknownGen === get().projectGen) return true;
-    const sourceBytes = Math.max(assetBytes ?? 0, structure.asset_bytes ?? 0);
-    const isPdf = structure.source_kind === 'pdf';
-    return (isPdf && sourceBytes >= 4 * 1024 * 1024) || sourceBytes >= 32 * 1024 * 1024;
+    return isNativeRecoverySuppressedBySize(client, structure, assetBytes);
   };
 
   const cancelDraftSnapshot = () => {
@@ -159,13 +168,27 @@ export function createDraftPersistence(
   };
 
   const scheduleDraftSnapshot = (_title: string, assetBytes?: number) => {
-    const { client, memoryProfile, structure } = get();
+    const { client, memoryProfile, structure, hasUnsavedChanges, projectGen } = get();
     if (!client?.info.capabilities.draftRecovery || rt.disposed) return;
+    cancelDraftSnapshot();
+    // A pending smaller snapshot would still download the whole, now larger archive.
     if (isNativeRecoverySuppressed(client, structure, assetBytes)) {
-      cancelDraftSnapshot();
+      if (
+        rt.structureUnknownGen !== projectGen &&
+        isNativeRecoverySuppressedBySize(client, structure, assetBytes) &&
+        hasUnsavedChanges &&
+        rt.nativeLargeDraftWarning?.projectGen !== projectGen
+      ) {
+        const id = h.pushToast('warn', deps.i18n.t('toast.nativeLargeDraft', { limit: NATIVE_DRAFT_LIMIT_MIB }), {
+          label: deps.i18n.t('common.save'),
+          onClick: () => {
+            if (!rt.disposed && get().projectGen === projectGen) void get().saveToBookshelf();
+          },
+        });
+        rt.nativeLargeDraftWarning = { projectGen, id };
+      }
       return;
     }
-    cancelDraftSnapshot();
     const seq = rt.draftWriteSeq;
     if (browserAutosaves()) set({ browserSave: 'pending' });
     timer = globalThis.setTimeout(async () => {

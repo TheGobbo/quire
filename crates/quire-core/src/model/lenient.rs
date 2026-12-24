@@ -387,6 +387,8 @@ impl Compound for WarningDetail {
             words: usize,
             policy: StructurePolicy,
             present_levels: Vec<u8>,
+            endnote: bool,
+            id: String,
         );
         Ok(match kind.as_deref() {
             Some("epub_drm_detected") => Some(WarningDetail::EpubDrmDetected),
@@ -474,6 +476,18 @@ impl Compound for WarningDetail {
             Some("import_preformatted_blocks_flattened") => {
                 count.map(|count| WarningDetail::ImportPreformattedBlocksFlattened { count })
             }
+            Some("import_inline_images_moved") => {
+                count.map(|count| WarningDetail::ImportInlineImagesMoved { count })
+            }
+            Some("import_notes_inferred") => {
+                count.map(|count| WarningDetail::ImportNotesInferred { count })
+            }
+            Some("import_emptied_notes_removed") => {
+                count.map(|count| WarningDetail::ImportEmptiedNotesRemoved { count })
+            }
+            Some("import_rich_notes_kept") => {
+                count.map(|count| WarningDetail::ImportRichNotesKept { count })
+            }
             Some("markdown_strikethrough_flattened") => {
                 count.map(|count| WarningDetail::MarkdownStrikethroughFlattened { count })
             }
@@ -492,6 +506,9 @@ impl Compound for WarningDetail {
                             max_columns,
                         }
                     })
+            }
+            Some("docx_unresolved_note") => {
+                endnote.map(|endnote| WarningDetail::DocxUnresolvedNote { endnote, id })
             }
             Some("docx_track_changes_resolved") => {
                 insertions.zip(deletions).map(|(insertions, deletions)| {

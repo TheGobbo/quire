@@ -17,6 +17,11 @@ mod trip;
 use std::sync::OnceLock;
 
 use audit::Audit;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
+use quire_core::model::{PageDirection, SourceWritingMode};
+use quire_core::policy::MAX_DOCX_RELATIONSHIPS;
+use quire_core::testkit::book_diff::assert_same_book;
+use trip::{Chapters, Format};
 
 /// Audits run once and are shared, because each one exports and imports a book many times.
 fn audits() -> &'static [(&'static str, Audit)] {
@@ -61,6 +66,94 @@ fn chains_lose_no_more_than_their_weakest_hop() {
 #[test]
 fn replacing_with_own_export_keeps_the_book() {
     assert_none(invariants::replacing_with_own_export_keeps_the_book);
+}
+
+/// The pages, running heads and labels that a book layout adds are not in the manuscript, so the
+/// file comes back as the clean one does, with the same warnings.
+#[test]
+fn a_book_layout_comes_back_as_the_clean_file_does() {
+    for (name, book) in books::all() {
+        for chapters in [Chapters::Printed, Chapters::All] {
+            let [clean, laid_out] = [Format::Docx, Format::DocxBook]
+                .map(|format| trip::chain(&book, &[format], chapters).project);
+            let (clean, laid_out) = (
+                clean.work().expect("literary"),
+                laid_out.work().expect("literary"),
+            );
+            assert_same_book(clean, laid_out);
+            assert_eq!(
+                laid_out.structured_import_warnings, clean.structured_import_warnings,
+                "{name} {chapters:?}"
+            );
+        }
+    }
+}
+
+/// The largest Word file that an export writes is one that an import reads whole.
+#[test]
+fn a_word_file_at_the_relationship_limit_brings_every_picture_back() {
+    // Styles, numbering, settings and footnotes take the other four.
+    let count = u32::try_from(MAX_DOCX_RELATIONSHIPS - 4).expect("a small limit");
+    let book = books::of_pictures(count);
+    let trip = trip::chain(&book, &[Format::Docx], Chapters::Printed);
+    let back = trip.project.work().expect("literary");
+    assert_same_book(book.work().expect("literary"), back);
+    let reported = &back.structured_import_warnings;
+    assert!(
+        reported.iter().all(StructuredWarning::is_informational),
+        "{reported:?}"
+    );
+}
+
+/// What the writer typed as text is never read as a scene break. Markdown has no mark that tells
+/// the two apart.
+#[test]
+fn a_paragraph_of_ornaments_stays_text_beside_the_scene_breaks() {
+    let book = books::ornament_paragraphs();
+    for format in Format::ALL {
+        if format != Format::Markdown {
+            let trip = trip::chain(&book, &[format], Chapters::Printed);
+            assert_same_book(
+                book.work().expect("literary"),
+                trip.project.work().expect("literary"),
+            );
+        }
+    }
+}
+
+/// Right-to-left text starts bound on the right in every format, also when the file binds it on
+/// the left. The import says so, and the next file names the side that the book now has. Text that
+/// runs another way keeps its side without a warning.
+#[test]
+fn a_left_binding_against_right_to_left_text_is_reported_by_every_import() {
+    use PageDirection::{Ltr, Rtl};
+
+    for (language, writing_mode, side) in [
+        ("ar", SourceWritingMode::HorizontalRtl, Rtl),
+        ("ja", SourceWritingMode::VerticalRl, Ltr),
+        ("en", SourceWritingMode::HorizontalLtr, Ltr),
+    ] {
+        let mut book = books::bound_on(Ltr, language, writing_mode);
+        book.volumes[0].layout.page_direction = Ltr;
+        book.volumes[0].imposition.page_direction = Ltr;
+        for format in Format::MANUSCRIPT {
+            let mut project = book.clone();
+            for conflicts in [usize::from(side == Rtl), 0] {
+                project = trip::chain(&project, &[format], Chapters::Printed).project;
+                let reported = project
+                    .work()
+                    .expect("literary")
+                    .structured_import_warnings
+                    .iter()
+                    .filter(|w| w.detail == Some(WarningDetail::EpubRtlDirectionConflict))
+                    .count();
+                assert_eq!(reported, conflicts, "{language} {}", format.name());
+                let volume = &project.volumes[0];
+                assert_eq!(volume.layout.page_direction, side, "{language}");
+                assert_eq!(volume.imposition.page_direction, side, "{language}");
+            }
+        }
+    }
 }
 
 #[test]

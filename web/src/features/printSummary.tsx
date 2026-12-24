@@ -71,13 +71,22 @@ export function printSize(
   }).replaceAll(' ', '\u00a0');
 }
 
+type PageSize = Pick<LayoutSpec, 'trim_width_mm' | 'trim_height_mm' | 'page_size'>;
+
 /** The page size where the setting lives: a Fit page says it follows the paper and fold. */
-export function pageSizeLabel(
-  i18n: NumberLabels,
-  layout: Pick<LayoutSpec, 'trim_width_mm' | 'trim_height_mm' | 'page_size'>,
-) {
+function pageSizeLabel(i18n: NumberLabels, layout: PageSize) {
   const size = printSize(i18n, layout);
   return layout.page_size === 'fit_sheet' ? i18n.t('pagePaper.fitSize', { size }) : size;
+}
+
+/**
+ * The tip on a Page & Paper command. No ribbon field shows the page size, so the tip names it.
+ * Pass no layout for an imported PDF: its pages keep their own sizes, and the layout among its
+ * settings is only the default one.
+ */
+export function pagePaperTip(i18n: NumberLabels, layout: PageSize | undefined) {
+  const tip = i18n.t('tip.pagePaper');
+  return layout ? `${tip} · ${pageSizeLabel(i18n, layout)}` : tip;
 }
 
 const MARGIN_FIELDS = ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'] as const;

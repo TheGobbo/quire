@@ -14,7 +14,7 @@ import type {
   VolumeSettingsView,
 } from '@/client/types';
 import styles from '@/components/studio.module.css';
-import { useI18n } from '@/i18n';
+import { type MessageKey, useI18n } from '@/i18n';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import type { FontUploadItem } from '@/state/store/types';
@@ -29,58 +29,91 @@ import {
   QuarantinedFontRemoveConfirm,
 } from './FontQuarantine';
 import { woodcutAlphabet } from './assetNames';
-import { activeMissingGlyphWarning, dpiSeverityLabel, imageWarningHint } from './inspectorWarnings';
+import {
+  activeMissingGlyphWarning, dpiSeverityLabel, imageRoleLabel, imageWarningHint,
+} from './inspectorWarnings';
 
 const INITIAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
-/** The lowest-DPI warning for an asset in one artwork role, or `null` when it prints fine. */
+/** The settings that print an image of the ornament library, by its role in core's diagnostics. */
+const ORNAMENT_USES = [
+  {
+    role: 'scene_break',
+    assetOf: (layout) => layout.scene_break_asset,
+    unlink: { scene_break_asset: null },
+    usage: 'assets.usageSceneBreak',
+  },
+  {
+    role: 'chapter_heading_ornament',
+    assetOf: (layout) => layout.chapter_heading_ornament_asset,
+    unlink: { chapter_heading_ornament_asset: null },
+    usage: 'assets.usageHeadingOrnament',
+    badge: 'heading',
+  },
+  {
+    role: 'title_page_ornament',
+    assetOf: (layout) => layout.title_page_ornament.asset,
+    unlink: { title_page_ornament: { asset: null } },
+    usage: 'images.roleTitlePageOrnament',
+    badge: 'title-page',
+  },
+  {
+    role: 'divider_ornament',
+    assetOf: (layout) => layout.divider_ornament.asset,
+    unlink: { divider_ornament: { asset: null } },
+    usage: 'assets.usageDividerOrnament',
+    badge: 'divider',
+  },
+  {
+    role: 'end_page_ornament',
+    assetOf: (layout) => layout.end_page_ornament.asset,
+    unlink: { end_page_ornament: { asset: null } },
+    usage: 'images.roleEndPageOrnament',
+    badge: 'end-page',
+  },
+] as const satisfies readonly {
+  role: ImageRole;
+  assetOf: (layout: LayoutSpec) => string | null | undefined;
+  /** Takes the image out of this place only. */
+  unlink: TypographyPatch;
+  usage: MessageKey;
+  /** Names the role's badge on the image's row. A scene break shows its own controls there. */
+  badge?: string;
+}[];
+
+type OrnamentUse = (typeof ORNAMENT_USES)[number];
+
+/** The lowest-DPI warning for an asset in any of `roles`, or `null` when it prints fine. */
 function artworkWarning(
   diagnostics: ImageDiagnostic[] | null | undefined,
-  role: ImageRole,
+  roles: readonly ImageRole[],
   assetId: string,
 ): ImageDiagnostic | null {
   let worst: ImageDiagnostic | null = null;
   for (const d of diagnostics ?? []) {
-    if (d.role !== role || d.asset_id !== assetId || d.severity === 'ok') continue;
+    if (!roles.includes(d.role) || d.asset_id !== assetId || d.severity === 'ok') continue;
     if (!worst || (d.effective_dpi ?? 0) < (worst.effective_dpi ?? 0)) worst = d;
   }
   return worst;
 }
 
 export interface OrnamentRowUsage {
-  isUsedSceneBreak: boolean;
-  isUsedHeading: boolean;
-  showHeadingBadge: boolean;
+  /** What the ornament prints as in this book. */
+  roles: readonly OrnamentUse['role'][];
   dpiWarning: ImageDiagnostic | null;
 }
 
 /** Summarizes how an ornament library asset is used in the active volume layout. */
 export function describeOrnamentUsage(
   id: string,
-  layout: Pick<LayoutSpec, 'scene_break_asset' | 'chapter_heading_ornament_asset'> | null | undefined,
+  layout: LayoutSpec | null | undefined,
   artworkDiagnostics: ImageDiagnostic[] | null | undefined,
   canTypeset: boolean,
 ): OrnamentRowUsage {
-  const isUsedSceneBreak = Boolean(canTypeset && layout?.scene_break_asset === id);
-  const isUsedHeading = Boolean(canTypeset && layout?.chapter_heading_ornament_asset === id);
-  const sceneBreakDpi = isUsedSceneBreak
-    ? artworkWarning(artworkDiagnostics, 'scene_break', id)
-    : null;
-  const headingDpi = isUsedHeading
-    ? artworkWarning(artworkDiagnostics, 'chapter_heading_ornament', id)
-    : null;
-  const dpiWarning =
-    sceneBreakDpi && headingDpi
-      ? (headingDpi.effective_dpi ?? 0) < (sceneBreakDpi.effective_dpi ?? 0)
-        ? headingDpi
-        : sceneBreakDpi
-      : (sceneBreakDpi ?? headingDpi);
-  return {
-    isUsedSceneBreak,
-    isUsedHeading,
-    showHeadingBadge: isUsedHeading,
-    dpiWarning,
-  };
+  const uses =
+    canTypeset && layout ? ORNAMENT_USES.filter(({ assetOf }) => assetOf(layout) === id) : [];
+  const roles = uses.map(({ role }) => role);
+  return { roles, dpiWarning: artworkWarning(artworkDiagnostics, roles, id) };
 }
 
 function ArtworkDpiBadge({ diagnostic }: { diagnostic: ImageDiagnostic }) {
@@ -209,14 +242,9 @@ export function buildUnlinkPatch(
     }
   }
   if (category === 'ornaments') {
-    if (layout.scene_break_asset && assetIds.includes(layout.scene_break_asset)) {
-      patch.scene_break_asset = null;
-    }
-    if (
-      layout.chapter_heading_ornament_asset &&
-      assetIds.includes(layout.chapter_heading_ornament_asset)
-    ) {
-      patch.chapter_heading_ornament_asset = null;
+    for (const { assetOf, unlink } of ORNAMENT_USES) {
+      const id = assetOf(layout);
+      if (id && assetIds.includes(id)) Object.assign(patch, unlink);
     }
   }
   if (category === 'initials') {
@@ -444,14 +472,9 @@ export function AssetsDialog() {
       }
     }
     if (category === 'ornaments') {
-      if (layout.scene_break_asset && assetIds.includes(layout.scene_break_asset)) {
-        uses.push(t('assets.usageSceneBreak'));
-      }
-      if (
-        layout.chapter_heading_ornament_asset &&
-        assetIds.includes(layout.chapter_heading_ornament_asset)
-      ) {
-        uses.push(t('assets.usageHeadingOrnament'));
+      for (const { assetOf, usage } of ORNAMENT_USES) {
+        const id = assetOf(layout);
+        if (id && assetIds.includes(id)) uses.push(t(usage));
       }
     }
     if (category === 'initials') {
@@ -1061,11 +1084,13 @@ export function AssetsDialog() {
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {ornaments.map((id) => {
-                  const {
-                    isUsedSceneBreak: isUsed,
-                    showHeadingBadge,
-                    dpiWarning,
-                  } = describeOrnamentUsage(id, volumeSettings?.layout, artworkDiagnostics, canTypeset);
+                  const { roles, dpiWarning } = describeOrnamentUsage(
+                    id,
+                    volumeSettings?.layout,
+                    artworkDiagnostics,
+                    canTypeset,
+                  );
+                  const isUsed = roles.includes('scene_break');
                   return (
                     <div key={id} className={styles.diagRow}>
                       <div className={localStyles.ornament}>
@@ -1073,10 +1098,16 @@ export function AssetsDialog() {
                           <AssetThumb category="ornaments" assetId={id} rev={thumbRev} />
                           <code><QFilename name={id} edges={labels.ornaments} focusable={!canRemove && !canTypeset} /></code>
                         </span>
-                        {showHeadingBadge && (
-                          <QBadge tone="accent" testId={`assets-ornament-heading-badge-${id}`}>
-                            {t('images.roleChapterHeadingOrnament')}
-                          </QBadge>
+                        {ORNAMENT_USES.map((use) =>
+                          'badge' in use && roles.includes(use.role) ? (
+                            <QBadge
+                              key={use.role}
+                              tone="accent"
+                              testId={`assets-ornament-${use.badge}-badge-${id}`}
+                            >
+                              {imageRoleLabel(use.role, t)}
+                            </QBadge>
+                          ) : null,
                         )}
                         {dpiWarning && <ArtworkDpiBadge diagnostic={dpiWarning} />}
                       </div>
@@ -1211,7 +1242,7 @@ export function AssetsDialog() {
             ) : (
               <div className={styles.formRow}>
                 {initials.map((id) => {
-                  const dpiWarning = artworkWarning(artworkDiagnostics, 'drop_cap', id);
+                  const dpiWarning = artworkWarning(artworkDiagnostics, ['drop_cap'], id);
                   return (
                     <div key={id} className={styles.diagRow} style={{ gap: 8 }}>
                       <AssetThumb category="initials" assetId={id} rev={thumbRev} />

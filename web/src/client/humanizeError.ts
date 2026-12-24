@@ -216,6 +216,15 @@ const FIELD_LABELS: Record<string, MessageKey> = {
   monospace_font: 'bookOpt.monospaceFont',
   chapter_heading_ornament_height_mm: 'bookOpt.headingOrnamentHeight',
   chapter_heading_ornament_opacity: 'errors.field.ornamentOpacity',
+  'title_page_ornament.height_mm': 'bookOpt.headingOrnamentHeight',
+  'title_page_ornament.opacity': 'errors.field.pageOrnamentOpacity',
+  'title_page_ornament.gap_mm': 'errors.field.pageOrnamentGap',
+  'divider_ornament.height_mm': 'bookOpt.headingOrnamentHeight',
+  'divider_ornament.opacity': 'errors.field.pageOrnamentOpacity',
+  'divider_ornament.gap_mm': 'errors.field.pageOrnamentGap',
+  'end_page_ornament.height_mm': 'bookOpt.headingOrnamentHeight',
+  'end_page_ornament.opacity': 'errors.field.pageOrnamentOpacity',
+  'end_page_ornament.gap_mm': 'errors.field.pageOrnamentGap',
   chapter_title_size_pt: 'errors.field.chapterTitleSize',
   chapter_title_tracking_em: 'errors.field.chapterTitleTracking',
   chapter_label_text: 'bookOpt.labelText',
@@ -430,6 +439,9 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   if (stageCause) return t(stageCause[0], { cause: t(stageCause[1]) });
   if (limit !== undefined) {
     if (reason === 'split_title_too_long') return t('errors.splitTitleTooLong', { limit: limit.toLocaleString() });
+    if (reason === 'docx_relationship_limit') {
+      return t('errors.docxRelationshipLimit', { limit: limit.toLocaleString() });
+    }
     if (reason === 'too_many_selected_pages') return t('warn.pageRangeTooManyPages', { limit });
     if (reason === 'image_pixel_limit') return t('errors.imagePixelLimit', { max: limit / 1_000_000 });
     if (reason === 'combine_too_many_files') return t('errors.combineTooManyFiles', { max: limit });
@@ -509,6 +521,12 @@ function layoutAssetRoleLabel(role: ImageRole, t: Translate): string {
       return t('images.roleAddedPage');
     case 'chapter_heading_ornament':
       return t('images.roleChapterHeadingOrnament');
+    case 'title_page_ornament':
+      return t('images.roleTitlePageOrnament');
+    case 'divider_ornament':
+      return t('images.roleDividerOrnament');
+    case 'end_page_ornament':
+      return t('images.roleEndPageOrnament');
     case 'scene_break':
       return t('images.roleSceneBreak');
     case 'drop_cap':
@@ -1059,6 +1077,14 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return tp('warn.markdownNestedListsFlattened', detail.count, { count: fi(detail.count) });
     case 'markdown_code_blocks_flattened':
       return tp('warn.markdownCodeBlocksFlattened', detail.count, { count: fi(detail.count) });
+    case 'import_inline_images_moved':
+      return tp('warn.importInlineImagesMoved', detail.count, { count: fi(detail.count) });
+    case 'import_notes_inferred':
+      return tp('warn.importNotesInferred', detail.count, { count: fi(detail.count) });
+    case 'import_emptied_notes_removed':
+      return tp('warn.importEmptiedNotesRemoved', detail.count, { count: fi(detail.count) });
+    case 'import_rich_notes_kept':
+      return tp('warn.importRichNotesKept', detail.count, { count: fi(detail.count) });
     case 'import_preformatted_blocks_flattened':
       return tp('warn.importPreformattedBlocksFlattened', detail.count, { count: fi(detail.count) });
     case 'markdown_strikethrough_flattened':
@@ -1071,6 +1097,13 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.markdownComplexTableTruncated', {
         original: fi(detail.original_columns),
         max: fi(detail.max_columns),
+      });
+    case 'docx_unresolved_note':
+      if (detail.id == null) {
+        return t(detail.endnote ? 'warn.docxUnresolvedEndnoteNoId' : 'warn.docxUnresolvedFootnoteNoId');
+      }
+      return t(detail.endnote ? 'warn.docxUnresolvedEndnote' : 'warn.docxUnresolvedFootnote', {
+        id: detail.id,
       });
     case 'docx_track_changes_resolved':
       return t('warn.docxTrackChangesResolved', {

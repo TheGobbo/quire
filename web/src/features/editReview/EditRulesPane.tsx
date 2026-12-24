@@ -7,9 +7,11 @@ import { changedFind, formatRulePair, SMART_RULES, visibleWhitespace } from './e
 import { FindOptionsBar } from './FindOptionsBar';
 import styles from './EditReview.module.css';
 
-export function EditRulesPane({ tool, report, pending }: {
+export function EditRulesPane({ tool, report, fault, pending }: {
   tool: 'smart' | 'find';
   report?: TypographyCleanReport | ReplaceReport;
+  /** Why the engine refused the pattern in the Find field. */
+  fault?: string;
   pending: boolean;
 }) {
   const { t, formatNumber } = useI18n();
@@ -150,6 +152,8 @@ export function EditRulesPane({ tool, report, pending }: {
             value={editTool.findQuery}
             placeholder={t('edit.findPlaceholder')}
             testId="input-find-text"
+            invalid={!!fault}
+            ariaDescribedBy={fault && 'proofing-pattern-note'}
             onChange={(findQuery) => patchEditTool(changedFind({ findQuery }))}
           />
           <QInput
@@ -157,6 +161,7 @@ export function EditRulesPane({ tool, report, pending }: {
             value={editTool.replaceText}
             placeholder={t('edit.replacePlaceholder')}
             testId="input-replace-text"
+            ariaDescribedBy={editTool.regex && !fault ? 'proofing-pattern-note' : undefined}
             onChange={(val) =>
               patchEditTool({
                 replaceText: val,
@@ -165,6 +170,13 @@ export function EditRulesPane({ tool, report, pending }: {
               })
             }
           />
+          {/* The hint keeps the line a fault takes, so typing a pattern moves nothing below it. */}
+          {editTool.regex && (
+            <p id="proofing-pattern-note" className={styles.findNote} role="status"
+              data-fault={fault ? '' : undefined} data-testid="find-pattern-note">
+              {fault ?? t('edit.regexGroups')}
+            </p>
+          )}
         </div>
 
         <FindOptionsBar />

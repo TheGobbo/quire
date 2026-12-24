@@ -7,9 +7,9 @@ use typst::layout::{Frame, FrameItem, Point, Transform};
 use typst_layout::PagedDocument;
 
 use crate::images::{
-    DpiSeverity, ImageDiagnostic, PrintedDecorations, collect_image_occurrences_with_title,
-    collect_image_usages, collect_source_captions, inspect_image_with_occurrences,
-    inspect_placed_artwork,
+    DpiSeverity, ImageDiagnostic, ImageRole, PrintedDecorations,
+    collect_image_occurrences_with_title, collect_image_usages, collect_source_captions,
+    inspect_image_with_occurrences, inspect_placed_artwork,
 };
 use crate::impose::{
     ImpositionSpec, PageSource, SignaturePlan, book_print_warnings, plan_signatures_for_document,
@@ -275,10 +275,11 @@ fn collect_imposition_structured_warnings(
         // The reading file has the full sequence, independent of the press selection or padding.
         let reading_spine = estimate_spine_thickness_mm(total_pages, paper_caliper_mm);
         if reading_spine > crate::policy::SPINE_THICKNESS_WARNING_MM {
-            out.push(StructuredWarning::reading_spine_thick(
-                reading_spine,
-                crate::policy::SPINE_THICKNESS_WARNING_MM,
-            ));
+            out.push(StructuredWarning::from(WarningDetail::SpineThick {
+                spine_mm: reading_spine,
+                limit_mm: crate::policy::SPINE_THICKNESS_WARNING_MM,
+                is_pdf: false,
+            }));
         }
         let recommended = recommended_gutter_mm(reading_spine);
         if inner < recommended {
@@ -292,12 +293,12 @@ fn collect_imposition_structured_warnings(
         if imposition.scaling_mode == crate::impose::ScalingMode::Original
             && (width > cell_avail_w + 0.2 || height > cell_avail_h + 0.2)
         {
-            out.push(StructuredWarning::pages_scaled_down_layout(
-                width,
-                height,
-                cell_avail_w,
-                cell_avail_h,
+            out.push(StructuredWarning::pages_scaled_down(
+                "trim size",
+                [width, height],
+                [cell_avail_w, cell_avail_h],
                 imposition.format,
+                None,
             ));
         }
     }
@@ -494,9 +495,6 @@ pub(crate) fn analyze_document_with_sources(
                     title: title_opt.unwrap_or_else(|| "End of Volume".to_string()),
                 });
             }
-            Some("heading-ornament") => {
-                decorations.heading.get_or_insert(pos.page.get());
-            }
             Some("scene-ornament") => {
                 decorations.scene.get_or_insert(pos.page.get());
             }
@@ -526,7 +524,13 @@ pub(crate) fn analyze_document_with_sources(
                     image_first_page.entry(asset).or_insert(pos.page.get());
                 }
             }
-            _ => {}
+            kind => {
+                if let Some(role) = kind.and_then(ImageRole::from_ornament_marker)
+                    && let Ok(Value::Float(height_mm)) = dict.get("height_mm")
+                {
+                    decorations.record_ornament(role, *height_mm, pos.page.get());
+                }
+            }
         }
     });
     special_pages.sort_by_key(|m| m.page);
@@ -744,19 +748,22 @@ pub(crate) fn analyze_document_with_sources(
             .into_iter()
             .map(|mut diag| {
                 diag.page = match diag.role {
-                    crate::images::ImageRole::TitlePage => title_page_num,
-                    crate::images::ImageRole::EndPage => end_page_num,
-                    crate::images::ImageRole::DividerPage => diag
+                    ImageRole::TitlePage => title_page_num,
+                    ImageRole::EndPage => end_page_num,
+                    ImageRole::DividerPage => diag
                         .node_id
                         .and_then(|nid| divider_page_nums.get(&nid).copied()),
-                    crate::images::ImageRole::AddedPage => diag
+                    ImageRole::AddedPage => diag
                         .added_page_id
                         .as_deref()
                         .and_then(|id| added_page_nums.get(id).copied()),
-                    crate::images::ImageRole::ChapterHeadingOrnament
-                    | crate::images::ImageRole::SceneBreak
-                    | crate::images::ImageRole::DropCap
-                    | crate::images::ImageRole::Illustration => diag.page,
+                    ImageRole::ChapterHeadingOrnament
+                    | ImageRole::TitlePageOrnament
+                    | ImageRole::DividerOrnament
+                    | ImageRole::EndPageOrnament
+                    | ImageRole::SceneBreak
+                    | ImageRole::DropCap
+                    | ImageRole::Illustration => diag.page,
                 };
                 diag
             }),
@@ -774,12 +781,12 @@ pub(crate) fn analyze_document_with_sources(
         || book.layout.margin_top_mm < 5.0
         || book.layout.margin_bottom_mm < 5.0
     {
-        structured_warnings.push(StructuredWarning::outer_margins_narrow(
-            book.layout.margin_outer_mm,
-            book.layout.margin_top_mm,
-            book.layout.margin_bottom_mm,
-            5.0,
-        ));
+        structured_warnings.push(StructuredWarning::from(WarningDetail::OuterMarginsNarrow {
+            outer_mm: book.layout.margin_outer_mm,
+            top_mm: book.layout.margin_top_mm,
+            bottom_mm: book.layout.margin_bottom_mm,
+            min_mm: 5.0,
+        }));
     }
     let measure_em =
         (book.layout.trim_width_mm - book.layout.margin_inner_mm - book.layout.margin_outer_mm)
@@ -801,17 +808,22 @@ pub(crate) fn analyze_document_with_sources(
     if let Some((horizontal, vertical)) = book.layout.margins_held_for_text()
         && (horizontal || vertical)
     {
-        structured_warnings.push(StructuredWarning::margins_held_for_text(
-            horizontal, vertical,
-        ));
+        structured_warnings.push(StructuredWarning::from(WarningDetail::MarginsHeldForText {
+            horizontal,
+            vertical,
+            text_mm: crate::model::bounds::TEXT_BLOCK_MIN_MM,
+        }));
     }
     crate::text_health::check(nodes, &mut structured_warnings);
     for node in nodes {
         let low = node.title.trim().to_ascii_lowercase();
         if (low == "index" || low.starts_with("index ")) && node_looks_like_static_index(node) {
             structured_warnings.push(
-                StructuredWarning::static_index_pages(node.id.0, node.title.clone())
-                    .on_page(starts.get(&node.id).map(|pos| pos.page.get())),
+                StructuredWarning::from(WarningDetail::StaticIndexPages {
+                    node_id: node.id.0,
+                    title: node.title.clone(),
+                })
+                .on_page(starts.get(&node.id).map(|pos| pos.page.get())),
             );
         }
     }
@@ -1120,6 +1132,9 @@ pub(crate) fn detect_preview_warnings(
     detect_line_overflows_from_summaries(&summaries, layout, window, page_base, warnings);
 }
 
+/// Overflowing lines a report lists before it only counts the rest.
+pub(crate) const MAX_REPORTED_OVERFLOWS: usize = 10;
+
 fn detect_line_overflows_from_summaries(
     summaries: &[PageFrameSummary<'_>],
     layout: &LayoutSpec,
@@ -1128,7 +1143,6 @@ fn detect_line_overflows_from_summaries(
     warnings: &mut Vec<StructuredWarning>,
 ) {
     let trim_w_pt = layout.trim_width_mm * MM_TO_PT;
-    const MAX_REPORTED: usize = 10;
     let mut reported = 0usize;
     let mut suppressed = 0usize;
 
@@ -1147,7 +1161,7 @@ fn detect_line_overflows_from_summaries(
             } else {
                 continue;
             };
-            if reported < MAX_REPORTED {
+            if reported < MAX_REPORTED_OVERFLOWS {
                 warnings.push(StructuredWarning::line_overflow(
                     page_base.saturating_add(idx + 1),
                     excess / MM_TO_PT,
@@ -1163,9 +1177,10 @@ fn detect_line_overflows_from_summaries(
         }
     }
     if suppressed > 0 {
-        warnings.push(StructuredWarning::line_overflow_summary(
-            suppressed,
-            MAX_REPORTED,
+        warnings.push(StructuredWarning::from(
+            WarningDetail::LineOverflowSummary {
+                additional_pages: suppressed,
+            },
         ));
     }
 }
@@ -2137,9 +2152,12 @@ mod tests {
             warnings: Vec::new(),
             structured_warnings: Vec::new(),
         };
-        fresh.push_structured_warning(StructuredWarning::outer_margins_narrow(
-            3.0, 16.0, 18.0, 5.0,
-        ));
+        fresh.push_structured_warning(StructuredWarning::from(WarningDetail::OuterMarginsNarrow {
+            outer_mm: 3.0,
+            top_mm: 16.0,
+            bottom_mm: 18.0,
+            min_mm: 5.0,
+        }));
         for w in collect_imposition_structured_warnings(
             400,
             PageSource::for_manuscript(&layout, &[], Some(&[])),

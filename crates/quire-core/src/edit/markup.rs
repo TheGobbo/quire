@@ -3,8 +3,7 @@ use thiserror::Error;
 use crate::error::MarkupErrorDetail;
 use crate::model::{Inline, normalize_inlines};
 
-/// Hard size cap for a single block's canonical markup payload (512 KiB).
-pub const MAX_MARKUP_BYTES: usize = 512 * 1024;
+pub use crate::policy::MAX_MARKUP_BYTES;
 
 /// Maximum nesting depth for recursive inline containers (`<b>`, `<i>`, `<fn>`).
 pub const MAX_MARKUP_DEPTH: usize = 16;
@@ -12,7 +11,8 @@ pub const MAX_MARKUP_DEPTH: usize = 16;
 /// Typed parse failure returned by [`parse_inlines_markup`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum MarkupParseError {
-    #[error("markup exceeds {} KiB block limit ({bytes} bytes)", max_bytes / 1024)]
+    /// Counting can stop past the limit, so the text may be longer than `bytes`.
+    #[error("markup exceeds {} KiB block limit (at least {bytes} bytes)", max_bytes / 1024)]
     TooLarge { bytes: usize, max_bytes: usize },
     #[error("markup must not contain NUL bytes")]
     NulByte,
@@ -194,12 +194,6 @@ pub(super) fn markup_bytes(inlines: &[Inline]) -> i64 {
     bytes
 }
 
-pub(super) fn escaped_text_bytes(text: &str) -> i64 {
-    let mut bytes = 0;
-    push_escaped_text(&mut |s| bytes += s.len() as i64, text);
-    bytes
-}
-
 /// Imports may already exceed the editor's payload limit. Keep an edit that shrinks
 /// one such block available even when several steps are needed to reach the limit.
 pub(super) fn check_markup_growth<'a>(
@@ -223,10 +217,21 @@ pub(super) fn check_markup_size(bytes: i64) -> Result<(), MarkupParseError> {
     Ok(())
 }
 
+/// Bytes of markup that `text` takes in a leaf like `leaf`, tags and reading included. Without one
+/// it goes on from other text of its leaf and adds only itself.
+pub(super) fn leaf_markup_bytes(leaf: Option<&Inline>, text: &str) -> i64 {
+    let mut bytes = 0;
+    let mut count = |s: &str| bytes += s.len() as i64;
+    match leaf {
+        Some(leaf) => write_leaf_markup(leaf, text, &mut count),
+        None => push_escaped_text(&mut count, text),
+    }
+    bytes
+}
+
 fn write_inlines_markup(inlines: &[Inline], out: &mut dyn FnMut(&str)) {
     for inline in inlines {
         match inline {
-            Inline::Text(s) => push_escaped_text(out, s),
             Inline::Strong(children) => {
                 out("<b>");
                 write_inlines_markup(children, out);
@@ -237,31 +242,36 @@ fn write_inlines_markup(inlines: &[Inline], out: &mut dyn FnMut(&str)) {
                 write_inlines_markup(children, out);
                 out("</i>");
             }
-            Inline::Superscript(s) => {
-                out("<sup>");
-                push_escaped_text(out, s);
-                out("</sup>");
-            }
-            Inline::Subscript(s) => {
-                out("<sub>");
-                push_escaped_text(out, s);
-                out("</sub>");
-            }
-            Inline::LineBreak => out("<br/>"),
             Inline::Footnote(children) => {
                 out("<fn>");
                 write_inlines_markup(children, out);
                 out("</fn>");
             }
-            Inline::Ruby { base, annotation } => {
-                out("<ruby>");
-                push_escaped_text(out, base);
-                out("<rt>");
-                push_escaped_text(out, annotation);
-                out("</rt></ruby>");
-            }
+            Inline::Text(text)
+            | Inline::Superscript(text)
+            | Inline::Subscript(text)
+            | Inline::Ruby { base: text, .. } => write_leaf_markup(inline, text, out),
+            Inline::LineBreak => write_leaf_markup(inline, "", out),
         }
     }
+}
+
+/// Writes `text` as the text of `leaf`. A line break has none.
+fn write_leaf_markup(leaf: &Inline, text: &str, out: &mut dyn FnMut(&str)) {
+    let (open, close) = match leaf {
+        Inline::LineBreak => return out("<br/>"),
+        Inline::Superscript(_) => ("<sup>", "</sup>"),
+        Inline::Subscript(_) => ("<sub>", "</sub>"),
+        Inline::Ruby { .. } => ("<ruby>", "</rt></ruby>"),
+        _ => ("", ""),
+    };
+    out(open);
+    push_escaped_text(out, text);
+    if let Inline::Ruby { annotation, .. } = leaf {
+        out("<rt>");
+        push_escaped_text(out, annotation);
+    }
+    out(close);
 }
 
 fn push_escaped_text(out: &mut dyn FnMut(&str), s: &str) {

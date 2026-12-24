@@ -246,8 +246,13 @@
   color: var(--q-ink-secondary);
 }
 
+.footerActions > :first-child {
+  margin-inline-end: auto;
+}
+
 .footerActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;

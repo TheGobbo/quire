@@ -269,7 +269,8 @@
   --q-danger: #9a124a;
   --q-proof-now-bg: color-mix(in srgb, var(--q-danger) 14%, transparent);
   --q-proof-after-bg: color-mix(in srgb, var(--q-ok) 14%, transparent);
-  --q-proof-edge: color-mix(in srgb, currentColor 34%, transparent);
+  /* Opaque, because the edge of a mark with an open side is two shadows that overlap. */
+  --q-proof-edge: color-mix(in srgb, currentColor 34%, var(--q-bg-surface));
   --q-proof-active-bg: #f3c14b;
   --q-proof-active-edge: #885812;
   --q-proof-active-ink: #252423;
@@ -435,7 +436,7 @@
   /* Shade the surface behind the translucent ink to keep small marks above 4.5:1. */
   --q-proof-now-bg: color-mix(in srgb, var(--q-danger) 19%, rgb(0 0 0 / 18%));
   --q-proof-after-bg: color-mix(in srgb, var(--q-ok) 20%, rgb(0 0 0 / 18%));
-  --q-proof-edge: color-mix(in srgb, currentColor 42%, transparent);
+  --q-proof-edge: color-mix(in srgb, currentColor 42%, var(--q-bg-surface));
   --q-proof-active-bg: #f0bd6a;
   --q-proof-active-edge: #f8d593;
   --q-proof-active-ink: #1e1913;

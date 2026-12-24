@@ -1,29 +1,77 @@
+use std::collections::BTreeSet;
 use std::io::Read;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 use quire_core::images::{
     ImageRejection, MAX_IMAGE_ASSET_BYTES, probe_image_intrinsic_dims, sanitize_mime_type,
 };
 use quire_core::importer::budget::{format_bounded_display, short_path};
+use quire_core::importer::postprocess::collapse_ws;
 use quire_core::importer::zip_io::{guess_mime, read_zip_into};
 use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{AssetId, Block};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
 use super::DocxParseContext;
-use crate::opc::{RelTarget, attr_value, attr_value_qualified, local_name, skip_subtree};
+use crate::opc::{RelTarget, attr_value, local_name, rel_id, skip_subtree};
 
 pub(super) enum CachedMedia {
     Loaded(AssetId),
     Unsupported(String),
-    Corrupt,
-    Missing,
+    /// The file is missing or no picture. Every picture that names it gets the warning.
+    Failed(StructuredWarning),
+}
+
+/// The pictures left out because the book cannot show their formats.
+#[derive(Debug, Default)]
+pub(crate) struct UnsupportedMedia {
+    pub(crate) count: usize,
+    pub(crate) formats: BTreeSet<String>,
+}
+
+impl UnsupportedMedia {
+    fn record(&mut self, format: String) {
+        self.count = self.count.saturating_add(1);
+        self.formats.insert(format);
+    }
+
+    pub(super) fn merge_from(&mut self, other: Self) {
+        self.count = self.count.saturating_add(other.count);
+        self.formats.extend(other.formats);
+    }
 }
 
 impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
+    /// Warns about a picture whose tags name no relationship. Its alt text names it, or else its tag.
+    fn warn_picture_without_rel(&mut self, alt: &str, tag: &str) {
+        let alt = collapse_ws(alt);
+        let name = if alt.is_empty() { tag } else { &alt };
+        let (path_s, name_s) = (short_path(self.part_path), short_path(name));
+        self.picture_warnings().push_structured_with(|| {
+            StructuredWarning::import_missing_image(path_s.into_owned(), name_s.into_owned(), false)
+        });
+    }
+
+    /// Keeps `warning` for every picture that names the file at `target_path`, and gives it for
+    /// this one if `emit_warnings` is set.
+    fn fail_media(
+        &mut self,
+        target_path: String,
+        warning: StructuredWarning,
+        emit_warnings: bool,
+    ) -> Option<Block> {
+        if emit_warnings {
+            self.picture_warnings()
+                .push_structured_with(|| warning.clone());
+        }
+        self.media_cache
+            .insert(target_path, CachedMedia::Failed(warning));
+        None
+    }
+
     fn resolve_image_rel(
         &mut self,
         rel_id: &str,
@@ -41,6 +89,13 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
         emit_warnings: bool,
     ) -> Result<Option<Block>, ImportError> {
         let Some(rel) = self.rels.by_id.get(rel_id) else {
+            if emit_warnings {
+                let path_s = short_path(self.part_path).into_owned();
+                let id_s = short_path(rel_id).into_owned();
+                self.picture_warnings().push_structured_with(|| {
+                    StructuredWarning::import_missing_image(path_s, id_s, false)
+                });
+            }
             return Ok(None);
         };
         let target_path = match &rel.target {
@@ -48,8 +103,11 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
                 if emit_warnings {
                     let path_s = short_path(self.part_path).into_owned();
                     let url_s = short_path(url).into_owned();
-                    self.warnings.push_structured_with(|| {
-                        StructuredWarning::import_remote_image_omitted(path_s, url_s)
+                    self.picture_warnings().push_structured_with(|| {
+                        StructuredWarning::from(WarningDetail::ImportRemoteImageOmitted {
+                            path: path_s,
+                            url: url_s,
+                        })
                     });
                 }
                 return Ok(None);
@@ -68,11 +126,14 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
                         };
                         let low = raw_s.to_ascii_lowercase();
                         if low.starts_with("http://") || low.starts_with("https://") {
-                            self.warnings.push_structured_with(|| {
-                                StructuredWarning::import_remote_image_omitted(path_s, raw_s)
+                            self.picture_warnings().push_structured_with(|| {
+                                StructuredWarning::from(WarningDetail::ImportRemoteImageOmitted {
+                                    path: path_s,
+                                    url: raw_s,
+                                })
                             });
                         } else {
-                            self.warnings.push_structured_with(|| {
+                            self.picture_warnings().push_structured_with(|| {
                                 StructuredWarning::import_missing_image(path_s, raw_s, false)
                             });
                         }
@@ -97,28 +158,26 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
                 }
                 CachedMedia::Unsupported(fmt) => {
                     if emit_warnings {
-                        self.stats.unsupported_media_formats.insert(fmt.clone());
-                        self.stats.unsupported_media_count =
-                            self.stats.unsupported_media_count.saturating_add(1);
+                        let fmt = fmt.clone();
+                        self.unsupported_media().record(fmt);
                     }
                     Ok(None)
                 }
-                CachedMedia::Corrupt => Ok(None),
-                CachedMedia::Missing => Ok(None),
+                CachedMedia::Failed(warning) => {
+                    if emit_warnings {
+                        let warning = warning.clone();
+                        self.picture_warnings().push_structured_with(|| warning);
+                    }
+                    Ok(None)
+                }
             };
         }
 
+        let path_s = short_path(self.part_path).into_owned();
+        let img_s = short_path(&target_path).into_owned();
         if self.zip_index.resolve(&target_path).is_none() {
-            self.media_cache
-                .insert(target_path.clone(), CachedMedia::Missing);
-            if emit_warnings {
-                let path_s = short_path(self.part_path).into_owned();
-                let img_s = short_path(&target_path).into_owned();
-                self.warnings.push_structured_with(|| {
-                    StructuredWarning::import_missing_image(path_s, img_s, false)
-                });
-            }
-            return Ok(None);
+            let warning = StructuredWarning::import_missing_image(path_s, img_s, false);
+            return Ok(self.fail_media(target_path, warning, emit_warnings));
         }
 
         let mut raw = Vec::new();
@@ -147,28 +206,17 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
 
         if raw.len() > MAX_IMAGE_ASSET_BYTES {
             if has_supported_hint {
-                if emit_warnings {
-                    let path_s = short_path(self.part_path).into_owned();
-                    let img_s = short_path(&target_path).into_owned();
-                    self.warnings.push_structured_with(|| {
-                        StructuredWarning::general(format!(
-                            "{path_s}: unreadable image '{img_s}' exceeds maximum size of {MAX_IMAGE_ASSET_BYTES} bytes and was omitted"
-                        ))
-                    });
-                    self.stats.corrupt_media_count =
-                        self.stats.corrupt_media_count.saturating_add(1);
-                }
-                self.media_cache.insert(target_path, CachedMedia::Corrupt);
-            } else {
-                let fmt = unsupported_format_label(&target_path, Some(hint));
-                if emit_warnings {
-                    self.stats.unsupported_media_formats.insert(fmt.clone());
-                    self.stats.unsupported_media_count =
-                        self.stats.unsupported_media_count.saturating_add(1);
-                }
-                self.media_cache
-                    .insert(target_path, CachedMedia::Unsupported(fmt));
+                let warning = StructuredWarning::general(format!(
+                    "{path_s}: unreadable image '{img_s}' exceeds maximum size of {MAX_IMAGE_ASSET_BYTES} bytes and was omitted"
+                ));
+                return Ok(self.fail_media(target_path, warning, emit_warnings));
             }
+            let fmt = unsupported_format_label(&target_path, Some(hint));
+            if emit_warnings {
+                self.unsupported_media().record(fmt.clone());
+            }
+            self.media_cache
+                .insert(target_path, CachedMedia::Unsupported(fmt));
             return Ok(None);
         }
 
@@ -200,43 +248,24 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
                     }));
                 }
                 Err(reason) => {
-                    if emit_warnings {
-                        let path_s = short_path(self.part_path).into_owned();
-                        let img_s = short_path(&target_path).into_owned();
-                        self.warnings.push_structured_with(|| {
-                            StructuredWarning::general(format!(
-                                "{path_s}: corrupt or unreadable image '{img_s}' ({reason}) was omitted"
-                            ))
-                        });
-                        self.stats.corrupt_media_count =
-                            self.stats.corrupt_media_count.saturating_add(1);
-                    }
-                    self.media_cache.insert(target_path, CachedMedia::Corrupt);
-                    return Ok(None);
+                    let warning = StructuredWarning::general(format!(
+                        "{path_s}: corrupt or unreadable image '{img_s}' ({reason}) was omitted"
+                    ));
+                    return Ok(self.fail_media(target_path, warning, emit_warnings));
                 }
             }
         }
 
         if has_supported_hint {
-            if emit_warnings {
-                let path_s = short_path(self.part_path).into_owned();
-                let img_s = short_path(&target_path).into_owned();
-                self.warnings.push_structured_with(|| {
-                    StructuredWarning::general(format!(
-                        "{path_s}: corrupt or unreadable image '{img_s}' was omitted"
-                    ))
-                });
-                self.stats.corrupt_media_count = self.stats.corrupt_media_count.saturating_add(1);
-            }
-            self.media_cache.insert(target_path, CachedMedia::Corrupt);
-            return Ok(None);
+            let warning = StructuredWarning::general(format!(
+                "{path_s}: corrupt or unreadable image '{img_s}' was omitted"
+            ));
+            return Ok(self.fail_media(target_path, warning, emit_warnings));
         }
 
         let fmt = unsupported_format_label(&target_path, Some(hint));
         if emit_warnings {
-            self.stats.unsupported_media_formats.insert(fmt.clone());
-            self.stats.unsupported_media_count =
-                self.stats.unsupported_media_count.saturating_add(1);
+            self.unsupported_media().record(fmt.clone());
         }
         self.media_cache
             .insert(target_path, CachedMedia::Unsupported(fmt));
@@ -276,12 +305,7 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
     out_images: &mut Vec<Block>,
 ) -> Result<(), ImportError> {
     let target_depth = *depth;
-    let mut is_floating = false;
-    let mut alt_text = String::new();
-    let mut has_textbox = false;
-    let mut has_shape_or_chart = false;
-    let mut found_blip_rel: Option<(String, bool)> = None; // (rId, is_link)
-    let mut found_svg_blip_rel: Option<(String, bool)> = None; // (rId, is_link)
+    let mut tags = DrawingTags::default();
 
     loop {
         match reader.read_event() {
@@ -297,15 +321,7 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
                     ));
                 }
                 ctx.content_budget.add_xml_element()?;
-                inspect_drawing_tag(
-                    &e,
-                    &mut is_floating,
-                    &mut alt_text,
-                    &mut has_textbox,
-                    &mut has_shape_or_chart,
-                    &mut found_blip_rel,
-                    &mut found_svg_blip_rel,
-                )?;
+                tags.inspect(&e)?;
                 if local_name(e.name().into_inner()) == b"txbxContent" {
                     // Drop text box contents cleanly instead of flattening floating callouts into body prose.
                     skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
@@ -322,15 +338,7 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
                     ));
                 }
                 ctx.content_budget.add_xml_element()?;
-                inspect_drawing_tag(
-                    &e,
-                    &mut is_floating,
-                    &mut alt_text,
-                    &mut has_textbox,
-                    &mut has_shape_or_chart,
-                    &mut found_blip_rel,
-                    &mut found_svg_blip_rel,
-                )?;
+                tags.inspect(&e)?;
             }
             Ok(Event::End(_)) => {
                 *depth = depth.saturating_sub(1);
@@ -349,15 +357,27 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
         }
     }
 
+    let DrawingTags {
+        is_floating,
+        alt_text,
+        has_textbox,
+        has_shape_or_chart,
+        has_picture,
+        blip_rel,
+        svg_blip_rel,
+    } = tags;
     if has_textbox {
         ctx.stats.text_boxes_dropped = ctx.stats.text_boxes_dropped.saturating_add(1);
         return Ok(());
     }
+    if has_picture && blip_rel.is_none() && svg_blip_rel.is_none() {
+        ctx.warn_picture_without_rel(&alt_text, "a:blip");
+    }
     // Prefer vector `<asvg:svgBlip>` over raster `<a:blip>` fallback when both are present,
     // automatically falling back to `<a:blip>` if the SVG is linked, missing, or invalid.
     let mut imported_image = false;
-    let has_raster_fallback = found_blip_rel.is_some();
-    if let Some((svg_rel_id, svg_is_link)) = found_svg_blip_rel {
+    let has_raster_fallback = blip_rel.is_some();
+    if let Some((svg_rel_id, svg_is_link)) = svg_blip_rel {
         if svg_is_link {
             if !has_raster_fallback {
                 let url = ctx
@@ -371,8 +391,11 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
                     .unwrap_or_else(|| svg_rel_id.clone());
                 let path_s = short_path(ctx.part_path).into_owned();
                 let url_s = short_path(&url).into_owned();
-                ctx.warnings.push_structured_with(|| {
-                    StructuredWarning::import_remote_image_omitted(path_s, url_s)
+                ctx.picture_warnings().push_structured_with(|| {
+                    StructuredWarning::from(WarningDetail::ImportRemoteImageOmitted {
+                        path: path_s,
+                        url: url_s,
+                    })
                 });
             }
         } else if let Some(img) = ctx.resolve_image_rel_with_warnings(
@@ -386,7 +409,7 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
         }
     }
     if !imported_image {
-        if let Some((rel_id, is_link)) = found_blip_rel {
+        if let Some((rel_id, is_link)) = blip_rel {
             if is_link {
                 let url = ctx
                     .rels
@@ -399,71 +422,86 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
                     .unwrap_or_else(|| rel_id.clone());
                 let path_s = short_path(ctx.part_path).into_owned();
                 let url_s = short_path(&url).into_owned();
-                ctx.warnings.push_structured_with(|| {
-                    StructuredWarning::import_remote_image_omitted(path_s, url_s)
+                ctx.picture_warnings().push_structured_with(|| {
+                    StructuredWarning::from(WarningDetail::ImportRemoteImageOmitted {
+                        path: path_s,
+                        url: url_s,
+                    })
                 });
             } else if let Some(img) = ctx.resolve_image_rel(&rel_id, alt_text, is_floating)? {
                 out_images.push(img);
             }
-        } else if has_shape_or_chart {
+        } else if has_shape_or_chart && !has_picture {
             ctx.stats.shapes_omitted = ctx.stats.shapes_omitted.saturating_add(1);
         }
     }
     Ok(())
 }
 
-fn inspect_drawing_tag(
-    e: &BytesStart<'_>,
-    is_floating: &mut bool,
-    alt_text: &mut String,
-    has_textbox: &mut bool,
-    has_shape_or_chart: &mut bool,
-    found_blip_rel: &mut Option<(String, bool)>,
-    found_svg_blip_rel: &mut Option<(String, bool)>,
-) -> Result<(), ImportError> {
-    let loc = local_name(e.name().into_inner());
-    match loc {
-        b"anchor" => *is_floating = true,
-        b"docPr" if alt_text.is_empty() => {
-            if let Some(descr) = attr_value(e, b"descr")?.filter(|s| !s.trim().is_empty()) {
-                *alt_text = descr.trim().to_string();
-            } else if let Some(title) = attr_value(e, b"title")?.filter(|s| !s.trim().is_empty()) {
-                *alt_text = title.trim().to_string();
-            }
-        }
-        b"txbxContent" => *has_textbox = true,
-        b"wsp" | b"chart" | b"relIds" | b"graphicData" => {
-            // `graphicData` only marks shape if URI names diagram/chart/wordprocessingShape.
-            if loc == b"graphicData" {
-                if let Some(uri) = attr_value(e, b"uri")?
-                    && (uri.contains("diagram")
-                        || uri.contains("chart")
-                        || uri.contains("wordprocessingShape")
-                        || uri.contains("wordprocessingGroup"))
+/// What the tags inside one `w:drawing` say.
+#[derive(Default)]
+struct DrawingTags {
+    is_floating: bool,
+    alt_text: String,
+    has_textbox: bool,
+    has_shape_or_chart: bool,
+    /// Whether there is a picture, also one that names no relationship.
+    has_picture: bool,
+    /// The relationship ID of the first `a:blip` that has one, and whether it links to a file
+    /// outside the document.
+    blip_rel: Option<(String, bool)>,
+    /// The same for `asvg:svgBlip`.
+    svg_blip_rel: Option<(String, bool)>,
+}
+
+impl DrawingTags {
+    fn inspect(&mut self, e: &BytesStart<'_>) -> Result<(), ImportError> {
+        let loc = local_name(e.name().into_inner());
+        match loc {
+            b"anchor" => self.is_floating = true,
+            b"docPr" if self.alt_text.is_empty() => {
+                if let Some(descr) = attr_value(e, b"descr")?.filter(|s| !s.trim().is_empty()) {
+                    self.alt_text = descr.trim().to_string();
+                } else if let Some(title) =
+                    attr_value(e, b"title")?.filter(|s| !s.trim().is_empty())
                 {
-                    *has_shape_or_chart = true;
+                    self.alt_text = title.trim().to_string();
                 }
-            } else {
-                *has_shape_or_chart = true;
             }
-        }
-        b"blip" if found_blip_rel.is_none() => {
-            if let Some(embed) = attr_value(e, b"embed")?.filter(|s| !s.is_empty()) {
-                *found_blip_rel = Some((embed, false));
-            } else if let Some(link) = attr_value(e, b"link")?.filter(|s| !s.is_empty()) {
-                *found_blip_rel = Some((link, true));
+            b"txbxContent" => self.has_textbox = true,
+            b"wsp" | b"chart" | b"relIds" | b"graphicData" => {
+                // `graphicData` only marks shape if URI names diagram/chart/wordprocessingShape.
+                if loc == b"graphicData" {
+                    if let Some(uri) = attr_value(e, b"uri")?
+                        && (uri.contains("diagram")
+                            || uri.contains("chart")
+                            || uri.contains("wordprocessingShape")
+                            || uri.contains("wordprocessingGroup"))
+                    {
+                        self.has_shape_or_chart = true;
+                    }
+                } else {
+                    self.has_shape_or_chart = true;
+                }
             }
-        }
-        b"svgBlip" if found_svg_blip_rel.is_none() => {
-            if let Some(embed) = attr_value(e, b"embed")?.filter(|s| !s.is_empty()) {
-                *found_svg_blip_rel = Some((embed, false));
-            } else if let Some(link) = attr_value(e, b"link")?.filter(|s| !s.is_empty()) {
-                *found_svg_blip_rel = Some((link, true));
+            b"blip" | b"svgBlip" => {
+                self.has_picture = true;
+                let found = if loc == b"blip" {
+                    &mut self.blip_rel
+                } else {
+                    &mut self.svg_blip_rel
+                };
+                if found.is_none() {
+                    *found = match rel_id(e, &[b"embed"])? {
+                        Some(embed) => Some((embed, false)),
+                        None => rel_id(e, &[b"link"])?.map(|link| (link, true)),
+                    };
+                }
             }
+            _ => {}
         }
-        _ => {}
+        Ok(())
     }
-    Ok(())
 }
 
 pub(super) fn parse_pict<R: Read + std::io::Seek>(
@@ -475,7 +513,7 @@ pub(super) fn parse_pict<R: Read + std::io::Seek>(
 ) -> Result<(), ImportError> {
     let target_depth = *depth;
     let mut has_textbox = false;
-    let mut img_rel: Option<(String, String)> = None; // (rId, alt)
+    let mut picture: Option<VmlPicture> = None;
 
     loop {
         match reader.read_event() {
@@ -491,7 +529,7 @@ pub(super) fn parse_pict<R: Read + std::io::Seek>(
                     ));
                 }
                 ctx.content_budget.add_xml_element()?;
-                inspect_pict_tag(&e, &mut has_textbox, has_vml_hr, &mut img_rel)?;
+                inspect_pict_tag(&e, &mut has_textbox, has_vml_hr, &mut picture)?;
                 if matches!(
                     local_name(e.name().into_inner()),
                     b"textbox" | b"txbxContent"
@@ -510,7 +548,7 @@ pub(super) fn parse_pict<R: Read + std::io::Seek>(
                     ));
                 }
                 ctx.content_budget.add_xml_element()?;
-                inspect_pict_tag(&e, &mut has_textbox, has_vml_hr, &mut img_rel)?;
+                inspect_pict_tag(&e, &mut has_textbox, has_vml_hr, &mut picture)?;
             }
             Ok(Event::End(_)) => {
                 *depth = depth.saturating_sub(1);
@@ -531,19 +569,26 @@ pub(super) fn parse_pict<R: Read + std::io::Seek>(
 
     if has_textbox {
         ctx.stats.text_boxes_dropped = ctx.stats.text_boxes_dropped.saturating_add(1);
-    } else if let Some((rel_id, alt)) = img_rel
-        && let Some(img) = ctx.resolve_image_rel(&rel_id, alt, false)?
-    {
-        out_images.push(img);
+    } else if let Some(VmlPicture { rel_id, alt }) = picture {
+        match rel_id {
+            Some(rel_id) => out_images.extend(ctx.resolve_image_rel(&rel_id, alt, false)?),
+            None => ctx.warn_picture_without_rel(&alt, "v:imagedata"),
+        }
     }
     Ok(())
+}
+
+/// The picture of a `w:pict`, also one that names no relationship.
+struct VmlPicture {
+    rel_id: Option<String>,
+    alt: String,
 }
 
 fn inspect_pict_tag(
     e: &BytesStart<'_>,
     has_textbox: &mut bool,
     has_vml_hr: &mut bool,
-    img_rel: &mut Option<(String, String)>,
+    picture: &mut Option<VmlPicture>,
 ) -> Result<(), ImportError> {
     match local_name(e.name().into_inner()) {
         b"rect" => {
@@ -554,14 +599,11 @@ fn inspect_pict_tag(
             }
         }
         b"textbox" | b"txbxContent" => *has_textbox = true,
-        b"imagedata" if img_rel.is_none() => {
-            let rid = attr_value_qualified(e, Some(b"r"), b"id")?
-                .or(attr_value(e, b"relid")?)
-                .or(attr_value(e, b"id")?);
-            if let Some(id) = rid.filter(|s| !s.is_empty()) {
-                let alt = attr_value(e, b"title")?.unwrap_or_default();
-                *img_rel = Some((id, alt));
-            }
+        b"imagedata" if picture.as_ref().is_none_or(|p| p.rel_id.is_none()) => {
+            *picture = Some(VmlPicture {
+                rel_id: rel_id(e, &[b"r:id", b"relid", b"id"])?,
+                alt: attr_value(e, b"title")?.unwrap_or_default(),
+            });
         }
         _ => {}
     }

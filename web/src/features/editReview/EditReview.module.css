@@ -217,6 +217,30 @@
   padding-inline: 0;
 }
 
+.findRegex {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-2);
+  margin-inline-start: var(--q-space-2);
+}
+
+.findRegex > span {
+  color: var(--q-ink-muted);
+  font-size: var(--q-text-xs);
+  font-weight: var(--q-weight-medium);
+}
+
+.findNote {
+  margin: 0;
+  color: var(--q-ink-secondary);
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+}
+
+.findNote[data-fault] {
+  color: var(--q-danger);
+}
+
 .actionSlot {
   display: contents;
 }
@@ -270,11 +294,34 @@
 }
 
 .settings {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   flex: 0 1 auto;
-  overflow: auto;
   min-height: 0;
   max-height: 40%;
+}
+
+.settingsScroll {
+  overflow: auto;
   scroll-snap-type: y proximity;
+  scroll-padding-block-end: var(--q-scroll-cue-h);
+}
+
+/* Let the short forms fit while keeping space for totals, a chapter and its matches. */
+.settings:has(.findRuleCard, .splitRules) {
+  max-height: max(40%, calc(100% - 220px));
+}
+
+/* On short panels the labels fit beside the fields, leaving the limits in view. */
+@container edit-review (height < calc(220px + 26rem)) {
+  .splitRules > [data-q-slot='select'],
+  .splitRules [data-q-slot='input-field'] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--q-space-2);
+  }
 }
 
 .settings .scopeRow {
@@ -408,7 +455,7 @@
   font-weight: 500;
 }
 
-.reviewDraftsBtn[data-q-slot='button'] {
+.reviewNoticeBtn[data-q-slot='button'] {
   font-size: var(--q-text-xs);
   color: var(--q-warn);
   background: var(--q-warn-subtle);
@@ -694,6 +741,17 @@
   border-block-end: 1px solid var(--q-border-subtle);
   background: var(--q-bg-chrome);
   box-sizing: border-box;
+}
+
+.unlisted {
+  color: var(--q-ink-muted);
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-xs);
+}
+
+/* On the paper the note lines up with the text of its block. */
+.previewStage .unlisted {
+  padding-inline: 4px;
 }
 
 @media (pointer: coarse) {

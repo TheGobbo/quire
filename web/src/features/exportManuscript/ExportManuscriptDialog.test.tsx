@@ -50,7 +50,7 @@ async function openExport(source: 'manuscript' | 'pdf') {
   };
   const optionRows = () =>
     document.querySelectorAll('[data-testid^="export-opt-"], [data-testid^="export-scope-"], [data-testid="export-volume-select"]');
-  return { store, triggerDownload, byTestId, card, choose, radios, optionRows };
+  return { store, client, triggerDownload, byTestId, card, choose, radios, optionRows };
 }
 
 describe('Export dialog', () => {
@@ -58,6 +58,83 @@ describe('Export dialog', () => {
     const { radios } = await openExport('manuscript');
     expect(radios().map((r) => r.dataset.testid)).toEqual(EXPORT_CHOICES.map((c) => `export-format-${c}`));
     expect(radios().filter((r) => r.getAttribute('aria-disabled') === 'true')).toEqual([]);
+  });
+
+  it.each([false, true])('exports DOCX with the selected book layout setting (%s)', async (layout) => {
+    const { client, byTestId, choose } = await openExport('manuscript');
+    choose('docx');
+    const toggle = byTestId('export-opt-book-layout')!;
+    const note = () => byTestId('export-manuscript-note')!.textContent;
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    const clean = note();
+    expect(clean).toContain('trim size');
+    expect(clean).not.toContain('Update > Indexes');
+    act(() => toggle.click());
+    expect(note()).toContain('chapter breaks');
+    expect(note()).toContain('Reading PDF');
+    expect(note()).toContain('added');
+    expect(note()).toContain('If you include Contents');
+    expect(note()).toContain('Tools > Update > Indexes and Tables');
+    expect(note()).not.toContain('Book 1');
+    if (!layout) {
+      act(() => toggle.click());
+      expect(note()).toBe(clean);
+    }
+    await act(async () => byTestId('export-manuscript-submit')!.click());
+    expect(client.exportManuscript).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ format: 'docx', include_book_layout: layout }),
+    );
+  });
+
+  it('names the first book only when its layout applies to the whole Word export', async () => {
+    const { store, choose, byTestId } = await openExport('manuscript');
+    const structure = store.getState().structure!;
+    const volumes = [1, 2].map((id) => ({
+      ...structure.volumes[0], volume_id: id, node_ids: [id], first_node: id, last_node: id,
+    }));
+    act(() => store.setState({ structure: { ...structure, volumes }, activeVolumeId: 2 }));
+    const note = () => byTestId('export-manuscript-note')!.textContent;
+    choose('docx');
+    expect(note()).not.toContain('Book 1');
+    act(() => byTestId('export-opt-book-layout')!.click());
+    expect(note()).toContain('Book 1');
+    act(() => byTestId('export-scope-volume')!.click());
+    expect(note()).not.toContain('Book 1');
+    act(() => byTestId('export-scope-work')!.click());
+    expect(note()).toContain('Book 1');
+    choose('epub');
+    expect(note()).not.toContain('Book 1');
+  });
+
+  it('announces the Word export choice separately from the full instructions', async () => {
+    const { choose, byTestId } = await openExport('manuscript');
+    choose('docx');
+    const note = byTestId('export-manuscript-note')!;
+    const status = byTestId('export-manuscript-body')!.querySelector('[role="status"]')!;
+    expect(note.closest('[role="status"]')).toBeNull();
+    expect(status.textContent).toBe('Clean Word manuscript.');
+    act(() => byTestId('export-opt-book-layout')!.click());
+    expect(status.textContent).toBe('Word manuscript with book layout.');
+    expect(note.querySelectorAll('p').length).toBeGreaterThan(1);
+    expect(note.textContent).toContain('LibreOffice');
+    act(() => byTestId('export-opt-book-layout')!.click());
+    expect(status.textContent).toBe('Clean Word manuscript.');
+  });
+
+  it('keeps the book layout switch and its value exclusive to DOCX', async () => {
+    const { client, byTestId, choose } = await openExport('manuscript');
+    choose('docx');
+    act(() => byTestId('export-opt-book-layout')!.click());
+    for (const choice of EXPORT_CHOICES) {
+      if (choice === 'docx') continue;
+      choose(choice);
+      expect(byTestId('export-opt-book-layout'), choice).toBeNull();
+    }
+    choose('markdown');
+    await act(async () => byTestId('export-manuscript-submit')!.click());
+    const [[payload]] = vi.mocked(client.exportManuscript).mock.calls;
+    expect(payload.format).toBe('markdown');
+    expect(payload).not.toHaveProperty('include_book_layout');
   });
 
   it('opens over an imported PDF with only the .quire file to choose', async () => {

@@ -3,7 +3,7 @@
 //! eligibility, and heading tracking all read it.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ptr;
 
 use crate::export::{CraftPreset, MAX_PRESET_JSON_BYTES, PresetDropCapSpec};
@@ -15,6 +15,7 @@ use crate::model::{
 };
 use crate::session::TypographyPatch;
 use crate::structure::seams::{HostSeams, SeamDelta};
+use crate::structure::{VolumeOpenings, opens_own_divider, volume_openings};
 
 use super::fonts::FontRegistry;
 use super::markup::{chapter_label, escape_typst_string, resolve_end_page_lines_for_work};
@@ -706,8 +707,18 @@ impl<'a> FontScanText<'a> {
             .map_or(&[], |path| &path[..path.len().min(2)])
     }
 
+    /// The openings of a volume of `nodes`. `None` without divider pages.
+    pub(super) fn volume_openings(
+        &self,
+        nodes: &[&LiteraryNode],
+        continued_containers: &BTreeSet<NodeId>,
+    ) -> Option<VolumeOpenings> {
+        let ancestors = self.ancestors.as_ref()?;
+        Some(volume_openings(nodes, ancestors, continued_containers))
+    }
+
     pub(super) fn opens_divider(&self, node: &LiteraryNode) -> bool {
-        self.ancestors.is_some() && !node.children.is_empty() && self.dividers(node.id).len() < 2
+        self.ancestors.is_some() && opens_own_divider(node, self.dividers(node.id).len())
     }
 
     pub(super) fn chapter_label(&self, layout: &LayoutSpec, node: &LiteraryNode) -> Option<String> {
@@ -2253,6 +2264,7 @@ mod tests {
                 &BTreeMap::new(),
                 &HashMap::new(),
                 &HashMap::new(),
+                &BTreeSet::new(),
                 &work.whole_work_chapter_numbers(),
             );
             let skipped = warnings

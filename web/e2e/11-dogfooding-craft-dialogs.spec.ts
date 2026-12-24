@@ -314,11 +314,18 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await bookOpt.getByRole('button', { name: 'Close Book Options' }).click();
     await expect(bookOpt).toBeHidden();
 
-    // 5. Compile volume & double-click Title Page (page 1) -> opens Page Design dialog!
+    // 5. Compile volume -> stays on the "Book 1" divider picked in step 2. Turn back to the Title Page
+    //    (page 1) and double-click it -> opens Page Design dialog!
     await page.getByTestId('ribbon-compile-book').click();
     await expect(page.getByTestId('spread-stage')).toBeVisible({ timeout: 40_000 });
     await expect(page.getByTestId('btn-customize-special-page')).toBeVisible();
-    await page.getByTestId('spread-page-1').dblclick();
+    const titlePage = page.getByTestId('spread-page-1');
+    await expect(titlePage).toHaveCount(0);
+    await expect(async () => {
+      if (!(await titlePage.isVisible())) await page.getByTestId('btn-prev-spread').click({ timeout: 1_000 });
+      await expect(titlePage).toBeVisible({ timeout: 500 });
+    }).toPass();
+    await titlePage.dblclick();
     await expect(page.getByTestId('page-design-dialog')).toBeVisible();
     await page.getByTestId('page-design-dialog').getByRole('button', { name: 'Close', exact: true }).click();
     await expect(page.getByTestId('page-design-dialog')).toBeHidden();

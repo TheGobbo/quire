@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ErrorReason, RangeViolation};
 use crate::importer::outline::split_heading_title_and_footnotes;
 use crate::model::{Block, Inline, LiteraryNode, NodeId, NodeKind, Work};
+use crate::pattern::PatternError;
 use crate::policy::{MAX_IMPORT_NODES, MAX_SPLIT_CANDIDATES, MAX_TITLE_CHARS};
 use crate::structure::chapter_breaks::title_exceeds;
 use crate::structure::relocation::BlockRelocation;
@@ -175,8 +176,7 @@ pub(crate) fn default_split_kind(parent_kind: NodeKind) -> NodeKind {
 pub(crate) enum SplitError {
     NodeNotFound(NodeId),
     Invalid(String),
-    /// A pattern the regular expression engine refuses, with its one-line cause.
-    InvalidPattern(String),
+    Pattern(PatternError),
     /// A count or length outside its bounds.
     OutOfRange(RangeViolation),
     /// Invalid input with a typed cause adapters phrase on their own.
@@ -201,9 +201,7 @@ impl SplitError {
         match self {
             Self::NodeNotFound(id) => format!("node {} not found", id.0),
             Self::Invalid(message) | Self::Rejected { message, .. } => message,
-            Self::InvalidPattern(cause) => crate::error::format_error_chain(
-                &crate::error::SessionError::InvalidPattern(crate::error::PatternFault(cause)),
-            ),
+            Self::Pattern(error) => error.into_message(),
             Self::OutOfRange(range) => range.to_string(),
         }
     }

@@ -6,6 +6,7 @@ import {
   compareCalVer,
   DEFAULT_RELEASE_MANIFEST_URL,
   fetchReleaseManifest,
+  isAllowedReleaseUrl,
   QUIRE_GITHUB_REPO_URL,
 } from '@/client/version';
 import studioStyles from '@/components/studio.module.css';
@@ -124,7 +125,9 @@ export function DownloadView() {
       : t('settings.desktopReleaseAvailable', { latest });
   };
 
-  const fallbackReleasesUrl = manifest?.release_url ?? `${QUIRE_GITHUB_REPO_URL}/releases`;
+  const fallbackReleasesUrl = isAllowedReleaseUrl(manifest?.release_url)
+    ? manifest.release_url
+    : `${QUIRE_GITHUB_REPO_URL}/releases`;
   const showBackToStudio = downloadOpenedFromStudio || isNative;
   const activeGuide = PWA_DEVICE_GUIDES[pwaDevice];
 

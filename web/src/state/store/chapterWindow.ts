@@ -36,10 +36,13 @@ export async function readChapterBlocks(
   start = 0,
   includeNeighbors = true,
 ): Promise<ChapterView> {
-  const read = (offset: number, limit: number, neighbors = includeNeighbors) =>
-    client.readChapter(nodeId, offset, Math.min(READ_SIZE, limit), {
+  const read = async (offset: number, limit: number, neighbors = includeNeighbors) => {
+    const chapter = await client.readChapter(nodeId, offset, Math.min(READ_SIZE, limit), {
       ...STUDIO_READ_CHAPTER_OPTS, includeNeighbors: neighbors,
     });
+    if (!chapter) throw new QuireError('Missing chapter reply', 'invalid_response');
+    return chapter;
+  };
   for (let attempt = 0; attempt < 2; attempt++) {
     let window = await read(start, count);
     // Undo or deletion may have removed the entire tail of a chapter.

@@ -50,7 +50,7 @@ fn prop_allows_null(schema: &Value) -> bool {
 
 /// Smallest value the advertised property schema accepts, so a probe call clears every
 /// required-field check and reaches the checks under test.
-fn minimal_valid_value(schema: &Value) -> Value {
+pub(super) fn minimal_valid_value(schema: &Value) -> Value {
     if let Some(first) = schema["enum"]
         .as_array()
         .and_then(|vals| vals.iter().find(|v| !v.is_null()))
@@ -260,6 +260,28 @@ fn mcp_schema_parity_nullable_enums_enforced_required_fields_and_numeric_bounds(
         "expected at least 17 nullable enum fields across MCP tools, found {nullable_enum_count}"
     );
 
+    // Import policies advertise the default the core applies when they are omitted.
+    let policy_default = |tool: &str, field: &str| &by_name[tool]["properties"][field]["default"];
+    for tool in [
+        "import_source",
+        "import_manuscripts",
+        "append_manuscript",
+        "stage_replace_manuscript",
+    ] {
+        assert_eq!(
+            policy_default(tool, "structure_policy"),
+            &json!(quire_core::importer::StructurePolicy::default()),
+            "{tool}"
+        );
+    }
+    for tool in ["import_manuscripts", "append_manuscript"] {
+        assert_eq!(
+            policy_default(tool, "combine_mode"),
+            &json!(quire_core::importer::CombineMode::default()),
+            "{tool}"
+        );
+    }
+
     // 2. Every declared required field is enforced: `{}` names the first missing one.
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
@@ -417,6 +439,22 @@ fn mcp_schema_parity_nullable_enums_enforced_required_fields_and_numeric_bounds(
         1.0,
     );
 
+    for page in [
+        "title_page_ornament",
+        "divider_ornament",
+        "end_page_ornament",
+    ] {
+        let ornament = &typo_patch[page]["properties"];
+        for (field, lo, hi) in [
+            ("height_mm", 3.0, 60.0),
+            ("opacity", 0.1, 1.0),
+            ("gap_mm", 0.0, 20.0),
+        ] {
+            let label = format!("set_typography.patch.{page}.{field}");
+            assert_bounds(&ornament[field], &label, lo, hi);
+        }
+    }
+
     let imp_patch = &by_name["set_imposition"]["properties"]["patch"]["properties"];
     let creep_mode_enum = imp_patch["creep_mode"]["enum"]
         .as_array()
@@ -474,7 +512,8 @@ fn mcp_schema_parity_nullable_enums_enforced_required_fields_and_numeric_bounds(
 #[test]
 fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
     use quire_core::model::{
-        ChapterOverride, ImageSpec, ImpositionSpec, LayoutSpec, NodeId, SewingMarksSpec,
+        ChapterOverride, ImageSpec, ImpositionSpec, LayoutSpec, NodeId, PageOrnamentSpec,
+        SewingMarksSpec,
     };
 
     let tools = tool_definitions(McpTransport::Stdio);
@@ -697,6 +736,33 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
         }
     }
 
+    // 3c. PageOrnamentPatch bounds match PageOrnamentSpec::validate() on every page that has one.
+    type Ornament = fn(&mut LayoutSpec) -> &mut PageOrnamentSpec;
+    let pages: [(&str, Ornament); 3] = [
+        ("title_page_ornament", |l| &mut l.title_page_ornament),
+        ("divider_ornament", |l| &mut l.divider_ornament),
+        ("end_page_ornament", |l| &mut l.end_page_ornament),
+    ];
+    let ornament_cases: Vec<BoundCase<PageOrnamentSpec>> = vec![
+        ("height_mm", 0.5, |o, v| o.height_mm = v),
+        ("opacity", 0.01, |o, v| o.opacity = v),
+        ("gap_mm", 0.5, |o, v| o.gap_mm = v),
+    ];
+    for (page, ornament) in pages {
+        for (field, eps, set) in &ornament_cases {
+            let (lo, hi) = bounds(&typo[page]["properties"][field]);
+            for (val, want_ok) in [(lo, true), (hi, true), (lo - eps, false), (hi + eps, false)] {
+                let mut spec = LayoutSpec::default();
+                set(ornament(&mut spec), val);
+                assert_eq!(
+                    spec.validate(None, None).is_ok(),
+                    want_ok,
+                    "PageOrnamentSpec bound drift for {page}.{field} ({val})"
+                );
+            }
+        }
+    }
+
     // 4. ImpositionPatch & SewingMarksPatch bounds match ImpositionSpec::validate() / SewingMarksSpec::validate().
     let imp = tool_props("set_imposition")["patch"]["properties"]
         .as_object()
@@ -772,9 +838,10 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
 
 #[test]
 fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs() {
-    // Ceiling for compact `tools/list` JSON: 41,800 B. The 59 tools measure 41,719 B over stdio and
-    // 41,547 B over HTTP, which leaves room for one short field; anything larger has to shorten
-    // wording elsewhere. The ceiling was 41,600 B until `reset_settings` (402 B) arrived and rose
+    // Ceiling for compact `tools/list` JSON: 41,800 B. The 59 tools measure 41,677 B over stdio and
+    // 41,505 B over HTTP, which leaves room for one short field; anything larger has to shorten
+    // wording elsewhere. Each page ornament of `set_typography` takes about 430 B, because schemas are
+    // inlined on the wire. The ceiling was 41,600 B until `reset_settings` (402 B) arrived and rose
     // to 41,950 B for `split_chapter` block lists, until redundant schema prose was trimmed.
     // Never raise it past `HARD_CEILING_BYTES`.
     const MAX_TOOLS_LIST_BYTES: usize = 41_800;
@@ -1033,6 +1100,9 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
 fn mcp_tools_are_closed_bounded_and_free_of_action_discriminators() {
     const MAX_DESCRIPTION_BYTES: usize = 500;
     const MAX_TOP_LEVEL_PROPERTIES: usize = 12;
+    // The widest tool has two texts, five match options, a scope, a sample window, a dry run and a
+    // version guard, which are valid together, and either `skip` or `only`.
+    const MAX_REPLACE_TEXT_PROPERTIES: usize = 13;
 
     fn assert_closed(val: &Value, path: &str) {
         match val {
@@ -1070,11 +1140,22 @@ fn mcp_tools_are_closed_bounded_and_free_of_action_discriminators() {
             let props = tool["inputSchema"]["properties"]
                 .as_object()
                 .expect("tool properties");
+            let max_properties = match name {
+                "replace_text" => MAX_REPLACE_TEXT_PROPERTIES,
+                _ => MAX_TOP_LEVEL_PROPERTIES,
+            };
             assert!(
-                props.len() <= MAX_TOP_LEVEL_PROPERTIES,
+                props.len() <= max_properties,
                 "tool '{name}' has {} top-level properties",
                 props.len()
             );
+            // A call takes one of the two, and only the descriptions can say so.
+            for (field, other) in [("skip", "`only`"), ("only", "`skip`")] {
+                if let Some(field) = props.get(field) {
+                    let description = field["description"].as_str().expect("description");
+                    assert!(description.contains(other), "{name}: {description}");
+                }
+            }
             for discriminator in ["action", "mode", "batch_action"] {
                 assert!(
                     !props.contains_key(discriminator),

@@ -351,6 +351,7 @@ export function createMockClient(
     deleteBlocks: async (_n: number, indices: number[]) => indices.length,
     replaceText: async () => ({
       dry_run: true,
+      matches: 0,
       replacements: 0,
       affected_nodes: [],
       by_node: [],
@@ -498,6 +499,7 @@ export function createMockClient(
       state_version: selection.expectedStateVersion,
       projected_delta_bytes: 0,
       over_limit_bytes: 0,
+      dpi: [],
     }),
     applyBookAssetBatch: async () => ({
       replaced_count: 0,

@@ -214,7 +214,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     }
   });
 
-  test('the navigator follows the view at one width: start pages in Spread, signatures in Sheets, chapters in Text', async ({
+  test('the navigator keeps [ Chapters | Books ] across views with context metadata and collapsible Signatures in Sheets', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 860 });
@@ -230,6 +230,8 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     const paneWidth = async () => (await pane.boundingBox())!.width;
     await id('view-mode-edit').click();
     await expect(id('literary-tree')).toBeVisible();
+    await expect(id('left-tab-literary')).toHaveText('Chapters');
+    await expect(id('left-tab-physical')).toHaveText('Books');
     const textWidth = await paneWidth();
 
     // Spread numbers a chapter row by the page it starts on once the book is compiled.
@@ -238,43 +240,78 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     const compiled = await page.evaluate(() => window.__quireAgent.waitForCompile(60_000));
     expect(compiled.compileState).toBe('ready');
     await expect(id('tree-node-2')).toContainText(/p\. \d+/);
+    await expect(id('left-pane-signatures')).toHaveCount(0);
     expect(await paneWidth()).toBe(textWidth);
 
-    // Sheets lists the signatures of the one book under a plain heading, and a row opens its signature.
+    // Switching back to Manuscript immediately updates chapter rows back to word counts.
+    await id('ribbon-tab-manuscript').click();
+    await expect(id('tree-node-2')).not.toContainText(/p\. \d+/);
+    await expect(id('tree-node-2')).toContainText(/\d+/);
+    expect(await paneWidth()).toBe(textWidth);
+
+    // Sheets keeps [ Chapters | Books ], shows Sig. N on chapter rows, and exposes collapsible Signatures (N).
     await id('view-mode-imposed').click();
     await id('btn-impose-from-canvas').click();
     await expect(id('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
+    await expect(id('left-pane-switch')).toBeVisible();
+    await expect(id('left-tab-literary')).toHaveText('Chapters');
+    await expect(id('left-tab-physical')).toHaveText('Books');
+    await expect(id('literary-tree')).toBeVisible();
+    await expect(id('tree-node-2')).toContainText(/Sig\. \d+/);
+    await expect(id('tree-node-6')).toContainText(/Sig\. \d+/);
+
+    const sigToggle = id('left-pane-signatures-toggle');
     const signatures = id('left-pane-signatures');
+    await expect(sigToggle).toHaveAttribute('aria-expanded', 'true');
     await expect(signatures).toBeVisible();
-    await expect(id('literary-tree')).toHaveCount(0);
-    await expect(id('left-pane-switch')).toHaveCount(0);
     await expect(id('sig-jump-1')).toBeVisible();
     const sigCount = await signatures.locator('[data-testid^="sig-jump-"]').count();
     expect(sigCount).toBeGreaterThan(1);
     await id(`sig-jump-${sigCount}`).click();
     await expect(id('imposed-toolbar')).toContainText(`Sig ${sigCount}`);
     await expect(id(`sig-jump-${sigCount}`)).toHaveAttribute('aria-current', 'true');
+
+    // Clicking a chapter in Sheets jumps directly to the imposed sheet containing its start page.
+    await id('tree-node-2').click();
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await id('tree-node-6').click();
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    const sigText6 = (await id('tree-node-6').textContent()) ?? '';
+    const expectedSig6 = /Sig\. (\d+)/.exec(sigText6)?.[1];
+    expect(expectedSig6).toBeTruthy();
+    await expect(id('imposed-toolbar')).toContainText(`Sig ${expectedSig6}`);
+
+    // Collapsing and reopening Signatures (N) works cleanly with zero layout issues.
+    await sigToggle.click();
+    await expect(sigToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(signatures).toBeHidden();
+    await sigToggle.click();
+    await expect(sigToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(signatures).toBeVisible();
     expect(await paneWidth()).toBe(textWidth);
 
-    // Text shows the chapters again, where a second book starts from a row's Section Menu.
+    // Text shows word counts again, where a second book starts from a row's Section Menu.
     await id('view-mode-edit').click();
     await expect(id('literary-tree')).toBeVisible();
     await expect(signatures).toHaveCount(0);
+    await expect(id('tree-node-2')).not.toContainText(/Sig\.|p\./);
     expect(await paneWidth()).toBe(textWidth);
     await chooseSectionAction(page, 4, 'startBook');
     await expect(id('book-folder-2')).toBeVisible();
 
-    // With two books, Sheets switches between their signatures and the books list.
+    // With two books, Sheets still keeps [ Chapters | Books ], shows folders + collapsible Signatures,
+    // and clicking a chapter in another book switches to that book cleanly.
     await id('view-mode-imposed').click();
-    const signaturesTab = id('left-tab-literary');
-    await expect(signaturesTab).toHaveText('Signatures');
-    await expect(signaturesTab).toHaveAttribute('aria-checked', 'true');
+    await expect(id('left-tab-literary')).toHaveText('Chapters');
+    await expect(id('left-tab-literary')).toHaveAttribute('aria-checked', 'true');
+    await expect(id('book-folder-1')).toBeVisible();
+    await expect(id('book-folder-2')).toBeVisible();
     await expect(signatures).toBeVisible();
     await id('left-tab-physical').click();
     await expect(id('physical-books-list')).toBeVisible();
     await expect(id('volume-card-2')).toBeVisible();
     await expect(signatures).toHaveCount(0);
-    await signaturesTab.click();
+    await id('left-tab-literary').click();
     await expect(signatures).toBeVisible();
     expect(await paneWidth()).toBe(textWidth);
 
@@ -843,5 +880,124 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       'tutorial-finish-explore',
       'tutorial-finish-shelf',
     ]);
+  });
+
+  test('external chapter navigation auto-reveals in LeftPane and editing keeps Manuscript, Design, and Print synced', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    // 45 chapters ensure Chapter 42 sits well below the 768px LeftPane viewport and lands past Sheet 1.
+    const md = Array.from({ length: 45 }, (_, i) => {
+      const n = i + 1;
+      const needle = n === 42 ? 'quicksilver-beacon' : 'ordinary';
+      return `# Chapter ${n}\n\nParagraph one of chapter ${n} with ${needle} ink.\n\nParagraph two of chapter ${n}.\n`;
+    }).join('\n');
+    await page.getByTestId('input-import-file').setInputFiles({
+      name: 'forty-five.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from(md, 'utf8'),
+    });
+    await expect(page.getByTestId('tree-node-1')).toBeVisible({ timeout: 20_000 });
+
+    // Switch to Manuscript and jump to Chapter 42 via Ribbon Find (off-screen in LeftPane).
+    await openTab(page, 'manuscript');
+    const findInput = page.getByTestId('ribbon-find');
+    await findInput.fill('quicksilver-beacon');
+    await expect(page.getByTestId('ribbon-find-count')).toContainText('of 1', { timeout: 15_000 });
+    await page.getByTestId('ribbon-find-next').click();
+
+    // LeftPane must auto-reveal Chapter 42 cleanly inside left-pane-scroll.
+    const ch42 = page.getByTestId('tree-node-42');
+    await expect(ch42).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 });
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const pane = document.querySelector<HTMLElement>('[data-testid="left-pane-scroll"]');
+          const row = document.querySelector<HTMLElement>('[data-testid="tree-node-42"]');
+          if (!pane || !row) return false;
+          const p = pane.getBoundingClientRect();
+          const r = row.getBoundingClientRect();
+          return pane.scrollTop > 200 && r.top >= p.top - 1 && r.bottom <= p.bottom + 1;
+        }),
+      )
+      .toBe(true);
+
+    // Edit block 0 in Chapter 42 so compile/impose must run fresh from Chapter 42.
+    await page.getByTestId('edit-block-42-0').press('Enter');
+    const editor = page.getByTestId('block-editor-42-0');
+    await editor.fill('Revised paragraph one of chapter 42 with quicksilver-beacon ink.');
+    await page.getByTestId('save-block-42-0').click();
+    await expect(page.getByTestId('block-prose-42-0')).toContainText('Revised paragraph one', {
+      timeout: 15_000,
+    });
+
+    // Switch Manuscript -> Print and impose fresh sheets: lands on Chapter 42's exact signature & sheet!
+    await openTab(page, 'print');
+    await page.getByTestId('ribbon-impose-view').click();
+    const studio = page.locator('[data-quire-studio]');
+    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 45_000 });
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
+    const imposedToolbar = page.getByTestId('imposed-toolbar');
+    const landedSheetNum = Number((await imposedToolbar.getAttribute('data-quire-sheet-index')) ?? '0');
+    const landedSheetSide = (await imposedToolbar.getAttribute('data-quire-sheet-side')) ?? '';
+    const ch42PrintLabel = (await ch42.textContent()) ?? '';
+    const ch42SigMatch = /Sig\.\s*(\d+)/.exec(ch42PrintLabel);
+    expect(ch42SigMatch).not.toBeNull();
+    const ch42Sig = Number(ch42SigMatch![1]);
+    await expect(imposedToolbar).toContainText(`Sig ${ch42Sig}`);
+    await expect(page.getByTestId(`sig-jump-${ch42Sig}`)).toHaveAttribute('aria-current', 'true');
+
+    // Switch Print -> Design (even with lazily fetched reading PDF): lands on Chapter 42's exact spread!
+    await openTab(page, 'design');
+    await expect(page.getByTestId('spread-stage')).toBeVisible({ timeout: 30_000 });
+    const ch42DesignLabel = (await ch42.textContent()) ?? '';
+    const ch42PageMatch = /p\.\s*(\d+)/.exec(ch42DesignLabel);
+    expect(ch42PageMatch).not.toBeNull();
+    const exactCh42Page = Number(ch42PageMatch![1]);
+    const expectedSpreadLeft = exactCh42Page <= 1 ? 1 : exactCh42Page % 2 === 0 ? exactCh42Page : exactCh42Page - 1;
+    const spreadToolbar = page.getByTestId('spread-toolbar');
+    const leftPage = Number((await spreadToolbar.getAttribute('data-quire-spread-left-page')) ?? '0');
+    const rightPage = Number((await spreadToolbar.getAttribute('data-quire-spread-right-page')) ?? '0');
+    expect([leftPage, rightPage]).toContain(exactCh42Page);
+    expect(leftPage).toBe(expectedSpreadLeft);
+    expect(await page.evaluate(() => window.__quireAgent.getCraftTelemetry().activeSpreadPage)).toBe(
+      expectedSpreadLeft,
+    );
+
+    // Passive Design -> Print -> Design round trip keeps the exact rendered sheet, side, and spread,
+    // and clicking Chapter 42 on Print confirms landedSheetNum/landedSheetSide hold exactCh42Page.
+    await openTab(page, 'print');
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
+    expect(Number((await imposedToolbar.getAttribute('data-quire-sheet-index')) ?? '0')).toBe(
+      landedSheetNum,
+    );
+    expect(await imposedToolbar.getAttribute('data-quire-sheet-side')).toBe(landedSheetSide);
+    await expect(imposedToolbar).toContainText(`Sig ${ch42Sig}`);
+
+    await ch42.click();
+    await expect(page.getByTestId('toast-neutral')).toContainText(`p. ${exactCh42Page}`);
+    await expect(page.getByTestId('toast-neutral')).toContainText(`Sheet ${landedSheetNum}`);
+    expect(Number((await imposedToolbar.getAttribute('data-quire-sheet-index')) ?? '0')).toBe(
+      landedSheetNum,
+    );
+    expect(await imposedToolbar.getAttribute('data-quire-sheet-side')).toBe(landedSheetSide);
+
+    await openTab(page, 'design');
+    await expect(page.getByTestId('spread-stage')).toBeVisible({ timeout: 30_000 });
+    expect(await page.evaluate(() => window.__quireAgent.getCraftTelemetry().activeSpreadPage)).toBe(
+      expectedSpreadLeft,
+    );
+
+    // Manual sidebar scroll back to top must stay put when returning to Manuscript, while preserving Chapter 42 identity.
+    await page.getByTestId('left-pane-scroll').evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await openTab(page, 'manuscript');
+    await expect(page.getByTestId('block-prose-42-0')).toContainText('Revised paragraph one', {
+      timeout: 15_000,
+    });
+    await expect(ch42).toHaveAttribute('aria-selected', 'true');
+    const scrollAfter = await page.getByTestId('left-pane-scroll').evaluate((el) => el.scrollTop);
+    expect(scrollAfter).toBe(0);
   });
 });

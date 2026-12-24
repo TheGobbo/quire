@@ -1,8 +1,11 @@
+import { SUPPORTED_LOCALES } from '../src/i18n/registry';
 import { expect, nativeLibraryEntries, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
   beginFirstLesson,
   chooseExport,
+  expectBackLayerReleased,
+  openOptionsSection,
   closeTutorialGuide,
   openStudio,
   openTab,
@@ -10,6 +13,7 @@ import {
   readDraftMetas,
   seedBrowserShelfEntries,
   settleAnimations,
+  settleRibbon,
   TUTORIAL_STEP_COUNT,
   waitForDraftSaved,
 } from './helpers';
@@ -273,6 +277,36 @@ async function expectNoDuplicateTitles(page: Page, where: string) {
 }
 
 test.describe('Studio landing bookshelf', () => {
+  test('the Format Guide opens from search and protects Settings from shortcuts and file drops', async ({ page }) => {
+    await openStudio(page, DESKTOP);
+    const id = (name: string) => page.getByTestId(name);
+    const guide = id('welcome-format-guide');
+    await page.keyboard.press('Control+k');
+    await id('command-palette-input').fill('Format Guide');
+    await id('command-palette-input').press('Enter');
+    await expect(guide).toBeVisible();
+    await expect(id('command-palette')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(guide).toHaveCount(0);
+
+    await id('btn-settings').click();
+    await openOptionsSection(page, 'help', 'settings-dialog');
+    const button = id('settings-format-guide');
+    await button.click();
+    await expect(guide).toBeVisible();
+    await page.keyboard.press('Control+k');
+    await expect(id('command-palette')).toHaveCount(0);
+    await dispatchFileDrag(page, 'welcome-format-guide', 'dragover', sampleDrop());
+    await dispatchFileDrag(page, 'welcome-format-guide', 'drop', sampleDrop());
+    await page.keyboard.press('Escape');
+    await expect(guide).toHaveCount(0);
+    await expect(button).toBeFocused();
+    await expect(id('options-section-help')).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Escape');
+    await expect(id('settings-dialog')).toHaveCount(0);
+    await expect(id('welcome-dropzone')).toHaveAttribute('data-landing-state', 'first-visit');
+  });
+
   test('one drop on the Import card starts exactly one import', async ({ page }, testInfo) => {
     // Browser: every import sends one worker command. Native: every import uploads one file.
     // Two handlers owning the drop (the card and the window) would each import the same
@@ -493,6 +527,8 @@ test.describe('Studio landing bookshelf', () => {
     const card = page.getByRole('button', { name: title, exact: true });
     const shortened = card.locator('[data-display]');
     const tip = page.getByTestId('hover-tooltip');
+    // Keep the pointer off the cards as the grid moves under keyboard focus.
+    await page.mouse.move(1, 1);
     for (const dismiss of [true, false]) {
       await page.setViewportSize(DESKTOP);
       await card.press('Shift+Tab');
@@ -502,12 +538,44 @@ test.describe('Studio landing bookshelf', () => {
       await expect(tip).toBeHidden();
       if (dismiss) await page.keyboard.press('Escape');
 
-      await page.setViewportSize(SMALL_PHONE);
-      await expect(card).toBeFocused();
-      await expect(shortened).toBeVisible();
-      if (dismiss) await expect(tip).toBeHidden();
-      else await expect(tip).toHaveText(title);
+      for (const viewport of [SMALL_PHONE, DESKTOP, SMALL_PHONE]) {
+        await page.setViewportSize(viewport);
+        await expect(card).toBeFocused();
+        const narrow = viewport === SMALL_PHONE;
+        await expect(shortened).toBeVisible({ visible: narrow });
+        if (narrow && !dismiss) await expect(tip).toHaveText(title);
+        else await expect(tip).toBeHidden();
+      }
     }
+  });
+
+  test('a focused shelf label keeps its tooltip anchored when the title stays truncated on resize', async ({ page }) => {
+    await openStudio(page, DESKTOP);
+    const title = 'Observations at sunrise on the eastern shore of the Atlantic';
+    await saveBook(page, title, 1);
+    const card = page.getByRole('button', { name: title, exact: true });
+    const label = card.locator('[data-q-slot="filename"]');
+    const tip = page.getByTestId('hover-tooltip');
+    await page.mouse.move(1, 1);
+    await card.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+
+    for (const viewport of [DESKTOP, COMPACT, DESKTOP]) {
+      await page.setViewportSize(viewport);
+      await expect(card).toBeFocused();
+      await expect(label).toHaveAttribute('data-q-tip', title);
+      await expect(tip).toHaveText(title);
+      await expect(tip).toBeInViewport({ ratio: 1 });
+      await expect.poll(async () => {
+        const box = (await label.boundingBox())!;
+        const hint = (await tip.boundingBox())!;
+        return Math.abs(box.x + box.width / 2 - hint.x - hint.width / 2);
+      }).toBeLessThanOrEqual(1);
+    }
+    await page.keyboard.press('Escape');
+    await page.setViewportSize(COMPACT);
+    await settleRibbon(page);
+    await expect(tip).toBeHidden();
   });
 
   test('chapter rows reveal the original title without adding a tab stop or hiding a distinguishing word', async ({ page }) => {
@@ -666,7 +734,7 @@ test.describe('Studio landing bookshelf', () => {
     };
 
     await openStudio(page, DESKTOP);
-    for (const locale of ['en', 'de', 'fr', 'pt-BR', 'es']) {
+    for (const { code: locale } of SUPPORTED_LOCALES) {
       await page.evaluate((l) => window.localStorage.setItem('quire.locale', l), locale);
       await page.reload();
       await expect(page.getByTestId('welcome-format-guide-toggle')).toBeVisible();
@@ -687,7 +755,7 @@ test.describe('Studio landing bookshelf', () => {
     await expect(toggle).toBeFocused();
 
     const ids = await seedShelf(page, testInfo.project.name, 2);
-    for (const locale of ['en', 'de', 'fr', 'pt-BR', 'es']) {
+    for (const { code: locale } of SUPPORTED_LOCALES) {
       await page.evaluate((l) => window.localStorage.setItem('quire.locale', l), locale);
       await writeTutorialRecord(page, { bookId: ids[0]!, step: 3, status: 'active' });
       await expectNameHoldsText('welcome-tutorial-resume', locale);
@@ -893,7 +961,7 @@ test.describe('Studio landing bookshelf', () => {
       expect(report.offCentreControls, `${where}: alignment`).toEqual([]);
     };
     await openStudio(page, DESKTOP);
-    const viewports = [DESKTOP, TABLET, NARROW_TABLET, PHONE, SMALL_PHONE];
+    const viewports = [DESKTOP, COMPACT, TABLET, NARROW_TABLET, PHONE, SMALL_PHONE];
     for (const vp of viewports) {
       await page.setViewportSize(vp);
       await expectClean(`first visit @ ${vp.width}`);
@@ -901,9 +969,28 @@ test.describe('Studio landing bookshelf', () => {
     }
     await page.setViewportSize(DESKTOP);
     await seedShelf(page, testInfo.project.name, 2);
-    for (const vp of viewports) {
-      await page.setViewportSize(vp);
-      await expectClean(`shelf @ ${vp.width}`);
+    const button = page.getByTestId('welcome-format-guide-toggle');
+    const guide = page.getByTestId('welcome-format-guide');
+    for (const { code: locale } of SUPPORTED_LOCALES) {
+      await page.evaluate((l) => localStorage.setItem('quire.locale', l), locale);
+      await page.reload();
+      await expect(page.getByTestId('welcome-dropzone')).toHaveAttribute('data-landing-state', 'shelf');
+      for (const vp of viewports) {
+        await page.setViewportSize(vp);
+        await expect(button).toBeInViewport({ ratio: 1 });
+        const count = page.getByTestId('welcome-shelf-usage');
+        expect(await count.evaluate((el) => el.scrollWidth - el.clientWidth), `${locale} count @ ${vp.width}`).toBeLessThanOrEqual(1);
+        await expectClean(`${locale} shelf @ ${vp.width}`);
+      }
+      await page.setViewportSize(PHONE);
+      await button.click();
+      await expect(guide).toBeVisible();
+      await expect(guide).toContainText('.docx');
+      await expect(guide).toContainText('Typst');
+      await page.keyboard.press('Escape');
+      await expect(guide).toHaveCount(0);
+      await expect(button).toBeFocused();
+      await expectBackLayerReleased(page);
     }
   });
 

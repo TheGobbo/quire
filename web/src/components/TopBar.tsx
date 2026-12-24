@@ -16,6 +16,7 @@ import {
   Undo2,
 } from '@/ui/icons';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { APP_VERSION, compareCalVer } from '@/client/version';
 import { printPass } from '@/features/printSummary';
 import { landingHrefFor, useI18n } from '@/i18n';
 import { type CanvasViewMode, useStudioShallow } from '@/state/studioStore';
@@ -411,6 +412,9 @@ export function TopBarEnd({
     canShutdown,
     openingProject,
     textDraftCount,
+    runtimeMode,
+    runtimeVersion,
+    latestRelease,
     setSettingsOpen,
     setCommandPaletteOpen,
     shutdownLocalServer,
@@ -419,6 +423,9 @@ export function TopBarEnd({
     canShutdown: s.runtime?.capabilities.canShutdown ?? false,
     openingProject: s.openingProject,
     textDraftCount: Object.keys(s.textDrafts).length,
+    runtimeMode: s.runtime?.mode ?? s.detectedRuntimeMode,
+    runtimeVersion: s.runtime?.version ?? APP_VERSION,
+    latestRelease: s.latestRelease,
     setSettingsOpen: s.setSettingsOpen,
     setCommandPaletteOpen: s.setCommandPaletteOpen,
     shutdownLocalServer: s.shutdownLocalServer,
@@ -426,6 +433,16 @@ export function TopBarEnd({
   }));
   const [quit, setQuit] = useState<'closed' | 'confirm' | 'pending'>('closed');
   const quitting = quit === 'pending';
+  const updateAvailable =
+    runtimeMode === 'local_native' &&
+    latestRelease !== null &&
+    compareCalVer(runtimeVersion, latestRelease.version) < 0;
+  const settingsTitle = updateAvailable
+    ? t('topbar.settingsUpdateAvailable', { version: latestRelease.version })
+    : t('tip.settings');
+  const settingsAria = updateAvailable
+    ? t('topbar.settingsUpdateAvailable', { version: latestRelease.version })
+    : t('topbar.settings');
 
   return (
     <>
@@ -455,9 +472,20 @@ export function TopBarEnd({
         <QButton
           variant="ghost"
           size="xs"
-          icon={<Settings size={14} />}
-          ariaLabel={t('topbar.settings')}
-          title={t('tip.settings')}
+          icon={
+            <span className={styles.settingsIconWrap}>
+              <Settings size={14} />
+              {updateAvailable && (
+                <span
+                  className={styles.settingsUpdateDot}
+                  aria-hidden="true"
+                  data-testid="settings-update-dot"
+                />
+              )}
+            </span>
+          }
+          ariaLabel={settingsAria}
+          title={settingsTitle}
           testId="btn-settings"
           onClick={() => setSettingsOpen(true)}
         >

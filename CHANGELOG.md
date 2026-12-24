@@ -6,6 +6,13 @@ into the release tag, which is where the GitHub release notes come from.
 
 ## Unreleased
 
+- **Keep your place when changing views.** Switching chapters or moving between Manuscript,
+  Design and Print no longer flashes the opening page or the previous chapter.
+- **Local Native warns when crash recovery is unavailable.** For books with 4 MiB or more of
+  images or PDF data, the first unsaved edit offers a Save button for the Local Bookshelf.
+- **Update notices stay until you act or close them.** Local Native can remind you about the
+  same release on the next startup check after 24 hours. Turn off automatic checks in
+  Settings under Help to stop reminders.
 - **Split a chapter at any paragraph, not only at a heading.** A heading or short paragraph becomes
   the new chapter's title, and a scene break starts an untitled chapter.
 - **MCP `split_chapter_at_heading` is now `split_chapter`.** It takes `block_indices`, the
@@ -14,6 +21,91 @@ into the release tag, which is where the GitHub release notes come from.
 - **Leave pages out of the source page range with `!`.** `!1` prints every page but the cover, `!1, !200`
   drops both covers, and `1-20, !5` takes page 5 out of a range. A range that leaves no page is refused
   with a message that says so.
+- **Add ornaments and hairline rules to title, divider, and end pages.** In Book Pages, choose Ornament
+  to place an image above, below, or behind the title. Each page type has its own settings.
+- **The rule under a divider title now prints 4 mm below it,** about 6 mm closer than before. The gap in
+  that section moves it.
+- **Book Pages lists the divider of a part with its own introduction before that introduction,** also in a
+  book that holds only the introduction, and shows a preview of it.
+- **Find and replace with a regular expression.** Turn it on under `Aa.*` beside the search field in
+  Manuscript, or with the find options in Find & Replace. `$1` in the replacement puts back the first group,
+  and `$$` writes a dollar sign. Words a pattern puts back keep their italics, bold, ruby readings and line
+  breaks, also when they change places, and a match never crosses a footnote. An unfinished pattern is
+  explained beside the field. MCP `replace_text` takes `regex` too, and a dry run without `replace` only
+  searches.
+- **Find & Replace marks a change that crosses a line break.** It was counted but not marked, and After showed
+  the old text. A change across italics or bold now reads as one mark, and After shows a code block with the
+  tabs and blank lines that the edit stores. Leave one change out of a code block, and the list, the count
+  and After follow with what that does to the others.
+- **Find & Replace shows its matches when a replacement would leave a chapter without a title.** It said that
+  nothing matched, also when you had not typed a replacement yet. It now names the chapter, and waits with
+  Apply until you type one or uncheck the title. A dry run of MCP `replace_text` lists these chapters in
+  `emptied_titles`.
+- **A replacement that changes nothing is not an edit.** Find & Replace lists only what a replacement
+  changes. Applying one that puts back the same text keeps Redo and the typeset book.
+- **Page & Paper has a full button on Print,** beside the paper size and fold.
+  For imported PDFs, the Design tab is disabled, so use Print to change the paper size and page fit.
+- **Open the Format Guide** from the bookshelf, Help in Settings, the command palette, Export or
+  Replace Source. It explains what Quire keeps on import. Export points to Reading PDF and Typst
+  source for the exact Spread layout. The guide explains both Word export options and what Quire
+  skips when you bring the manuscript back.
+- **Word export carries over your text styles.** The file requests your fonts for text, chapter titles and
+  code, keeps your line spacing with no extra gap between paragraphs, and follows the widow guard. Inner and outer
+  margins change sides on facing pages, and a scene break shows your own characters. Word shows your fonts
+  only where they are installed.
+- **Include book layout in a Word export.** Studio exports a clean, editable `.docx` by default. In
+  Export, choose Word manuscript and turn on Include book layout to carry over chapter breaks,
+  running heads, page numbers, contents and the book’s title, added, divider and end pages. MCP
+  `export_manuscript` takes `include_book_layout` for the same option. For a project split into
+  several books, Full Book uses Book 1’s layout settings. If you include Contents, accept Word’s
+  prompt to update fields when you open the file to fill in page numbers. In LibreOffice, use
+  Tools > Update > Indexes and Tables. Both editors reflow the text. Export a Reading PDF for the
+  exact page breaks in Spread. On re-import, Quire skips the pages and running heads it generated.
+- **Word import keeps the paragraphs you set to the left.** Where their style is justified or centred, they
+  lost that alignment when most of the document had it.
+- **Word import numbers lists and headings that use a named list style.** Those lists came in with bullets,
+  and those headings without their numbers.
+- **Word import counts the way Word does.** Headings and list items of one list count on from each other, a
+  heading style gets the level that the list gives it (1, 1.1, 2, where it was 1, 2, 3), and a level that
+  never starts again keeps counting in headings too.
+- **Word import no longer makes up "Chapter 1".** An empty heading whose list has no number to show stays
+  untitled, and the book shows its own label for it.
+- **Word import warns about every picture that it cannot find.** One with a broken link inside the file, or
+  with no link at all, was left out in silence. One that the file keeps in two forms is reported only when
+  neither form has it. The warning about a missing footnote or endnote now comes in your language.
+- **Subheadings keep their level in a Word file that Quire exported.** Those in the introduction of a nested
+  part came back too deep, and the smallest ones one level up when you asked for the chapters at level 2.
+- **Word export refuses a book that needs more document parts than Quire reads back.** A file from Quire can
+  refer to at most 16,384 distinct parts, such as pictures, headers and footers. A picture that you use many
+  times counts once. The pictures past the limit were missing when you opened the file again. Export one
+  volume at a time instead.
+- **A field without an end in a Word table hides no more than its cell.** It hid the rest of the book, or of
+  the note that the table is in. An index or a contents list that runs over several paragraphs of a note is
+  now left out whole.
+- **A line of ornaments that you typed as text stays text.** With wide gaps between the ornaments, it came
+  back from a Word or EPUB export as a scene break. In any Word or EPUB file, one with a ruby reading or a
+  footnote now stays in the book with both, also beside the heading that names its chapter.
+- **A book bound on the right can read from left to right in exports.** The Word, EPUB and Markdown files of
+  a translated manga had their text set from right to left.
+- **Exports keep the side that your book is bound on.** A book with vertical text and its spine on the left
+  was exported with the spine on the right. So was a right-bound book that you had set to the left.
+- **Every import says when it moves the spine to the right.** Text that runs from right to left starts bound
+  on the right, also when the file binds it on the left. Only EPUB import said so.
+- **EPUB import keeps the italics and bold that a stylesheet sets.** Many publishers mark thoughts, letters
+  and emphasis with a class instead of an italic tag, and those passages came in as plain text. Styles set
+  on the element itself count too, also in footnotes, and upright text inside an italic passage stays
+  upright. Chapter headings, captions and table header cells keep the look that Quire gives them.
+- **EPUB import finds more footnotes.** A note no longer needs EPUB 3 markup or a file with "note" in its
+  name: Quire also reads the note classes of older books, and a short paragraph whose link leads back to the
+  number that cites it, in the same chapter or in another file. They print at the foot of the page, and a
+  "Notes" heading or chapter that has given up all its notes is left out. The import report counts both, so
+  look there if a book links its own paragraphs back and forth by number.
+- **A note with a picture stays in the text on EPUB import.** The picture used to be lost. A note with a
+  table, a heading or preformatted text stays too, with its lines as they were. A note from a file outside
+  the reading order prints in a section after the book. The number that cites the note stays as text, and
+  the import report counts these notes.
+- **EPUB and HTML import says when it moves a picture out of a sentence.** The picture goes below the text it
+  stood in, and one warning counts them for the whole book.
 
 ## 2026.12.20
 

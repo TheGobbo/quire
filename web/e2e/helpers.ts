@@ -28,6 +28,11 @@ export async function settleAnimations(page: Page) {
   );
 }
 
+// Ribbon labels refit one frame after the window changes size.
+export const settleRibbon = (page: Page) => page.evaluate(() => new Promise<void>((resolve) =>
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+));
+
 /** A Ribbon tab, as its `ribbon-tab-*` test id names it. */
 export type RibbonTab = 'file' | 'manuscript' | 'design' | 'print';
 
@@ -196,6 +201,56 @@ export async function openAssetsFromPalette(page: Page) {
   await expect(page.getByTestId('command-palette')).toBeVisible();
   await page.getByTestId('command-palette-input').fill('assets');
   await page.getByTestId('palette-item-assets').click();
+}
+
+/**
+ * Removes ornaments a test uploaded to the library, which a Local Native worker shares with the
+ * specs it runs next. Closes whatever dialogs are open to reach it.
+ */
+export async function cleanupUploadedOrnaments(
+  page: Page,
+  ids: readonly string[],
+  width: number,
+): Promise<void> {
+  if (ids.length === 0 || page.isClosed()) return;
+  const assetsDialog = page.getByTestId('assets-dialog');
+  if (!(await assetsDialog.isVisible().catch(() => false))) {
+    for (let i = 0; i < 4; i++) {
+      const openModal = page.locator('[role="dialog"], [role="alertdialog"]').first();
+      if (!(await openModal.isVisible().catch(() => false))) break;
+      await page.keyboard.press('Escape');
+      await openModal.waitFor({ state: 'hidden', timeout: 3_000 }).catch(() => {});
+    }
+    await openTab(page, 'file');
+    if (width < 600) {
+      await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
+    }
+    await page.getByTestId('ribbon-manage-assets').click();
+    await expect(assetsDialog).toBeVisible();
+  }
+  for (const id of ids) {
+    const removeBtn = assetsDialog.getByTestId(`remove-ornament-${id}`);
+    if (!(await removeBtn.isVisible().catch(() => false))) continue;
+    await removeBtn.click();
+    const confirmBtn = page.getByTestId('confirm-remove-inuse-asset');
+    const needsConfirm = await Promise.race([
+      confirmBtn
+        .waitFor({ state: 'visible', timeout: 5_000 })
+        .then(() => true)
+        .catch(() => false),
+      removeBtn
+        .waitFor({ state: 'hidden', timeout: 5_000 })
+        .then(() => false)
+        .catch(() => false),
+    ]);
+    if (needsConfirm && (await confirmBtn.isVisible().catch(() => false))) {
+      await confirmBtn.click();
+      await expect(page.getByTestId('assets-remove-inuse-confirm')).toBeHidden({ timeout: 10_000 });
+    }
+    await expect(removeBtn).toBeHidden({ timeout: 10_000 });
+  }
+  await assetsDialog.locator('[data-q-dialog-dismiss]').click();
+  await expect(assetsDialog).toBeHidden();
 }
 
 /**

@@ -17,6 +17,7 @@ import type {
   ChapterPreview,
   ChapterView,
   CombineInput,
+  DiffRun,
   EditBlockOptions,
   EditBlockResult,
   ExportManuscriptInput,
@@ -39,6 +40,7 @@ import type {
   PrintExport,
   ProjectCapabilities,
   QuireClient,
+  QuireError,
   ReplaceManuscriptStageOptions,
   ReplaceManuscriptStageReport,
   ReplaceReport,
@@ -60,7 +62,7 @@ import type {
 import type { ReleaseManifest } from '@/client/version';
 import type { I18nContextValue } from '@/i18n';
 import type { ToastNotice } from '@/ui';
-import type { RenderedSheets } from './renderedSheets';
+import type { ImposedSheetsMeta, RenderedSheets } from './renderedSheets';
 
 /** File holds book-level commands; each other tab works on one canvas view (`ribbonTabs.ts`). */
 export type RibbonTabId = 'file' | 'manuscript' | 'design' | 'print';
@@ -125,13 +127,16 @@ export interface InspectorPrintReport {
   warnings: StructuredWarning[];
 }
 
-/** `returnToBookOptions` reopens Book Options when Book Pages closes. */
+/**
+ * `returnToBookOptions` reopens Book Options when Book Pages closes. `openTab` is the settings tab
+ * shown first, when it is not Text.
+ */
 export type PageDesignTarget = (
   | { kind: 'title_page' }
   | { kind: 'divider_page'; nodeId: number; title: string }
   | { kind: 'added_page'; id: string }
   | { kind: 'end_page' }
-) & { returnToBookOptions?: boolean; openArtwork?: boolean };
+) & { returnToBookOptions?: boolean; openTab?: 'artwork' | 'ornament' };
 
 /**
  * Workspace dialogs that never stack: opening one replaces the active one, and closing a kind
@@ -144,8 +149,11 @@ export type StudioModal =
   | { kind: 'exportManuscript' }
   | { kind: 'preset' }
   | { kind: 'replaceSource' }
-  /** `returnToBookOptions` reopens Book Options when Assets closes. */
-  | { kind: 'assets'; returnToBookOptions: boolean }
+  /**
+   * `returnToBookOptions` reopens Book Options when Assets closes; `returnToPageDesign` reopens
+   * Book Pages on the page it left.
+   */
+  | { kind: 'assets'; returnToBookOptions: boolean; returnToPageDesign?: PageDesignTarget }
   | { kind: 'images'; target?: { assetId: string; occurrenceKey?: string } }
   | { kind: 'bookOptions' }
   /**
@@ -186,18 +194,20 @@ export interface EditTextMark {
   plainStart?: number | null;
   plainEnd?: number | null;
   /**
-   * The text this span held when the dry run read it. Text view draws a block's marks only while
-   * every one of them still finds its text, so an edit or apply that moves or changes a marked
-   * span hides the block's marks until the rescan. An edit that leaves the same characters at
-   * every marked offset (repeated text) still passes until then.
+   * The whole text of the change when the dry run read it. Text view draws a block's marks only
+   * while every change still finds its text, so an edit or apply that moves or changes marked text
+   * hides the block's marks until the rescan. An edit that leaves the same characters at every
+   * marked offset (repeated text) still passes until then.
    */
   expect?: string;
   /**
    * The core's replacement for the whole change, for the After preview.
-   * `''` is a deletion.
+   * `''` is a deletion, and a match of a search has none.
    */
   after?: string;
-  /** A later leaf of a change that spans several inline leaves: the result is drawn on the first. */
+  /** Where `after` goes when it is not all text of this leaf, addressed as `leaf` is. */
+  runs?: readonly DiffRun[];
+  /** The change begins on an earlier leaf, which draws its result. */
   continuation?: boolean;
   skipped: boolean;
   current: boolean;
@@ -208,6 +218,8 @@ export interface EditToolState {
   replaceText: string;
   caseSensitive: boolean;
   wholeWord: boolean;
+  /** The find text is a regular expression, and the replacement can refer to its groups. */
+  regex: boolean;
   includeTitles: boolean;
   scope: 'manuscript' | 'book' | 'chapter';
   /** Rules currently enabled for Smart Typography (all 7 enabled by default). */
@@ -255,8 +267,8 @@ export interface SplitToolState {
   /** Identity of the latest requested scan (rule, limits, scope and book version). */
   scanKey: string | null;
   scanPending: boolean;
-  /** Localized reason the latest scan failed. */
-  scanError: string | null;
+  /** Only a refusal of the expression itself belongs on the input. */
+  scanError: { message: string; pattern: boolean } | null;
   scanReport: ChapterBreakReport | null;
   /** The chapters the checked candidates would leave, from a dry run of `splitAt`. */
   dryRunReport: SplitLiteraryResult | null;
@@ -459,6 +471,8 @@ export interface StudioState {
   activeModal: StudioModal | null;
   /** App-level; may stack over `activeModal` when an error toast's "Details" opens it. */
   settingsOpen: boolean;
+  /** Read-only help can sit above a draft or Settings without replacing its owner. */
+  formatGuideOpen: boolean;
   themeWrite: 'upload' | 'reset' | null;
   /** May stack over `activeModal` when the draft-storage-full toast's "Manage" opens it. */
   bookshelfOpen: boolean;
@@ -525,6 +539,8 @@ export interface StudioState {
   structuralBusyLabel: string | null;
   /** Plain-language label of a chapter-open or quick-preview operation in flight. */
   previewBusyLabel: string | null;
+  /** A background preview is queued or rendering, without blocking work on visible pages. */
+  quickPreviewPending: boolean;
   /** True whenever any structural mutation (labeled or unlabeled) is in flight. */
   structuralBusy: boolean;
   /** Derived (`structuralBusyLabel ?? previewBusyLabel`) for progress bar, status bar, and overlay. */
@@ -574,6 +590,8 @@ export interface StudioState {
   dismissedOversize: string | null;
   /** Last `release.json` fetched this session (Settings update check or `/download`). */
   latestRelease: ReleaseManifest | null;
+  /** Whether Local Native checks `release.json` once a day on startup (persisted, default true). */
+  autoCheckUpdates: boolean;
   /** User-configurable memory vs speed profile synced to the engine & PDF canvas. */
   memoryProfile: MemoryProfile;
   /** Opt-in single-volume page limit override (`null` = profile default, `0` = unlimited, `> 0` = custom page cap). */
@@ -632,8 +650,8 @@ export interface StudioActions {
   setCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   /**
    * Canvas view switcher (TopBar): each view selects its own tab (Text → Manuscript, Spread →
-   * Design, Sheets → Print; `ribbonTabs.ts`). An imported PDF has no Design tab, so its Spread
-   * keeps the tab it was on. Never auto-imposes.
+   * Design, Sheets → Print; `ribbonTabs.ts`). For imported PDFs, Design is disabled, so Spread
+   * keeps the current tab. Never auto-imposes.
    */
   switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   setLeftPaneTab: (tab: LeftPaneTab) => void;
@@ -665,11 +683,15 @@ export interface StudioActions {
   setInspectorOverrideDraft: (nodeId: number, patch: ChapterOverridePatch) => void;
   clearInspectorOverrideDrafts: (submitted: InspectorOverrideDrafts, nodeId?: number) => void;
   setSettingsOpen: (open: boolean) => void;
+  setFormatGuideOpen: (open: boolean) => void;
   setBookshelfOpen: (open: boolean) => void;
   setExportManuscriptOpen: (open: boolean) => void;
   setPresetDialogOpen: (open: boolean) => void;
   setReplaceSourceOpen: (open: boolean) => void;
-  setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => void;
+  setAssetsOpen: (
+    open: boolean,
+    options?: { returnToBookOptions?: boolean; returnToPageDesign?: PageDesignTarget },
+  ) => void;
   /** Opening the Illustrations gallery re-reads the image list first. */
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
   setBookOptionsOpen: (open: boolean) => void;
@@ -749,7 +771,13 @@ export interface StudioActions {
   setTutorialStep: (step: number | null) => void;
   setDismissedOversize: (key: string | null) => void;
   setLatestRelease: (manifest: ReleaseManifest | null) => void;
-  pushToast: (tone: ToastNotice['tone'], message: string, action?: ToastNotice['action']) => void;
+  setAutoCheckUpdates: (enabled: boolean) => boolean;
+  pushToast: (
+    tone: ToastNotice['tone'],
+    message: string,
+    action?: ToastNotice['action'],
+    opts?: Pick<ToastNotice, 'onDismiss' | 'persistent'>,
+  ) => number;
   openDiagnostics: () => void;
   /** Opens Settings on the section that holds `focus`. */
   openSettingsAt: (focus: SettingsFocus) => void;
@@ -829,7 +857,7 @@ export interface StudioActions {
   toggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
   loadPreviewWindow: (
     pageOffset: number,
-    opts?: { maxPages?: number; targetSpreadPage?: number; fromSync?: boolean },
+    opts?: { maxPages?: number; targetSpreadPage?: number; forSelection?: boolean },
   ) => Promise<void>;
   loadMoreBlocks: (edge?: 'before' | 'after') => Promise<void>;
   jumpToPageChapter: (pageNumber: number) => Promise<void>;
@@ -862,7 +890,11 @@ export interface StudioActions {
   ) => Promise<EditBlockResult | null>;
   deleteBlock: (nodeId: number, blockIndex: number) => Promise<boolean>;
   deleteBlocks: (nodeId: number, indices: number[]) => Promise<boolean>;
-  replaceText: (opts: ReplaceTextOptions) => Promise<ReplaceReport | null>;
+  /** `onPatternFault` takes a refusal of the typed pattern in place of the error notice. */
+  replaceText: (
+    opts: ReplaceTextOptions,
+    onPatternFault?: (error: QuireError) => void,
+  ) => Promise<ReplaceReport | null>;
   applySmartTypography: (opts: SmartTypographyOptions) => Promise<TypographyCleanReport | null>;
 
   undo: (expectedStateVersion?: number) => Promise<void>;
@@ -1033,6 +1065,23 @@ export interface CachedVolumeCompile {
   activeSpreadPage: number;
 }
 
+/**
+ * Identifies which view owns the live reading position for one physical book, plus which views
+ * have already synced to it. Live coordinates stay on state (`selectedNodeId`, `activeChapter`,
+ * `textReadingBlockByNode`, `previewSpreadPage`, `activeSpreadPage`, `(imposedOutput, activeSheetIndex)`).
+ */
+export type NavAuthorityKind = 'chapter_pick' | 'text' | 'spread' | 'preview' | 'imposed';
+
+export interface NavAuthority {
+  kind: NavAuthorityKind;
+  volumeId: number;
+  synced: {
+    edit: boolean;
+    spread: boolean;
+    imposed: boolean;
+  };
+}
+
 /** Per-store mutable coordination state (timers, in-flight queues, sequence guards). */
 export interface StudioRuntime {
   toastSeq: number;
@@ -1053,6 +1102,7 @@ export interface StudioRuntime {
   shelfCapacityFreed: boolean;
   /** Project generation for which the storage-full warning toast has already been shown. */
   draftFullWarnedGen: number | null;
+  nativeLargeDraftWarning: { projectGen: number; id: number } | null;
   /** Monotonic sequence bumped on explicit shelf saves, deletes, and project transitions to drop stale autosaves. */
   draftWriteSeq: number;
   editorWrites: Set<Promise<unknown>>;
@@ -1064,13 +1114,6 @@ export interface StudioRuntime {
   imposeSeq: number;
   /** Monotonic sequence so only the latest Reading or Imposed PDF export request proceeds. */
   exportRequestSeq: number;
-  previewDebounceTimer: ReturnType<typeof setTimeout> | null;
-  previewInFlight: boolean;
-  /**
-   * The preview asked for while a render was in flight, with the pick snapshot it was asked under:
-   * once the user picks since, the render follows the new selection instead.
-   */
-  previewFollowUp: { volId: number; nodeId: number | null; pick: SelectionPick } | null;
   spotlightTimer: ReturnType<typeof setTimeout> | null;
   typoPendingByVol: Map<number, PendingTypography[]>;
   typoInFlight: boolean;
@@ -1082,11 +1125,12 @@ export interface StudioRuntime {
   impWaiters: Array<() => void>;
   compiledByVol: Map<number, CachedVolumeCompile>;
   importSeq: number;
-  spreadNavSeq: number;
-  lastSyncedSpreadSeq: number;
   textNavSeq: number;
-  lastSyncedTextSeq: number;
-  lastNavSource: 'spread' | 'text' | null;
+  navAuthority: NavAuthority | null;
+  /** Lightweight sheet pass metadata retained across Low Memory `imposedOutput` release (zero PDF bytes). */
+  lastImposedMeta: ImposedSheetsMeta | null;
+  /** True only while the active book remains at its untouched opening before explicit user navigation. */
+  bookOpeningUntouched: boolean;
   textScrollToken: number;
   textReadingBlockByNode: Map<number, number>;
   /** Opening baseline text/markup captured when a text draft starts, for save conflict checks. */
@@ -1165,6 +1209,7 @@ export interface StoreInternals {
     action: () => Promise<boolean>,
     options?: { stillRequested?: () => boolean; checkpointBookId?: string },
   ) => Promise<boolean>;
+  cancelQueuedPreview: () => void;
   refreshQuickPreview: (volId: number, nodeId: number | null) => Promise<void>;
   /**
    * Resolves when the running preview render loop ends, follow-up renders included: at once when
@@ -1182,12 +1227,17 @@ export interface StoreInternals {
   ensureBookSelection: () => boolean | Promise<boolean>;
   ensureLayoutSettings: () => Promise<boolean>;
   refreshLoadedChapter: (client: QuireClient) => Promise<void>;
-  syncReadingPosition: (fromView: CanvasViewMode, toView: CanvasViewMode) => void;
+  /** Prepare a single commit for the view and its reading position, if there is a position to sync. */
+  syncReadingPosition: (
+    fromView: CanvasViewMode,
+    toView: CanvasViewMode,
+  ) => ((view: SliceStatePatch) => void) | undefined;
   openChapterForPage: (
     nodeId: number,
     page: number,
     startPage: number,
     endPage: number,
+    opts?: { switchView?: boolean; authToAck?: NavAuthority | null },
   ) => Promise<void>;
 }
 

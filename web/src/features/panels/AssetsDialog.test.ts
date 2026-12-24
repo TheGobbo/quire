@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { ImageRole } from '@/client/types';
 import { makeTestImageDiagnostic, makeTestVolumeSettings } from '@/state/store/testFixtures';
 import {
   buildUnlinkPatch,
@@ -67,6 +68,9 @@ describe('buildUnlinkPatch', () => {
       drop_cap: { mode: 'typographic' as const, lines: 3, gap_mm: 1.5, font_family: 'EB Garamond' },
       scene_break_asset: 'fleuron',
       chapter_heading_ornament_asset: 'fleuron',
+      title_page_ornament: { ...base.title_page_ornament, asset: 'fleuron' },
+      divider_ornament: { ...base.divider_ornament, asset: 'fleuron' },
+      end_page_ornament: { ...base.end_page_ornament, asset: 'fleuron' },
     };
     const unsets = (_ids: readonly string[], fam: string | null | undefined) =>
       fam === 'EB Garamond';
@@ -79,59 +83,76 @@ describe('buildUnlinkPatch', () => {
     expect(buildUnlinkPatch('ornaments', ['fleuron'], book2, unsets)).toEqual({
       scene_break_asset: null,
       chapter_heading_ornament_asset: null,
+      title_page_ornament: { asset: null },
+      divider_ornament: { asset: null },
+      end_page_ornament: { asset: null },
     });
     expect(buildUnlinkPatch('ornaments', ['other'], book2, unsets)).toBeNull();
+    // An ornament printed in one place is only cleared there.
+    for (const page of ['title_page_ornament', 'divider_ornament', 'end_page_ornament'] as const) {
+      const one = { ...book2, [page]: { ...base[page], asset: 'flourish' } };
+      expect(buildUnlinkPatch('ornaments', ['flourish'], one, unsets), page)
+        .toEqual({ [page]: { asset: null } });
+    }
   });
 });
 
 describe('describeOrnamentUsage', () => {
-  it('shows the chapter-heading ornament badge for heading-only ornaments and picks worst DPI', () => {
-    const base = makeTestVolumeSettings().layout;
-    const headingOnly = {
-      ...base,
-      scene_break_asset: null,
-      chapter_heading_ornament_asset: 'flourish',
-    };
-    const headingWarn = makeTestImageDiagnostic({
-      asset_id: 'flourish',
-      role: 'chapter_heading_ornament',
-      severity: 'critical',
-      effective_dpi: 80,
-    });
-    const sceneWarn = makeTestImageDiagnostic({
-      asset_id: 'flourish',
-      role: 'scene_break',
-      severity: 'low',
-      effective_dpi: 150,
+  const base = makeTestVolumeSettings().layout;
+  const warning = (role: ImageRole, effective_dpi: number) =>
+    makeTestImageDiagnostic({
+      asset_id: 'flourish', role, effective_dpi, severity: effective_dpi < 150 ? 'critical' : 'low',
     });
 
-    expect(describeOrnamentUsage('flourish', headingOnly, [headingWarn], true)).toEqual({
-      isUsedSceneBreak: false,
-      isUsedHeading: true,
-      showHeadingBadge: true,
-      dpiWarning: headingWarn,
+  it('names every place an ornament prints and warns with the lowest DPI among them', () => {
+    const scene = warning('scene_break', 150);
+    const heading = warning('chapter_heading_ornament', 80);
+    const title = warning('title_page_ornament', 70);
+    const divider = warning('divider_ornament', 60);
+    const end = warning('end_page_ornament', 50);
+    const all = [scene, heading, title, divider, end];
+    const on = (page: 'title_page_ornament' | 'divider_ornament' | 'end_page_ornament') => ({
+      [page]: { ...base[page], asset: 'flourish' },
     });
-    // Non-typeset (PDF) projects never display heading/scene-break usage badges.
-    expect(describeOrnamentUsage('flourish', headingOnly, [headingWarn], false)).toEqual({
-      isUsedSceneBreak: false,
-      isUsedHeading: false,
-      showHeadingBadge: false,
-      dpiWarning: null,
-    });
-    // When used in both roles, keeps the heading badge and surfaces the lower effective DPI.
-    const bothRoles = { ...headingOnly, scene_break_asset: 'flourish' };
-    expect(describeOrnamentUsage('flourish', bothRoles, [sceneWarn, headingWarn], true)).toEqual({
-      isUsedSceneBreak: true,
-      isUsedHeading: true,
-      showHeadingBadge: true,
-      dpiWarning: headingWarn,
-    });
-    // Unused ornaments stay unmarked.
-    expect(describeOrnamentUsage('unused', headingOnly, [headingWarn], true)).toEqual({
-      isUsedSceneBreak: false,
-      isUsedHeading: false,
-      showHeadingBadge: false,
-      dpiWarning: null,
-    });
+    for (const [layout, expected] of [
+      [{ scene_break_asset: 'flourish' }, { roles: ['scene_break'], dpiWarning: scene }],
+      [
+        { chapter_heading_ornament_asset: 'flourish' },
+        { roles: ['chapter_heading_ornament'], dpiWarning: heading },
+      ],
+      [on('title_page_ornament'), { roles: ['title_page_ornament'], dpiWarning: title }],
+      [on('divider_ornament'), { roles: ['divider_ornament'], dpiWarning: divider }],
+      [on('end_page_ornament'), { roles: ['end_page_ornament'], dpiWarning: end }],
+      [
+        { scene_break_asset: 'flourish', chapter_heading_ornament_asset: 'flourish' },
+        { roles: ['scene_break', 'chapter_heading_ornament'], dpiWarning: heading },
+      ],
+      [
+        {
+          scene_break_asset: 'flourish',
+          chapter_heading_ornament_asset: 'flourish',
+          ...on('title_page_ornament'),
+          ...on('divider_ornament'),
+          ...on('end_page_ornament'),
+        },
+        {
+          roles: [
+            'scene_break', 'chapter_heading_ornament', 'title_page_ornament', 'divider_ornament',
+            'end_page_ornament',
+          ],
+          dpiWarning: end,
+        },
+      ],
+    ] as const) {
+      expect(describeOrnamentUsage('flourish', { ...base, ...layout }, all, true)).toEqual(expected);
+    }
+  });
+
+  it('leaves an unused ornament and every ornament of an imposed PDF unmarked', () => {
+    const used = { ...base, divider_ornament: { ...base.divider_ornament, asset: 'flourish' } };
+    const unmarked = { roles: [], dpiWarning: null };
+    const warnings = [warning('divider_ornament', 60)];
+    expect(describeOrnamentUsage('other', used, warnings, true)).toEqual(unmarked);
+    expect(describeOrnamentUsage('flourish', used, warnings, false)).toEqual(unmarked);
   });
 });

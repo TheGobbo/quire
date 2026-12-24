@@ -1,17 +1,19 @@
-use super::replace::{
-    find_match_char_ranges, replace_in_block, replace_in_string, sample_from_segments,
-};
+use super::finder::find_match_char_ranges;
+use super::samples::SampleCursor;
 use super::smarten::{RuleMask, SmartPass};
 use super::*;
 use crate::model::LiteraryNode;
+use crate::policy::MAX_PREVIEW_BYTES;
 use crate::testkit::run_seeded;
 
 fn exact() -> ReplaceOptions {
     ReplaceOptions {
         caption_placements: false,
+        own_only: false,
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
+        regex: false,
         samples: SampleWindow::default(),
         skip: None,
         only: None,
@@ -23,6 +25,24 @@ fn folded() -> ReplaceOptions {
         case_sensitive: false,
         ..exact()
     }
+}
+
+/// Makes a replacement in the one block of a chapter and gives the number of changes.
+fn replace_in_block(block: &mut Block, find: &str, replace: &str, opts: &ReplaceOptions) -> usize {
+    let mut work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "One".into(),
+            blocks: vec![block.clone()],
+            children: vec![],
+        }],
+        ..Work::default()
+    };
+    let overrides = &mut BTreeMap::new();
+    let report = replace_text(&mut work, overrides, None, find, replace, opts, false).unwrap();
+    *block = work.tree[0].blocks.remove(0);
+    report.replacements
 }
 
 #[test]
@@ -83,17 +103,7 @@ fn replace_matches_across_emphasis_and_linebreak_boundaries() {
         Inline::Text(", 1512.".into()),
     ]);
     assert_eq!(blk.plain_text(), "White Pigskin.—Basle, 1512.");
-    let mut overrides = BTreeMap::new();
-    let mut handled = std::collections::HashSet::new();
-    let n = replace_in_block(
-        &mut blk,
-        &mut overrides,
-        &mut handled,
-        "—Basle, 1512",
-        "—BASLE, 1512",
-        &exact(),
-        false,
-    );
+    let n = replace_in_block(&mut blk, "—Basle, 1512", "—BASLE, 1512", &exact());
     assert_eq!(n, 1);
     assert_eq!(blk.plain_text(), "White Pigskin.—BASLE, 1512.");
 
@@ -104,18 +114,7 @@ fn replace_matches_across_emphasis_and_linebreak_boundaries() {
         Inline::Text("OF BOOKS".into()),
     ]);
     assert_eq!(lb_blk.plain_text(), "SERIES  OF BOOKS");
-    assert_eq!(
-        replace_in_block(
-            &mut lb_blk,
-            &mut overrides,
-            &mut handled,
-            "  ",
-            " ",
-            &exact(),
-            false,
-        ),
-        1
-    );
+    assert_eq!(replace_in_block(&mut lb_blk, "  ", " ", &exact()), 1);
     assert_eq!(lb_blk.plain_text(), "SERIES OF BOOKS");
 }
 
@@ -135,15 +134,7 @@ fn insensitive_search_accepts_exact_and_lowercase_text_in_any_context() {
                 );
                 // Inline runs also go through a prefilter before allocating their leaf map.
                 let mut block = Block::paragraph(vec![Inline::Text(source.clone())]);
-                let matches = replace_in_block(
-                    &mut block,
-                    &mut BTreeMap::new(),
-                    &mut HashSet::new(),
-                    needle,
-                    "X",
-                    &opts,
-                    false,
-                );
+                let matches = replace_in_block(&mut block, needle, "X", &opts);
                 assert_eq!(matches, 1, "{needle:?} in {source:?}");
                 assert_eq!(block.plain_text(), format!("X{suffix}"));
             }
@@ -224,11 +215,12 @@ fn insensitive_review_preserves_utf16_offsets_across_titles_and_marked_leaves() 
 
 #[test]
 fn case_insensitive_replace_never_panics_on_length_changing_unicode() {
-    let mut tricky = "İİK hello HELLO".to_string();
-    let _ = replace_in_string(&mut tricky, "i", "X", &folded());
-    let replaced = replace_in_string(&mut tricky, "hello", "world", &folded());
+    let tricky = "İİK hello HELLO";
+    let mut tricky = Block::paragraph(vec![Inline::Text(tricky.into())]);
+    replace_in_block(&mut tricky, "i", "X", &folded());
+    let replaced = replace_in_block(&mut tricky, "hello", "world", &folded());
     assert_eq!(replaced, 2);
-    assert!(tricky.ends_with("world world"));
+    assert!(tricky.plain_text().ends_with("world world"));
 }
 
 #[test]
@@ -1111,13 +1103,13 @@ fn whole_word_matching_respects_word_edges_and_unicode() {
     // A needle edge that is not a word character needs no boundary on that side.
     assert_eq!(ranges("a--b", "--", true), vec![(1, 3)]);
     assert_eq!(ranges("xcat cat", "cat", true), vec![(5, 8)]);
-    let mut s = "the theme of the day".to_string();
+    let mut block = Block::paragraph(vec![Inline::Text("the theme of the day".into())]);
     let opts = ReplaceOptions {
         whole_word: true,
         ..exact()
     };
-    assert_eq!(replace_in_string(&mut s, "the", "a", &opts), 2);
-    assert_eq!(s, "a theme of a day");
+    assert_eq!(replace_in_block(&mut block, "the", "a", &opts), 2);
+    assert_eq!(block.plain_text(), "a theme of a day");
 }
 
 #[test]
@@ -1126,21 +1118,17 @@ fn samples_show_every_change_in_word_aligned_context() {
     let text = format!("{long}\"first\" {long}-- last {long}");
     let mut pass = SmartPass::new(None, RuleMask::ALL);
     pass.write = false;
-    pass.begin(NodeId(1), Some(0), true);
+    let cursor = SampleCursor::new(SampleWindow::default(), MAX_PREVIEW_BYTES);
+    pass.begin(NodeId(1), Some(0), cursor.open(NodeId(1), Some(0)));
     let mut leaf = text.clone();
     let n = pass.leaf(&mut leaf);
     assert_eq!(leaf, text, "a dry pass must not write");
     assert_eq!(n, 3);
-    let (rules, segs) = pass.finish();
+    let (rules, sample) = pass.finish();
     assert_eq!(rules, vec![SmartRule::Dashes, SmartRule::DoubleQuotes]);
-    let sample = sample_from_segments(
-        NodeId(1),
-        Some(0),
-        SampleLocationKind::Paragraph,
-        n,
-        rules,
-        segs.unwrap(),
-    );
+    let kind = SampleLocationKind::Paragraph;
+    let sample = sample.unwrap();
+    let sample = sample.into_sample(NodeId(1), Some(0), kind, n, rules);
     assert!(sample.before.starts_with("… word"), "{}", sample.before);
     assert!(sample.before.ends_with("word …"), "{}", sample.before);
     assert!(sample.after.contains("“first”") && sample.after.contains("— last"));
@@ -1985,9 +1973,11 @@ fn replace_handles_nested_footnotes_and_aligns_blockquote_and_caption_offsets() 
         "bar",
         &ReplaceOptions {
             caption_placements: false,
+            own_only: false,
             case_sensitive: true,
             include_titles: false,
             whole_word: false,
+            regex: false,
             samples: SampleWindow::default(),
             skip: None,
             only: None,
@@ -2024,9 +2014,11 @@ fn replace_handles_nested_footnotes_and_aligns_blockquote_and_caption_offsets() 
         "bar",
         &ReplaceOptions {
             caption_placements: false,
+            own_only: false,
             case_sensitive: true,
             include_titles: false,
             whole_word: false,
+            regex: false,
             samples: SampleWindow::default(),
             skip: None,
             only: Some(vec![
@@ -2471,7 +2463,7 @@ fn preformatted_edits_and_replacements_keep_the_stored_shape() {
 }
 
 #[test]
-fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_apply() {
+fn a_preview_lists_a_title_left_blank_and_the_edit_is_refused() {
     let make_work = || Work {
         tree: vec![
             LiteraryNode {
@@ -2498,18 +2490,20 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
 
     let opts = ReplaceOptions {
         caption_placements: false,
+        own_only: false,
         case_sensitive: true,
         include_titles: true,
         whole_word: false,
+        regex: false,
         samples: SampleWindow::default(),
         skip: None,
         only: None,
     };
 
     for replacement in ["", "   \t  "] {
-        for dry_run in [true, false] {
-            let mut work = make_work();
-            let err = replace_text(
+        let mut work = make_work();
+        let mut replace = |dry_run| {
+            replace_text(
                 &mut work,
                 &mut BTreeMap::new(),
                 None,
@@ -2518,12 +2512,18 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
                 &opts,
                 dry_run,
             )
-            .expect_err("emptying a chapter title must be rejected");
-            assert!(
-                err.contains("empty") && err.contains("title"),
-                "expected clear empty-title error, got: {err}"
-            );
-            // Zero partial mutations even on apply.
+        };
+        // The preview still counts and lists every match.
+        let report = replace(true).expect("a preview shows what the edit would do");
+        assert_eq!(report.emptied_titles, [NodeId(1)]);
+        assert_eq!((report.matches, report.samples.len()), (3, 3));
+        let err = replace(false).expect_err("emptying a chapter title must be rejected");
+        assert!(
+            err.contains("empty") && err.contains("title"),
+            "expected clear empty-title error, got: {err}"
+        );
+        // Nothing is written, in the title or after it.
+        {
             assert_eq!(work.tree[0].title, "Prologue");
             assert_eq!(work.tree[0].blocks[0].plain_text(), "Prologue body text.");
             assert_eq!(
@@ -2552,9 +2552,11 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
     let mut body_only = make_work();
     let body_opts = ReplaceOptions {
         caption_placements: false,
+        own_only: false,
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
+        regex: false,
         samples: SampleWindow::default(),
         skip: None,
         only: None,
@@ -2692,9 +2694,11 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
     let replacement = "y".repeat(500); // 1,000 * 500 = 500 KiB (< 512 KiB per-block cap)
     let opts = ReplaceOptions {
         caption_placements: false,
+        own_only: false,
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
+        regex: false,
         samples: SampleWindow::default(),
         skip: None,
         only: None,
@@ -2963,6 +2967,56 @@ fn shared_plate() -> (Work, AssetId, ImageSpec) {
         ..ImageSpec::default()
     };
     (work, id, spec)
+}
+
+/// Whatever items a window takes, it lists them as the whole list does. A shared caption goes with
+/// the first image that shows it, so a window that starts after that image leaves it out.
+#[test]
+fn every_window_is_a_part_of_the_whole_list_of_samples() {
+    let (mut work, id, spec) = shared_plate();
+    for node in &mut work.tree {
+        node.title.push_str("...");
+    }
+    for caption_placements in [false, true] {
+        let mut list = |offset, limit| {
+            let samples = SampleWindow {
+                offset,
+                limit,
+                ..Default::default()
+            };
+            let replace = ReplaceOptions {
+                caption_placements,
+                include_titles: true,
+                samples,
+                ..exact()
+            };
+            let smart = SmartTypographyOptions {
+                caption_placements,
+                samples,
+                ..Default::default()
+            };
+            let overrides = &mut BTreeMap::from([(id.clone(), spec.clone())]);
+            let edit = replace_text(&mut work, overrides, None, "...", "!", &replace, true);
+            let smart = apply_smart_typography(&mut work, overrides, None, true, &smart);
+            let (edit, smart) = (edit.unwrap(), smart.unwrap());
+            assert_eq!(edit.samples_total, smart.samples_total);
+            [edit.samples, smart.samples].map(|samples| -> Vec<_> {
+                (samples.iter())
+                    .map(|sample| serde_json::to_value(sample).unwrap())
+                    .collect()
+            })
+        };
+        let whole = list(0, MAX_SAMPLE_LIMIT);
+        let items = whole[0].len();
+        // Four titles, the prose, and the shared caption once or in each of its four placements.
+        assert_eq!(items, if caption_placements { 8 } else { 6 });
+        for offset in 0..=items {
+            for limit in 0..=items - offset {
+                let part = whole.each_ref().map(|all| &all[offset..offset + limit]);
+                assert_eq!(list(offset, limit), part, "{offset}, {limit}");
+            }
+        }
+    }
 }
 
 #[test]

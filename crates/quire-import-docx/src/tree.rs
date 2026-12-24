@@ -12,7 +12,7 @@ use quire_core::model::{
     Block, LiteraryNode, NodeId, NodeKind, OrderedListStyle, SourceFormat, TextAlign,
 };
 
-use crate::parser::{ParsedItem, ParsedParagraph};
+use crate::parser::{DocxListInfo, ParsedItem, ParsedParagraph};
 use crate::styles::QuireStyle;
 
 /// Converts a flat stream of [`ParsedItem`]s into a canonical [`LiteraryNode`] tree.
@@ -51,21 +51,24 @@ pub(crate) fn build_tree_from_items(
     Ok(built)
 }
 
-const MAX_TRACKED_LIST_COUNTERS: usize = 4_096;
-
-#[derive(Debug, Clone, Copy)]
-struct TrackedListCounter {
-    value: u32,
-    restart_threshold: u8,
-}
-
 struct ActiveDocxList {
     num_id: String,
     ilvl: u8,
-    ordered: bool,
-    start: Option<u32>,
-    list_style: Option<OrderedListStyle>,
+    /// The number of the first item and how the items are numbered, or `None` for bullets.
+    first: Option<(u32, OrderedListStyle)>,
     items: Vec<Vec<quire_core::model::Inline>>,
+}
+
+impl ActiveDocxList {
+    /// Whether `next` is one more item of this list. A list block numbers its items without gaps,
+    /// so a paragraph that comes later in the count starts a new one.
+    fn continues_with(&self, next: &DocxListInfo) -> bool {
+        let count = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
+        let number = self
+            .first
+            .map(|(start, style)| (start.saturating_add(count), style));
+        self.num_id == next.num_id && self.ilvl == next.ilvl && number == next.number
+    }
 }
 
 /// Consecutive code paragraphs, one line each, that become one preformatted block.
@@ -89,13 +92,10 @@ struct BlockAccumulator {
 
 impl BlockAccumulator {
     fn flush_list(&mut self) {
-        if let Some(list) = self.active_list.take()
-            && !list.items.is_empty()
-        {
-            self.blocks.push(if list.ordered {
-                Block::ordered_list(list.items, list.start, list.list_style)
-            } else {
-                Block::list(false, list.items)
+        if let Some(list) = self.active_list.take() {
+            self.blocks.push(match list.first {
+                Some((start, style)) => Block::ordered_list(list.items, Some(start), Some(style)),
+                None => Block::list(false, list.items),
             });
         }
     }
@@ -155,12 +155,7 @@ impl BlockAccumulator {
         }
     }
 
-    fn push_paragraph(
-        &mut self,
-        p: ParsedParagraph,
-        subheading_level: Option<u8>,
-        list_counters: &mut HashMap<(String, u8), TrackedListCounter>,
-    ) {
+    fn push_paragraph(&mut self, p: ParsedParagraph, subheading_level: Option<u8>) {
         if p.is_code && subheading_level.is_none() && p.list_info.is_none() {
             self.push_code(p);
             return;
@@ -181,58 +176,20 @@ impl BlockAccumulator {
         }
         if let Some(info) = p.list_info {
             self.flush_quote();
-            let matches_active = self.active_list.as_ref().is_some_and(|cur| {
-                cur.num_id == info.num_id
-                    && cur.ilvl == info.ilvl
-                    && cur.ordered == info.ordered
-                    && cur.list_style == info.list_style
-            });
-            if !matches_active {
-                self.flush_list();
-                let start = info.ordered.then(|| {
-                    list_counters
-                        .get(&(info.num_id.clone(), info.ilvl))
-                        .map_or(info.initial_start, |prev| prev.value.saturating_add(1))
-                });
-                self.active_list = Some(ActiveDocxList {
-                    num_id: info.num_id.clone(),
-                    ilvl: info.ilvl,
-                    ordered: info.ordered,
-                    start,
-                    list_style: info.list_style,
-                    items: Vec::new(),
-                });
-            }
-            if let Some(ref mut cur) = self.active_list
-                && !p.inlines.is_empty()
+            if !self
+                .active_list
+                .as_ref()
+                .is_some_and(|list| list.continues_with(&info))
             {
-                let mut probe = (info.num_id.clone(), 0u8);
-                for deeper in (info.ilvl + 1)..=crate::numbering::MAX_ILVL {
-                    probe.1 = deeper;
-                    if list_counters
-                        .get(&probe)
-                        .is_some_and(|c| info.ilvl < c.restart_threshold)
-                    {
-                        list_counters.remove(&probe);
-                    }
-                }
-                if cur.ordered {
-                    let key = (info.num_id, info.ilvl);
-                    if let Some(prev) = list_counters.get_mut(&key) {
-                        prev.value = prev.value.saturating_add(1);
-                        prev.restart_threshold = info.restart_threshold;
-                    } else if list_counters.len() < MAX_TRACKED_LIST_COUNTERS {
-                        list_counters.insert(
-                            key,
-                            TrackedListCounter {
-                                value: cur.start.unwrap_or(info.initial_start),
-                                restart_threshold: info.restart_threshold,
-                            },
-                        );
-                    }
-                }
-                cur.items.push(p.inlines);
+                self.flush_list();
             }
+            let list = self.active_list.get_or_insert_with(|| ActiveDocxList {
+                num_id: info.num_id,
+                ilvl: info.ilvl,
+                first: info.number,
+                items: Vec::new(),
+            });
+            list.items.push(p.inlines);
             return;
         }
         if p.inlines.is_empty() {
@@ -305,18 +262,48 @@ fn default_quire_leaf_level(has_containers: bool) -> u8 {
     if has_containers { 2 } else { 1 }
 }
 
-fn effective_docx_heading_level(p: &ParsedParagraph, has_containers: bool) -> Option<u8> {
-    p.heading_level.or_else(|| match p.quire_style {
-        Some(QuireStyle::Container(_)) => {
-            Some(p.direct_outline_lvl.map_or(1, |o| o.saturating_add(1)))
+/// Reads the heading level of each paragraph of a document in turn, as Word counts them.
+struct HeadingLevels {
+    has_containers: bool,
+    /// The level of the title that the text is under.
+    title: u8,
+}
+
+impl HeadingLevels {
+    fn of(items: &[ParsedItem]) -> Self {
+        let has_containers = items.iter().any(|it| {
+            matches!(
+                it,
+                ParsedItem::Paragraph(p) if matches!(p.quire_style, Some(QuireStyle::Container(_)))
+            )
+        });
+        Self {
+            has_containers,
+            title: 1,
         }
-        Some(QuireStyle::Leaf(_)) => Some(p.direct_outline_lvl.map_or_else(
-            || default_quire_leaf_level(has_containers),
-            |o| o.saturating_add(1),
-        )),
-        Some(QuireStyle::Subheading(lvl)) => Some(lvl),
-        _ => None,
-    })
+    }
+
+    fn next(&mut self, p: &ParsedParagraph) -> Option<u8> {
+        if let Some(level) = p.heading_level {
+            self.title = self.title.min(level);
+            return Some(level);
+        }
+        let title = match p.quire_style? {
+            QuireStyle::Container(_) => p.direct_outline_lvl.map_or(1, |o| o.saturating_add(1)),
+            QuireStyle::Leaf(_) => p.direct_outline_lvl.map_or_else(
+                || default_quire_leaf_level(self.has_containers),
+                |o| o.saturating_add(1),
+            ),
+            // A Quire subheading has its level inside its chapter: the first one is level 2, however
+            // deep the chapter is.
+            QuireStyle::Subheading(level) => {
+                return Some(self.title.saturating_add(level.saturating_sub(1)));
+            }
+            _ => return None,
+        };
+        self.title = title;
+        Some(title)
+    }
 }
 
 /// Converts standard OOXML items into [`OutlineItem`]s and delegates to `build_outline_tree`.
@@ -363,24 +350,18 @@ fn build_standard_heading_tree(
         }
     }
 
-    let has_containers = items.iter().any(|it| {
-        matches!(
-            it,
-            ParsedItem::Paragraph(p) if matches!(p.quire_style, Some(QuireStyle::Container(_)))
-        )
-    });
+    let mut levels = HeadingLevels::of(&items);
     let mut outline = Vec::with_capacity(items.len());
     let mut acc = BlockAccumulator::default();
-    let mut list_counters = HashMap::new();
 
     for item in items {
         match item {
             ParsedItem::Paragraph(p) => {
-                if let Some(level) = effective_docx_heading_level(&p, has_containers) {
+                if let Some(level) = levels.next(&p) {
                     acc.drain_into_outline(&mut outline);
                     let footnotes = extract_footnotes(&p.inlines);
                     outline.push(OutlineItem::Heading {
-                        level: level.clamp(1, 6),
+                        level,
                         title: p.plain,
                         inlines: p.inlines,
                         align: p.align,
@@ -388,7 +369,7 @@ fn build_standard_heading_tree(
                         footnotes,
                     });
                 } else {
-                    acc.push_paragraph(p, None, &mut list_counters);
+                    acc.push_paragraph(p, None);
                 }
             }
             ParsedItem::Table(b) | ParsedItem::Image(b) => acc.push_non_paragraph(b),
@@ -418,6 +399,7 @@ fn build_standard_heading_tree(
 fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> OutlineTreeResult {
     struct OpenContainer {
         depth: u8,
+        heading_level: u8,
         node: LiteraryNode,
     }
     struct ActiveLeaf {
@@ -503,6 +485,15 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Outli
             }
         }
 
+        /// The heading level of the title that the text comes under.
+        fn title_level(&self) -> u8 {
+            self.active_leaf
+                .as_ref()
+                .map(|leaf| leaf.chapter_heading_level)
+                .or(self.stack.last().map(|container| container.heading_level))
+                .unwrap_or(1)
+        }
+
         fn target_acc(&mut self) -> &mut BlockAccumulator {
             self.active_leaf
                 .as_mut()
@@ -557,18 +548,13 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Outli
             toc: None,
         },
     };
-    let has_containers = items.iter().any(|it| {
-        matches!(
-            it,
-            ParsedItem::Paragraph(p) if matches!(p.quire_style, Some(QuireStyle::Container(_)))
-        )
-    });
-    let mut list_counters = HashMap::new();
+    let mut levels = HeadingLevels::of(&items);
 
     for item in items {
         match item {
             ParsedItem::Paragraph(p) => {
-                if let Some(lvl) = effective_docx_heading_level(&p, has_containers) {
+                let level = levels.next(&p);
+                if let Some(lvl) = level {
                     let idx = (lvl.clamp(1, 6) - 1) as usize;
                     st.decision.heading_counts[idx] =
                         st.decision.heading_counts[idx].saturating_add(1);
@@ -584,6 +570,7 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Outli
                         st.decision.untitled_parts += usize::from(p.plain.is_empty());
                         st.stack.push(OpenContainer {
                             depth,
+                            heading_level: level.unwrap_or(1),
                             node: LiteraryNode {
                                 id: NodeId(0),
                                 kind,
@@ -604,15 +591,10 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Outli
                         st.flush_pending_prose();
                         let depth = p.direct_outline_lvl.unwrap_or_else(|| rank_depth(kind));
                         st.pop_to_depth(depth);
-                        let ch_lvl = p.direct_outline_lvl.map_or_else(
-                            || default_quire_leaf_level(has_containers),
-                            |o| o.saturating_add(1),
-                        );
-                        st.open_leaf(kind, p.plain, ch_lvl, &p.inlines);
+                        st.open_leaf(kind, p.plain, level.unwrap_or(1), &p.inlines);
                     }
                     Some(QuireStyle::Subheading(lvl)) => {
-                        st.target_acc()
-                            .push_paragraph(p, Some(lvl), &mut list_counters);
+                        st.target_acc().push_paragraph(p, Some(lvl));
                     }
                     None
                     | Some(
@@ -639,14 +621,11 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Outli
                                 continue;
                             }
                         }
-                        let base = st
-                            .active_leaf
-                            .as_ref()
-                            .map_or(1, |l| l.chapter_heading_level);
+                        let base = st.title_level();
                         let sub = p
                             .heading_level
                             .map(|lvl| (lvl.saturating_sub(base) + 1).clamp(2, 6));
-                        st.target_acc().push_paragraph(p, sub, &mut list_counters);
+                        st.target_acc().push_paragraph(p, sub);
                     }
                 }
             }
@@ -747,4 +726,39 @@ fn assign_ids(nodes: &mut [LiteraryNode], next: &mut u32) -> Result<usize, Impor
             .saturating_add(assign_ids(&mut n.children, next)?);
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A list block shows its items numbered without gaps.
+    #[test]
+    fn a_list_block_takes_only_the_next_paragraph_of_its_list() {
+        use OrderedListStyle::{Decimal, LowerAlpha};
+        let info = |num_id: &str, ilvl, number| DocxListInfo {
+            num_id: num_id.into(),
+            ilvl,
+            number,
+        };
+        for style in [Some(Decimal), None] {
+            let number = |n: u32| style.map(|style| (n, style));
+            let list = ActiveDocxList {
+                num_id: "1".into(),
+                ilvl: 1,
+                first: number(4),
+                items: vec![Vec::new(); 2],
+            };
+            assert!(list.continues_with(&info("1", 1, number(6))));
+            assert!(!list.continues_with(&info("2", 1, number(6))));
+            assert!(!list.continues_with(&info("1", 0, number(6))));
+            for other in [
+                Some((4, Decimal)),
+                Some((7, Decimal)),
+                Some((6, LowerAlpha)),
+            ] {
+                assert!(!list.continues_with(&info("1", 1, other)), "{other:?}");
+            }
+        }
+    }
 }

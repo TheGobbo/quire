@@ -1843,7 +1843,7 @@ fn multiline_image_caption_text_emits_typst_linebreaks() {
             width_px: Some(120),
             height_px: Some(80),
             intrinsic_size: Some((120.0, 80.0)),
-            faded_vpath: None,
+            faded_vpaths: Default::default(),
         },
     );
     let src = generate_typst_source(&work, &book, &nodes, &prepared, &BTreeMap::new());

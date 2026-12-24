@@ -27,7 +27,7 @@ export function useReviewSummary(report: ReplaceReport | TypographyCleanReport |
   useEffect(() => {
     if (!report) return;
     const dryRunSummary = 'replacements' in report
-      ? `replace_text dry-run: ${report.replacements} replacement(s) across ${report.affected_nodes.length} chapter(s)`
+      ? `replace_text dry-run: ${report.matches} match(es), ${report.replacements} replacement(s) across ${report.affected_nodes.length} chapter(s)`
       : `smart_typography dry-run: ${report.blocks_modified} block(s), ${report.titles_modified} title(s)`;
     store.setState({ dryRunSummary });
   }, [store, report]);

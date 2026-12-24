@@ -127,6 +127,7 @@ export function SettingsDialog() {
     compileState,
     settingsOpen,
     setSettingsOpen,
+    setFormatGuideOpen,
     setRoute,
     pushToast,
     problemLog,
@@ -141,13 +142,17 @@ export function SettingsDialog() {
     projectGen,
     themeWrite,
     setCustomThemeCss,
+    latestRelease,
     setLatestRelease,
+    autoCheckUpdates,
+    setAutoCheckUpdates,
   } = useStudioShallow((s) => ({
     runtime: s.runtime,
     structure: s.structure,
     compileState: s.compileState,
     settingsOpen: s.settingsOpen,
     setSettingsOpen: s.setSettingsOpen,
+    setFormatGuideOpen: s.setFormatGuideOpen,
     setRoute: s.setRoute,
     pushToast: s.pushToast,
     problemLog: s.problemLog,
@@ -162,7 +167,10 @@ export function SettingsDialog() {
     projectGen: s.projectGen,
     themeWrite: s.themeWrite,
     setCustomThemeCss: s.setCustomThemeCss,
+    latestRelease: s.latestRelease,
     setLatestRelease: s.setLatestRelease,
+    autoCheckUpdates: s.autoCheckUpdates,
+    setAutoCheckUpdates: s.setAutoCheckUpdates,
   }));
 
   const themeFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -355,6 +363,7 @@ export function SettingsDialog() {
     locale,
     memoryProfile,
     compileLimit: settingsCompileLimitChoice(maxCompilePagesOverride),
+    autoCheckUpdates,
     mcpProvider,
   };
 
@@ -365,6 +374,7 @@ export function SettingsDialog() {
     if (patch.compileLimit !== undefined) {
       void setMaxCompilePagesOverride(settingsCompileLimitOverride(patch.compileLimit));
     }
+    if (patch.autoCheckUpdates !== undefined) setAutoCheckUpdates(patch.autoCheckUpdates);
     if (patch.mcpProvider !== undefined) setMcpProvider(patch.mcpProvider);
   };
 
@@ -637,16 +647,23 @@ export function SettingsDialog() {
     </div>
   );
 
+  const effectiveUpdateState =
+    updateState.kind !== 'idle'
+      ? updateState
+      : latestRelease && compareCalVer(currentVersion, latestRelease.version) < 0
+        ? ({ kind: 'available', manifest: latestRelease } as const)
+        : updateState;
+
   const renderUpdateResult = () => {
-    if (updateState.kind === 'up_to_date') {
+    if (effectiveUpdateState.kind === 'up_to_date') {
       return (
         <div className={studioStyles.diagRow} data-testid="settings-update-result">
           <span>{t('settings.upToDateShort')}</span>
-          <QBadge tone="ok">{updateState.latest}</QBadge>
+          <QBadge tone="ok">{effectiveUpdateState.latest}</QBadge>
         </div>
       );
     }
-    if (updateState.kind === 'available') {
+    if (effectiveUpdateState.kind === 'available') {
       return (
         <div
           className={`${studioStyles.banner} ${studioStyles.bannerAccent}`}
@@ -655,11 +672,11 @@ export function SettingsDialog() {
           <span>
             {isNative
               ? t('settings.updateAvailable', {
-                  latest: updateState.manifest.version,
+                  latest: effectiveUpdateState.manifest.version,
                   current: currentVersion,
                 })
               : t('settings.desktopReleaseAvailable', {
-                  latest: updateState.manifest.version,
+                  latest: effectiveUpdateState.manifest.version,
                 })}
           </span>
           <QButton variant="primary" size="sm" onClick={openDownloadView}>
@@ -668,7 +685,7 @@ export function SettingsDialog() {
         </div>
       );
     }
-    if (updateState.kind === 'error') {
+    if (effectiveUpdateState.kind === 'error') {
       return (
         <div className={studioStyles.diagRow} data-testid="settings-update-result">
           <span className={styles.errorText}>{t('settings.updateOffline')}</span>
@@ -682,7 +699,8 @@ export function SettingsDialog() {
     <div className={styles.stack}>
       <div className={styles.actionsRow}>
         <span className={styles.metaText}>
-          {t('settings.currentVersion', { version: currentVersion })} · {t('settings.noPhoneHome')}
+          {t('settings.currentVersion', { version: currentVersion })} ·{' '}
+          {t(isNative && autoCheckUpdates ? 'settings.dailyChecks' : 'settings.noPhoneHome')}
         </span>
         <QButton
           variant="secondary"
@@ -705,6 +723,7 @@ export function SettingsDialog() {
     isNative,
     customThemeCssPresent: Boolean(runtime?.customThemeCssPresent),
     renderAccent,
+    openFormatGuide: () => setFormatGuideOpen(true),
     renderRuntime,
     renderCustomTheme,
     renderMcpActions,

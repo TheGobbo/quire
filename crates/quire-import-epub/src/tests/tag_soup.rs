@@ -22,6 +22,7 @@ enum Fate {
 }
 
 struct Note {
+    /// A reference names it, or a note that it takes in.
     referenced: bool,
 }
 
@@ -87,12 +88,8 @@ struct Writer<'r> {
     defs_to_write: Vec<usize>,
     /// Headings may be left open.
     open_headings: bool,
-    /// Notes written inside another note left open, which therefore define nothing themselves.
-    absorbed: Vec<bool>,
     /// Notes whose definition stands: a later element with the same id defines nothing.
     defined: Vec<usize>,
-    /// The label token of each note's reference, once written.
-    labels: Vec<Option<usize>>,
     /// Inside a hidden element left open: the start tags written in it, plus one for the hidden
     /// element itself. In pruned content every end tag closes the innermost open element
     /// whatever it names, so the hidden element ends when as many end tags have followed.
@@ -215,18 +212,13 @@ impl Writer<'_> {
         }
     }
 
-    /// A reference whose label is a token: hidden when the reference resolves, shown once when
-    /// its note sits inside another and so has no definition of its own.
+    /// A reference whose label is a token, which the note takes the place of. When its note sits
+    /// inside another, that is the note around it.
     fn noteref(&mut self) {
         let i = self.rng.range(self.refs_to_write.len());
         let note = self.refs_to_write.swap_remove(i);
         let label = self.fates.len();
-        self.fates.push(if self.absorbed[note] {
-            Fate::Shown
-        } else {
-            Fate::Dropped
-        });
-        self.labels[note] = Some(label);
+        self.fates.push(Fate::Dropped);
         self.html.push_str(&format!(
             r##"<a epub:type="noteref" href="#n{note}"> T{label} </a>"##
         ));
@@ -247,12 +239,7 @@ impl Writer<'_> {
             let i = self.rng.range(self.defs_to_write.len());
             let note = self.defs_to_write.swap_remove(i);
             let owner = open_def.unwrap_or(note);
-            if owner != note {
-                self.absorbed[note] = true;
-                if let Some(label) = self.labels[note] {
-                    self.fates[label] = Fate::Shown;
-                }
-            }
+            self.notes[owner].referenced |= self.notes[note].referenced;
             let paragraph = self.rng.bool_pct(30);
             if paragraph {
                 self.html
@@ -345,9 +332,7 @@ fn generate(rng: &mut SeededRng, steps: usize) -> Soup {
         defs_to_write: (0..note_count).collect(),
         hidden_depth: None,
         open_headings,
-        absorbed: vec![false; note_count],
         defined: Vec::new(),
-        labels: vec![None; note_count],
     };
     w.html.push_str(
         r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">"#,

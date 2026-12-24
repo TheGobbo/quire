@@ -136,6 +136,14 @@ export function buildExportManuscriptSections(
               show: (v) => isManuscript(v) && !isTypst(v),
             },
             {
+              id: 'includeBookLayout',
+              label: t('exportManuscript.includeBookLayout'),
+              title: t('exportManuscript.bookLayoutReimport'),
+              control: 'switch',
+              testId: 'export-opt-book-layout',
+              show: (v) => v.format === 'docx',
+            },
+            {
               id: 'bundleImages',
               label: t('exportManuscript.bundleImages'),
               title: t('exportManuscript.bundleImagesTip'),

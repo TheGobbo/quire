@@ -1,7 +1,5 @@
 import type {
   AccentTargets,
-  ChapterHeadingOrnamentPosition,
-  ContractBounds,
   LayoutSpec,
   NodeSummary,
   TocConfig,
@@ -103,32 +101,6 @@ export function hasInlineChapterGap(layout: Pick<LayoutSpec, 'chapter_start'>): 
 }
 
 export type BookOptionsFormValues = LayoutSpec & { toc: TocConfig };
-
-/**
- * Opacity art starts at when it first moves behind the heading while still printing at full
- * strength, so a dark ornament does not bury the title. A UI starting point, not a core default.
- */
-export const BEHIND_START_OPACITY = 0.3;
-
-/** Patch for a new ornament position: moving behind at full strength also fades the art. */
-export function ornamentPositionPatch(
-  position: ChapterHeadingOrnamentPosition,
-  currentOpacity: number,
-  bounds: ContractBounds['layout'],
-): {
-  chapter_heading_ornament_position: ChapterHeadingOrnamentPosition;
-  chapter_heading_ornament_opacity?: number;
-} {
-  const fullStrength = currentOpacity >= bounds.chapter_heading_ornament_opacity.max;
-  if (position !== 'behind' || !fullStrength) {
-    return { chapter_heading_ornament_position: position };
-  }
-  const { min, max } = bounds.chapter_heading_ornament_opacity;
-  return {
-    chapter_heading_ornament_position: position,
-    chapter_heading_ornament_opacity: Math.min(max, Math.max(min, BEHIND_START_OPACITY)),
-  };
-}
 
 /**
  * Whether the chapter heading stacks more than one part (label, title, art above or below, rule),

@@ -7,7 +7,7 @@ use crate::model::{
     Block, Inline, NodeKind, code_language_hint, expanded_tabs_len, preformatted_inlines,
 };
 use crate::policy::{MAX_FOOTNOTE_DEFS, MAX_TABLE_COLUMNS};
-use crate::warning_classify::StructuredWarning;
+use crate::warning_classify::{StructuredWarning, WarningDetail};
 
 use super::inlines::parse_standalone_md_image;
 use super::{MAX_QUOTE_DEPTH, MdParseState};
@@ -323,12 +323,13 @@ impl<'a> MdParseState<'a> {
             {
                 let effective_cols = col_count.min(MAX_TABLE_COLUMNS);
                 if col_count > MAX_TABLE_COLUMNS {
-                    ctx.warnings.push_structured_summary(
-                        StructuredWarning::markdown_complex_table_truncated(
-                            col_count,
-                            MAX_TABLE_COLUMNS,
-                        ),
-                    );
+                    ctx.warnings
+                        .push_structured_summary(StructuredWarning::from(
+                            WarningDetail::MarkdownComplexTableTruncated {
+                                original_columns: col_count,
+                                max_columns: MAX_TABLE_COLUMNS,
+                            },
+                        ));
                 }
                 let mut table_imgs: Vec<Block> = Vec::new();
                 ctx.content_budget.add_blocks(1)?;

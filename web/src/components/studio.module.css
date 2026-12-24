@@ -212,8 +212,8 @@
   min-width: 0;
 }
 
-/* File keeps Save and Download in view together, and Manuscript all of its commands, at compact
-   desktop widths. */
+/* File keeps Save and Download in view together, Manuscript all of its commands, and Print its own
+   beside a custom sheet's fields, at compact desktop widths. */
 @media (max-width: 1180px) {
   .compactCommands {
     --q-ribbon-btn-w: var(--q-ribbon-btn-w-compact);
@@ -886,6 +886,13 @@
   grid-row: span 2;
 }
 
+/* The compact ribbon's gap between a group's controls (`.toolbarGroupBody`). */
+@media (max-width: 1180px) {
+  .ribbonGrid {
+    column-gap: 4px;
+  }
+}
+
 /* Word-style stack of up to three small commands (18px switch rows fill the 62px body). */
 .ribbonStack {
   display: flex;
@@ -988,6 +995,25 @@
 .optHintWarn {
   margin: 0;
   color: var(--q-warn);
+}
+
+.settingsIconWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.settingsUpdateDot {
+  position: absolute;
+  inset-block-start: -2px;
+  inset-inline-end: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--q-accent-fill);
+  box-shadow: 0 0 0 1.5px var(--q-bg-chrome);
+  pointer-events: none;
 }
 
 /* Compact header (e.g. 1024px, Native pt-BR with Quit): the Settings label folds away (the button

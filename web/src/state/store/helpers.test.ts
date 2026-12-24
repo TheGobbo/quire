@@ -13,7 +13,7 @@ import {
   typographyNeedsStructureInspect,
 } from './helpers';
 import type { LayoutSpec, TypographyPatch } from '@/client/types';
-import { ornamentPositionPatch } from '@/features/bookOptions/bookOptionsModel';
+import { ornamentPositionPatch } from '@/features/bookOptions/titleOrnament';
 import { pagePaperBounds } from '@/features/pagePaper/pagePaper.options';
 import { remapDeletedBlockKey } from './runtimeHelpers';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
@@ -129,7 +129,7 @@ describe('studioStore helpers', () => {
     expect(cleared.chapter_overrides).toEqual({ '3': { tracking_em: 0.01 } });
   });
 
-  it('shows every chapter-craft setting in a patch at once, merging accent targets field by field', () => {
+  it('shows every chapter-craft and page ornament setting in a patch at once, merging groups field by field', () => {
     const base = makeTestVolumeSettings();
     const scalars = {
       chapter_heading_ornament_position: 'behind',
@@ -154,23 +154,32 @@ describe('studioStore helpers', () => {
     for (const [key, value] of Object.entries(scalars)) {
       expect(base.layout[key as keyof LayoutSpec], key).not.toEqual(value);
     }
+    const ornaments = {
+      title_page_ornament: { asset: 'vine', show_rule: true },
+      divider_ornament: { position: 'above', height_mm: 22 },
+      end_page_ornament: { opacity: 0.6, gap_mm: 7 },
+    } as const satisfies TypographyPatch;
     const next = applyOptimisticTypography(base, {
       ...scalars,
+      ...ornaments,
       accent_targets: { running_head: true },
     });
+    for (const page of ['title_page_ornament', 'divider_ornament', 'end_page_ornament'] as const) {
+      expect(next.layout[page], page).toEqual({ ...base.layout[page], ...ornaments[page] });
+    }
     for (const [key, value] of Object.entries(scalars)) {
       expect(next.layout[key as keyof LayoutSpec], key).toEqual(value);
     }
     expect(next.layout.accent_targets).toEqual({ ...base.layout.accent_targets, running_head: true });
 
     // Moving art behind fades it in the same frame, so the title never shows dark art over it.
-    const art = { ...base, layout: { ...base.layout, chapter_heading_ornament_asset: 'vine' } };
-    const behind = applyOptimisticTypography(
-      art,
-      ornamentPositionPatch('behind', 1, TEST_CONTRACT_BOUNDS.layout),
-    );
-    expect(behind.layout.chapter_heading_ornament_position).toBe('behind');
-    expect(behind.layout.chapter_heading_ornament_opacity).toBe(0.3);
+    const opacity = TEST_CONTRACT_BOUNDS.page_ornament.opacity;
+    const behind = (role: 'chapter_heading_ornament' | 'divider_ornament') =>
+      applyOptimisticTypography(base, ornamentPositionPatch(role, 'behind', base.layout, opacity)).layout;
+    const heading = behind('chapter_heading_ornament');
+    expect(heading.chapter_heading_ornament_position).toBe('behind');
+    expect(heading.chapter_heading_ornament_opacity).toBe(0.3);
+    expect(behind('divider_ornament').divider_ornament).toMatchObject({ position: 'behind', opacity: 0.3 });
 
     const cleared = applyOptimisticTypography(next, { accent_color: null, chapter_label_text: '  ' });
     expect(cleared.layout.accent_color).toBeNull();
@@ -181,6 +190,17 @@ describe('studioStore helpers', () => {
       mergeTypographyPatch({ accent_targets: { headings: false } }, { accent_targets: { rules: false } })
         .accent_targets,
     ).toEqual({ headings: false, rules: false });
+    // So do queued ornament patches, each on the page it names.
+    expect(
+      mergeTypographyPatch(
+        { title_page_ornament: { asset: 'vine', gap_mm: 6 }, divider_ornament: { gap_mm: 3 } },
+        { title_page_ornament: { gap_mm: 8 }, end_page_ornament: { show_rule: false } },
+      ),
+    ).toEqual({
+      title_page_ornament: { asset: 'vine', gap_mm: 8 },
+      divider_ornament: { gap_mm: 3 },
+      end_page_ornament: { show_rule: false },
+    });
   });
 
   it('applies optimistic typography and imposition updates synchronously', () => {

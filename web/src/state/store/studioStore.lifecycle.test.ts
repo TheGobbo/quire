@@ -278,6 +278,37 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     handle.dispose();
   });
 
+  it.each(['navigation', 'history'])('closes the Format Guide when %s leaves Studio', (via) => {
+    const handle = createStudioStore();
+    const state = handle.store.getState;
+    try {
+      state().setFormatGuideOpen(true);
+      state().syncRouteFromLocation('/studio');
+      expect(state().formatGuideOpen).toBe(true);
+      if (via === 'history') state().syncRouteFromLocation('/download');
+      else state().setRoute('download');
+      expect(state().formatGuideOpen).toBe(false);
+      state().setRoute('studio');
+      expect(state().formatGuideOpen).toBe(false);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['diagnostics', 'memory'] as const)('lets Settings reopen the Format Guide after a jump to %s', (focus) => {
+    const handle = createStudioStore();
+    const state = handle.store.getState;
+    try {
+      state().setFormatGuideOpen(true);
+      state().openSettingsAt(focus);
+      expect(state()).toMatchObject({ settingsOpen: true, settingsFocus: focus, formatGuideOpen: false });
+      state().setFormatGuideOpen(true);
+      expect(state()).toMatchObject({ settingsOpen: true, formatGuideOpen: true });
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('tracks downloadOpenedFromStudio across direct /download visits and in-app Studio navigation', () => {
     const direct = createStudioStore({
       getPathname: () => '/download',
@@ -2108,6 +2139,79 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
 
       expect(browser.idb.ids()).toContain(docId);
       expect(browser.idb.ids()).toHaveLength(MAX_BROWSER_DRAFTS);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('warns once per dirty native book at the recovery limit and saves it to the Local Bookshelf', async () => {
+    const limit = 4 * 1024 * 1024;
+    let assetBytes = limit;
+    const report = async () => makeEpubReport({ asset_bytes: assetBytes });
+    const client = createShelfClient({
+      openFromBookshelf: report, loadProjectArchive: report, inspectStructure: report,
+    });
+    const checkpoint = vi.spyOn(client, 'saveToBookshelf');
+    client.info.capabilities.draftRecovery = true;
+    const { browserDraftStore } = browserStorage();
+    const handle = createStudioStore({ createClient: async () => client, browserDraftStore });
+    const state = handle.store.getState;
+    const warning = () => state().toasts.find((t) => t.tone === 'warn');
+    try {
+      await state().connectClient();
+      const save = vi.spyOn(state(), 'saveToBookshelf');
+      let gen = state().projectGen;
+      for (const source of ['shelf', 'archive']) {
+        if (source === 'shelf') expect(await state().openFromBookshelf('book')).toBe(true);
+        else await state().loadArchive(makeFile('other.quire', [0x50, 0x4b, 3, 4]));
+        expect(state().projectGen).toBeGreaterThan(gen);
+        gen = state().projectGen;
+        expect(state().hasUnsavedChanges).toBe(false);
+        expect(warning()).toBeUndefined();
+        await state().updateTypography({ font_size_pt: 13 }, false);
+        const notice = warning()!;
+        expect(notice, source).toMatchObject({
+          message: defaultTranslator.t('toast.nativeLargeDraft', { limit: 4 }),
+          action: { label: defaultTranslator.t('common.save') },
+        });
+        await state().updateTypography({ font_size_pt: 14 }, false);
+        expect(warning()?.id).toBe(notice.id);
+        state().dismissToast(notice.id);
+        notice.action!.onClick();
+        expect(await save.mock.results.at(-1)?.value).toBe(true);
+        expect(state().hasUnsavedChanges).toBe(false);
+        await state().updateTypography({ font_size_pt: 15 }, false);
+        expect(warning()).toBeUndefined();
+        await state().closeProject();
+        assetBytes += 1;
+      }
+      expect(checkpoint).toHaveBeenCalledTimes(2);
+      expect(client.exportProjectArchive).not.toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['local_native', 'browser_wasm'])('keeps recovery without warnings for eligible %s books', async (mode) => {
+    vi.useFakeTimers();
+    const native = mode === 'local_native';
+    const report = async () => makeEpubReport({ asset_bytes: 4 * 1024 * 1024 + (native ? -1 : 1) });
+    const client = (native ? createShelfClient : createMockClient)({
+      loadProjectArchive: report, inspectStructure: report,
+    });
+    client.info.capabilities.draftRecovery = true;
+    const { browserDraftStore } = browserStorage();
+    const handle = createStudioStore({ createClient: async () => client, browserDraftStore });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().loadArchive(makeFile('draft.quire', [0x50, 0x4b, 3, 4]));
+      await state().updateTypography({ font_size_pt: 13 }, false);
+      expect(state().hasUnsavedChanges).toBe(true);
+      expect(state().toasts.some((t) => t.tone === 'warn')).toBe(false);
+      await vi.advanceTimersByTimeAsync(1400);
+      expect(client.exportProjectArchive).toHaveBeenCalledOnce();
     } finally {
       handle.dispose();
       vi.useRealTimers();
@@ -4643,7 +4747,12 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
     }
   });
 
-  it.each(['browser_wasm', 'local_native'] as const)('a late Save in %s cannot dismiss a newer dialog', async (mode) => {
+  it.each([
+    ['browser_wasm', 'Combine'],
+    ['browser_wasm', 'Format Guide'],
+    ['local_native', 'Combine'],
+    ['local_native', 'Format Guide'],
+  ] as const)('a late Save in %s cannot dismiss a newly opened %s', async (mode, dialog) => {
     const { client, handle, state } = transactionStore(mode, {
       saveToBookshelf: createShelfClient().saveToBookshelf,
     });
@@ -4656,11 +4765,13 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
       await hold.entered;
       state().requestCloseProject();
       const files = ['one.epub', 'two.epub'].map((name) => makeFile(name, EPUB_BYTES));
-      state().openCombineImport(files);
+      if (dialog === 'Combine') state().openCombineImport(files);
+      else state().setFormatGuideOpen(true);
       hold.release();
       expect(await save).toBe(true);
       await settle();
-      expect(state().pendingCombineFiles).toEqual(files);
+      expect(state().pendingCombineFiles).toEqual(dialog === 'Combine' ? files : null);
+      expect(state().formatGuideOpen).toBe(dialog === 'Format Guide');
       expect(state().pendingReplace).toBeNull();
       expect(state().projectGen).toBe(gen);
     } finally {
@@ -5961,9 +6072,9 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
       for (const delayMs of [0, 700, 1399]) {
         const { browserDraftStore } = browserStorage(`enlarge-undo-${delayMs}`);
         const saveSpy = vi.spyOn(browserDraftStore, 'save');
-        const smallInitial = makeEpubReport({ title: 'Small 8 MiB', asset_bytes: 8 * 1024 * 1024, state_version: 1, undo_depth: 0 });
+        const smallInitial = makeEpubReport({ title: 'Small 2 MiB', asset_bytes: 2 * 1024 * 1024, state_version: 1, undo_depth: 0 });
         const enlarged = makeEpubReport({ title: 'Huge 67 MiB', asset_bytes: 67 * 1024 * 1024, state_version: 2, undo_depth: 1 });
-        const undone = makeEpubReport({ title: 'Small 8 MiB', asset_bytes: 8 * 1024 * 1024, state_version: 3, undo_depth: 0 });
+        const undone = makeEpubReport({ title: 'Small 2 MiB', asset_bytes: 2 * 1024 * 1024, state_version: 3, undo_depth: 0 });
         let current = smallInitial;
         const client = createShelfClient({
           importManuscript: vi.fn(async () => {
@@ -6000,7 +6111,7 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
           const state = () => handle.store.getState();
           await state().connectClient();
           const smallFile = makeFile('small.epub', [0x50, 0x4b, 0x03, 0x04]);
-          Object.defineProperty(smallFile, 'size', { value: 8 * 1024 * 1024 });
+          Object.defineProperty(smallFile, 'size', { value: 2 * 1024 * 1024 });
           await state().importManuscript(smallFile);
 
           // Advance part of the 1,400 ms timer, then enlarge via Replace Source.
@@ -6267,6 +6378,7 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
             await new Promise((r) => setTimeout(r, 800));
             return {
               dry_run: true,
+              matches: 0,
               replacements: 0,
               affected_nodes: [],
               by_node: [],
@@ -6322,14 +6434,14 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
         }
       }
 
-      // 2. Appending or replacing assets below 32 MiB never double-counts bytes, and shrinking
+      // 2. Appending or replacing assets below 4 MiB never double-counts bytes, and shrinking
       //    from 30 MiB to 3 MiB keeps recovery enabled.
       for (const [fromMib, toMib, mode] of [
-        [0, 17, 'append'],
-        [0, 22, 'append'],
-        [5, 19, 'append'],
-        [10, 22, 'append'],
-        [0, 22, 'replace'],
+        [0, 2.5, 'append'],
+        [0, 3, 'append'],
+        [1, 2.5, 'append'],
+        [1.5, 3, 'append'],
+        [0, 3, 'replace'],
         [30, 3, 'replace'],
       ] as const) {
         const { browserDraftStore } = browserStorage(`native-size-${mode}-${fromMib}-${toMib}`);
@@ -6357,7 +6469,7 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
           await state().connectClient();
           await state().importManuscript(makeFile('o.epub', [1]));
           await vi.advanceTimersByTimeAsync(1500);
-          expect(saved).toHaveBeenCalledTimes(1);
+          expect(saved).toHaveBeenCalledTimes(fromMib < 4 ? 1 : 0);
           saved.mockClear();
 
           if (mode === 'append') {
@@ -6946,8 +7058,8 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
       // 10. Cross-tab peer asset/font notifications (`handleLibraryChange(true)`) and local
       //     craft/font overwrites must suppress Local Native recovery immediately until
       //     `refreshAfterAssetChange` publishes the updated `asset_bytes` (no oversized pre-read
-      //     export, no double export at 32 MiB - 1 B, and in-flight recovery exports aborted).
-      for (const nextBytes of [32 * MIB, 32 * MIB + 100_000, 32 * MIB - 1]) {
+      //     export, no double export at 4 MiB - 1 B, and in-flight recovery exports aborted).
+      for (const nextBytes of [4 * MIB, 32 * MIB + 100_000, 4 * MIB - 1]) {
         const { browserDraftStore } = browserStorage(`native-peer-asset-${nextBytes}`);
         const saved = vi.spyOn(browserDraftStore, 'save');
         const exported = vi.fn(async () => new Uint8Array([33]));
@@ -7010,7 +7122,7 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
           releasePeerInspect!(updated);
           await Promise.resolve();
           await vi.advanceTimersByTimeAsync(5000);
-          if (nextBytes >= 32 * MIB) {
+          if (nextBytes >= 4 * MIB) {
             expect(exported, `peer ${nextBytes}: oversized peer change must stay suppressed`).not.toHaveBeenCalled();
             expect(saved, `peer ${nextBytes}: oversized peer change must stay suppressed`).not.toHaveBeenCalled();
           } else {

@@ -34,9 +34,11 @@ const STDIO_FORBIDDEN_PROPS: &[&str] =
 /// Normalizes schemars Draft-07 output into the universal subset supported by every MCP client:
 /// - Converts single-string `const` into `{ type: "string", enum: [...] }`.
 /// - Collapses `oneOf` of string constants into a plain `{ type: "string", enum: [...] }`.
-/// - When `flatten_for_wire` is true, drops `null`, `false`, empty, and repeated object defaults, collapses tagged-object `oneOf` unions (e.g. `DropCapStyle`)
-///   into one flat object schema with discriminator `enum`, and rewrites `patternProperties` +
-///   `additionalProperties: false` (from `BTreeMap<NodeId, V>`) into plain `additionalProperties: V`.
+/// - When `flatten_for_wire` is true, drops `null`, `false`, zero, empty, and repeated object
+///   defaults, collapses tagged-object `oneOf` unions (e.g. `DropCapStyle`) into one flat object
+///   schema with discriminator `enum`, and rewrites `patternProperties` +
+///   `additionalProperties: false` (from `BTreeMap<NodeId, V>`) into plain
+///   `additionalProperties: V`.
 /// - Unwraps 2-branch nullable `anyOf: [T, { type: "null" }]` into `type: [t, "null"]`.
 /// - Ensures every nullable `enum` schema includes `null` in its `enum` array.
 fn normalize_mcp_schema_with_mode(val: &mut Value, flatten_for_wire: bool) {
@@ -52,26 +54,30 @@ fn normalize_mcp_schema_with_mode(val: &mut Value, flatten_for_wire: bool) {
             }
 
             if flatten_for_wire {
-                // An omitted optional field already reads as `null`, an unset flag, or empty. An
-                // object default that only repeats its properties' own defaults says nothing new.
+                // An object default that only repeats its properties' own defaults says nothing new.
                 let redundant_default = match map.get("default") {
-                    Some(Value::Null | Value::Bool(false)) => true,
-                    Some(Value::String(s)) => s.is_empty(),
-                    Some(Value::Array(a)) => a.is_empty(),
                     Some(Value::Object(d)) => {
                         let props = map.get("properties").and_then(Value::as_object);
                         d.iter().all(|(k, v)| {
-                            props.and_then(|p| p.get(k)).and_then(|p| p.get("default")) == Some(v)
+                            props
+                                .and_then(|p| p.get(k))
+                                .is_some_and(|p| match p.get("default") {
+                                    Some(own) => own == v,
+                                    None => reads_as_omitted(v),
+                                })
                         })
                     }
-                    _ => false,
+                    Some(default) => reads_as_omitted(default),
+                    None => false,
                 };
                 if redundant_default {
                     map.remove("default");
                 }
-                if map.get("format").and_then(Value::as_str).is_some_and(|f| {
-                    matches!(
-                        f,
+                // `minimum: 0` stays on unsigned integers: without `format`, it is all that tells a
+                // client that the value cannot be negative.
+                let is_number = matches!(
+                    map.get("format").and_then(Value::as_str),
+                    Some(
                         "double"
                             | "float"
                             | "uint"
@@ -83,7 +89,8 @@ fn normalize_mcp_schema_with_mode(val: &mut Value, flatten_for_wire: bool) {
                             | "int32"
                             | "int64"
                     )
-                }) {
+                );
+                if is_number {
                     map.remove("format");
                 }
             }
@@ -216,6 +223,19 @@ fn normalize_mcp_schema_with_mode(val: &mut Value, flatten_for_wire: bool) {
             }
         }
         _ => {}
+    }
+}
+
+/// Whether an omitted optional field already reads as `default`: `null`, an unset flag, zero, or
+/// empty.
+fn reads_as_omitted(default: &Value) -> bool {
+    match default {
+        Value::Null => true,
+        Value::Bool(b) => !b,
+        Value::Number(n) => n.as_f64() == Some(0.0),
+        Value::String(s) => s.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
     }
 }
 
@@ -420,7 +440,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<AppendManuscriptMcpArgs>(
             transport,
             "append_manuscript",
-            "Append to a literary project in one undo step.",
+            "Append to a literary project.",
             false,
         ),
         tool_def::<StageReplaceManuscriptMcpArgs>(
@@ -468,7 +488,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<UpdateNodeMcpArgs>(
             transport,
             "update_node",
-            "Edit node title, kind or exclusion in one undo step.",
+            "Edit node title, kind or exclusion.",
             false,
         ),
         tool_def::<NodeRefMcpArgs>(
@@ -596,7 +616,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<PreviewImpositionMcpArgs>(
             transport,
             "preview_imposition",
-            "Preview sheet by zero-based sheet_index or sheet_target.",
+            "Preview sheet by sheet_index or sheet_target.",
             false,
         ),
         tool_def::<NudgeTrailingPagesArgs>(
@@ -656,7 +676,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<GenerateCalibrationSheetMcpArgs>(
             transport,
             "generate_calibration_sheet",
-            "Generate a duplex calibration sheet PDF.",
+            "Duplex calibration sheet PDF.",
             true,
         ),
         tool_def::<SetSessionLimitsArgs>(
@@ -687,7 +707,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<SaveToBookshelfMcpArgs>(
             transport,
             "save_to_bookshelf",
-            "Save the open project to Bookshelf.",
+            "Save project to Bookshelf.",
             false,
         ),
         tool_def::<OpenFromBookshelfMcpArgs>(
@@ -723,7 +743,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<RemoveFontsMcpArgs>(
             transport,
             "remove_fonts",
-            "Remove listed font files together, preserving book copies.",
+            "Remove font files together, keeping book copies.",
             false,
         ),
         tool_def::<RemoveLocalAssetMcpArgs>(
@@ -736,7 +756,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<GetTracesArgs>(
             transport,
             "get_traces",
-            "Export a privacy-safe diagnostic trace bundle.",
+            "Export a privacy-safe trace bundle.",
             false,
         ),
     ])

@@ -37,19 +37,57 @@ pub const MAX_SPLIT_CANDIDATES: usize = 5_000;
 /// what the regex compiler parses.
 pub const MAX_SPLIT_PATTERN_CHARS: usize = 256;
 
-/// Heap the regex compiler may use for one chapter-break pattern; a larger program is refused.
+/// Heap the regex compiler may use for one typed pattern, a chapter-break rule or a search; a
+/// larger program is refused.
 ///
-/// Calibration: a 256-character alternation of section words with Unicode case folding compiles
-/// to under 64 KiB. 256 KiB keeps four times that while refusing repetition bombs such as
-/// `(a{1,100}){1,100}` before they reach Browser WASM memory.
-pub const MAX_SPLIT_REGEX_COMPILED_BYTES: usize = 256 * 1024;
+/// Calibration: the size follows the Unicode classes in a pattern, about 50 KB for each `\w`. Of 21
+/// everyday searches the largest are `\w{3,20}` at 1,000 KB and five words caught in five groups at
+/// 253 KB. 1 MiB keeps both while refusing repetition bombs such as `(\w{1,100}){1,100}` (over
+/// 256 MiB) before they reach Browser WASM memory.
+pub const MAX_REGEX_COMPILED_BYTES: usize = 1024 * 1024;
 
-/// Heap the lazy DFA may cache while one chapter-break pattern runs. Past it the matcher falls
-/// back to a slower search with the same linear-time bound, never to an error.
+/// Heap the lazy DFA may cache while one typed pattern runs. Past it the matcher falls back to a
+/// slower search with the same linear-time bound, never to an error.
 ///
-/// Calibration: matching short titles of a 3,000-chapter book keeps the cache under 32 KiB.
-/// 256 KiB keeps eight times that within Browser WASM memory.
-pub const MAX_SPLIT_REGEX_DFA_BYTES: usize = 256 * 1024;
+/// Calibration: over 1.5 MB of prose in 600-character paragraphs, `\w{3,20}` takes 11 ms with a
+/// 1 MiB cache, the same as with 2 MiB, and 123 ms with 256 KiB.
+pub const MAX_REGEX_DFA_BYTES: usize = 1024 * 1024;
+
+/// Bytes of inline markup one block may hold after an edit. An imported block past it stays editable
+/// while it does not grow. What the matches of a replacement become is counted in the same bytes
+/// before any of it is built.
+///
+/// Calibration: prose takes about 6 bytes a word, so 512 KiB is a paragraph of 85,000 words, a whole
+/// novel. Every stretch of text a replacement puts back or types takes at least one of those bytes,
+/// so an edit works with at most 524,288 of them, about 30 MB of memory.
+pub const MAX_MARKUP_BYTES: usize = 512 * 1024;
+
+/// Changes that one find-and-replace or smart-typography report lists, over all its samples. Past
+/// it a page ends early, or lists the first changes of a single dense block. Counts stay exact, and
+/// an edit still makes every change.
+///
+/// Calibration: a pattern such as `.` changes every character, and 20,000 list a paragraph of 3,500
+/// words whole. A change takes 120 bytes of JSON in plain prose and 400 across ruby and emphasis,
+/// so a full report is 2 to 8 MB.
+pub const MAX_PREVIEW_CHANGES: usize = 20_000;
+
+/// JSON bytes one such report may take, the counts of every chapter included. Browser WASM hands a
+/// report over as one string.
+///
+/// Calibration: a change repeats its text in the segment, its runs and both sides of the sample.
+/// One that takes in a whole formatted block has 6 bytes of JSON for each byte of markup, about
+/// 3 MiB for the largest block (`MAX_MARKUP_BYTES`). 8 MiB lists two of those beside the counts of
+/// 5,000 chapters.
+pub const MAX_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
+
+/// JSON bytes of a chapter title that such a report repeats beside the counts of that chapter. A
+/// longer one ends in `…` there.
+///
+/// Calibration: 200 bytes hold 200 Latin letters or 66 Chinese characters, and real chapter titles
+/// stay under 80 characters. With them the counts of `MAX_IMPORT_NODES` chapters take at most 7.2 MB,
+/// which leaves the samples of a report over 1 MiB. A project file can hold more chapters than that,
+/// and a report that counts so many cuts their titles shorter still.
+pub const MAX_COUNTED_TITLE_BYTES: usize = 200;
 
 /// Longest block text, in characters, that chapter-break rules read as a possible title unless a
 /// request sets `max_chars`. Longer blocks are prose and are skipped without allocating.
@@ -78,8 +116,18 @@ pub const MAX_TABLE_COLUMNS: usize = 64;
 /// three times that while bounding note-map memory.
 pub const MAX_FOOTNOTE_DEFS: usize = 10_000;
 
-/// Heap bytes of built EPUB note documents and their note indexes kept between the reference
-/// that built one and the spine turn of its own file.
+/// Text bytes of the longest EPUB block that reads as a note on the evidence of its class or its
+/// links alone, without EPUB 3 note markup.
+///
+/// Calibration: a long scholarly footnote runs to about 600 words, 4 KB. 16 KB keeps four times
+/// that, and is shorter than most chapters, so a chapter in a badly labelled wrapper stays one.
+pub const MAX_INFERRED_NOTE_BYTES: usize = 16 * 1024;
+
+/// Heap bytes that EPUB import keeps to resolve note references between files: the documents built
+/// before their turn in the reading order, the notes of every file read so far, and what the
+/// references did with them. Each is measured before it is kept. Notes take the place of documents,
+/// which are built again at their turn; notes that still do not fit are not kept, and references to
+/// them from other files stay text. Only the names of the files read are kept past the limit.
 ///
 /// Calibration: across the XHTML files of the differential corpus (13 books, 20 MiB), a built
 /// tree takes 1.45 times the bytes of its source, and at most 2.5 times for a file over 20 KB.
@@ -276,6 +324,14 @@ pub const fn runtime_max_media_entry_bytes() -> usize {
 /// Calibration: large 3,000-chapter serial EPUBs with assets hold ~3,500–5,000 ZIP entries;
 /// 20,000 keeps 4x headroom while bounding central-directory scans against ZIP entry bombs.
 pub const MAX_IMPORT_ZIP_ENTRIES: usize = 20_000;
+
+/// Maximum relationships of one part in a `.docx` package. An export with more is refused, because
+/// an import reads no further and would report the pictures past the limit as missing.
+///
+/// Calibration: each distinct picture, header and footer takes one, and the large serials that
+/// `MAX_IMPORT_ZIP_ENTRIES` is measured on hold up to about 5,000 files in all. 16,384 keeps 3x
+/// headroom while bounding the map that an import builds from a hostile file.
+pub const MAX_DOCX_RELATIONSHIPS: usize = 16_384;
 
 /// Maximum central-directory entries inspected in an illustration batch-replacement ZIP.
 ///

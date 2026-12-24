@@ -27,7 +27,7 @@ export interface LandingModel {
   /** `hidden` counts entries shown nowhere on screen; `total` is every entry. */
   viewAll: { hidden: number; total: number } | null;
   trailing: 'import' | 'full';
-  head: { formatGuide: boolean; tutorial: boolean; manage: boolean };
+  head: { tutorial: boolean; manage: boolean };
 }
 
 export function deriveLanding(input: LandingInput): LandingModel {
@@ -42,7 +42,7 @@ export function deriveLanding(input: LandingInput): LandingModel {
       recovered: null,
       viewAll: null,
       trailing: 'import',
-      head: { formatGuide: true, tutorial: false, manage: false },
+      head: { tutorial: false, manage: false },
     };
   }
 
@@ -79,7 +79,6 @@ export function deriveLanding(input: LandingInput): LandingModel {
     viewAll: overflow ? { hidden: candidates.length - shown.length, total: entries.length } : null,
     trailing,
     head: {
-      formatGuide: false,
       tutorial: !tutorialActive && !full,
       manage: entries.length > 0 && (!tutorialCard || full || candidates.length > 0),
     },

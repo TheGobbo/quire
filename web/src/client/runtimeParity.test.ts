@@ -6,6 +6,7 @@ import { LocalHttpQuireClient } from '@/client/httpClient';
 import { WasmWorkerQuireClient } from '@/client/wasmClient';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile } from '@/state/store/testHarness';
+import { runPaletteCommands } from '@/features/panels/testPaletteTargets';
 import { buildPagePaperSections } from '@/features/pagePaper/pagePaper.options';
 import { defaultTranslator } from '@/i18n';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
@@ -218,36 +219,30 @@ describe('L4 can_typeset: false PDF capability gating parity', () => {
   );
 
   it('gates every Book Options, manuscript Page & Paper, Design, and Manuscript command in CommandPalette by capability', () => {
-    const src = readFileSync(path.join(SRC_DIR, 'features/panels/CommandPalette.tsx'), 'utf8');
-    const items = src.split(/\n\s*\{\s*\n\s*id:\s*'/).slice(1);
-    expect(items.length).toBeGreaterThanOrEqual(30);
+    const targets = runPaletteCommands();
+    expect(new Set(targets.map(({ id }) => id)).size).toBeGreaterThanOrEqual(40);
     // Page & Paper opens for a PDF too, without the fields only a manuscript has.
     const pdfFields = pagePaperTestIds(false);
     const manuscriptFields = pagePaperTestIds(true);
 
     const ungated: string[] = [];
-    for (const block of items) {
-      const id = /^([^']+)'/.exec(block)?.[1] ?? '<unknown>';
-      const typesetGate = /requiresCapability:\s*'can_typeset'/.test(block);
-      if (/\bgoBookOpt\(|goTab\('design'/.test(block) && !typesetGate) {
-        ungated.push(`${id}: targets Book Options / Design without requiresCapability: 'can_typeset'`);
+    for (const { id, needs, place, testId } of targets) {
+      if ((place === 'bookOptions' || place === 'design') && needs !== 'can_typeset') {
+        ungated.push(`${id}: targets Book Options / Design without can_typeset`);
       }
-      for (const [, testId] of block.matchAll(/\bgoPaper\(\s*'\[data-testid="([^"]+)"\]'/g)) {
-        const manuscript = manuscriptFields.has(testId);
-        const pdf = pdfFields.has(testId);
-        if (!manuscript && !pdf) ungated.push(`${id}: Page & Paper has no field ${testId}`);
-        else if (!pdf && !typesetGate) {
-          ungated.push(`${id}: targets the manuscript-only ${testId} without requiresCapability: 'can_typeset'`);
-        } else if (!manuscript && !/requiresPdf:\s*true/.test(block)) {
-          ungated.push(`${id}: targets the PDF-only ${testId} without requiresPdf: true`);
-        } else if (manuscript && pdf && typesetGate) {
-          ungated.push(`${id}: hides ${testId} from a PDF, which has it`);
-        }
+      if (place === 'manuscript' && needs !== 'can_edit_structure' && needs !== 'can_edit_text') {
+        ungated.push(`${id}: targets the Manuscript tab without can_edit_structure or can_edit_text`);
       }
-      if (/goTab\('manuscript'/.test(block)) {
-        if (!/requiresCapability:\s*'can_edit_(structure|text)'/.test(block)) {
-          ungated.push(`${id}: targets the Manuscript tab without a can_edit_structure or can_edit_text gate`);
-        }
+      if (place !== 'pagePaper' || !testId) continue;
+      const manuscript = manuscriptFields.has(testId);
+      const pdf = pdfFields.has(testId);
+      if (!manuscript && !pdf) ungated.push(`${id}: Page & Paper has no field ${testId}`);
+      else if (!pdf && needs !== 'can_typeset') {
+        ungated.push(`${id}: targets the manuscript-only ${testId} without can_typeset`);
+      } else if (!manuscript && needs !== 'pdf') {
+        ungated.push(`${id}: targets the PDF-only ${testId} without pdf`);
+      } else if (manuscript && pdf && needs !== 'book') {
+        ungated.push(`${id}: hides ${testId} from a book that has it`);
       }
     }
     expect(ungated).toEqual([]);

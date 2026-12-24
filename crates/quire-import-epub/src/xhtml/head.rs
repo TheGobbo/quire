@@ -1,6 +1,6 @@
 //! Document metadata and per-document CSS from `<html>`, `<head>`, and `<body>`.
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog, short_path};
 use quire_core::importer::postprocess::collapse_ws;
@@ -74,6 +74,21 @@ pub(super) fn read_head(
         reader.walk(h)?;
     }
     Ok(head)
+}
+
+/// Reads the head for a pass that reads the document before its spine turn, which a note file
+/// outside the reading order never gets. So the work and what the rules lost count here, and a
+/// spine turn that reads the head again takes a spare budget and log. The alignment origins are
+/// left out, as no block comes of this pass.
+pub(super) fn scan_head(
+    dom: &Dom,
+    source_path: &str,
+    manifest_css: &CssRules,
+    budget: &mut ImportContentBudget,
+    warnings: &mut ImportWarningLog,
+) -> Result<Head, ImportError> {
+    let origins = &mut OriginAllocator::new();
+    read_head(dom, source_path, manifest_css, origins, budget, warnings)
 }
 
 /// Every `<head>` with the number of elements around it, in document order.
@@ -187,11 +202,12 @@ impl HeadReader<'_, '_> {
             self.budget.meter_complex_css(units);
         }
         if self.budget.take_complex_css_warning() {
-            self.warnings.push_structured_summary(
-                StructuredWarning::epub_complex_css_budget_reached(
-                    short_path(self.source_path).into_owned(),
-                ),
-            );
+            self.warnings
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::EpubComplexCssBudgetReached {
+                        path: short_path(self.source_path).into_owned(),
+                    },
+                ));
         }
     }
 }

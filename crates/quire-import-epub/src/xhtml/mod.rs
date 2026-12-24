@@ -4,17 +4,18 @@ mod figures;
 mod footnotes;
 mod head;
 mod lower;
+mod note_links;
 mod ruby;
 mod sections;
 mod tags;
 mod toc_scan;
 mod white_space;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use quick_xml::escape::unescape;
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
 use quire_core::importer::outline::{OutlineItem, split_heading_title_and_footnotes};
@@ -28,29 +29,46 @@ use quire_core::model::{
 
 use crate::css::{CssRules, OriginAllocator, OriginId};
 
+use align::{FontWalk, Sheets};
 use figures::ImageImporter;
 use footnotes::{ScannedDoc, index_footnotes};
-use lower::{DocumentInput, lower_document};
+use lower::{DocumentInput, LoweredCounts, lower_document};
 use sections::SectionInput;
 
-pub(crate) use align::ComplexCssRuleCache;
+pub(crate) use align::{BookCss, ComplexCssRuleCache};
 pub(crate) use figures::{ImageSource, upgrade_lightbox_thumbnails};
 pub(crate) use footnotes::CrossFileFootnotes;
+pub(crate) use note_links::DocBase;
 pub(crate) use toc_scan::{ScannedAnchors, scan_toc_anchors};
 
 /// A spine document's source: its decoded text, which is dropped once its tree is built, or
 /// the tree that a cross-file note scan built ahead of the document's turn.
 pub(crate) enum SpineDoc {
     Text(String),
+    #[cfg(not(target_arch = "wasm32"))]
+    Built(Box<dom::Built>),
     Scanned(Box<ScannedDoc>),
 }
 
 impl SpineDoc {
-    /// Builds a document whose build an earlier turn already charged, under a spare budget.
-    pub(crate) fn build_spare(xhtml: &str, path: &str) -> Result<Self, ImportError> {
-        let doc = ScannedDoc::build(xhtml, path, &mut ImportContentBudget::new())?;
+    /// Builds a document that an earlier turn already charged and reported on, under a spare budget
+    /// and log.
+    pub(crate) fn build_spare(
+        xhtml: &str,
+        base: DocBase<'_>,
+        css: &mut BookCss<'_>,
+    ) -> Result<Self, ImportError> {
+        let budget = &mut ImportContentBudget::new();
+        let doc = ScannedDoc::build(xhtml, base, css, budget, &mut ImportWarningLog::new())?;
         Ok(Self::Scanned(Box::new(doc)))
     }
+}
+
+/// The rich notes of one file outside the reading order that print after the book, none of them
+/// inside another. Nothing else of the file is in the book, so its notes are lowered on their own.
+pub(crate) struct UnprintedNotes {
+    pub(crate) path: String,
+    notes: BTreeSet<dom::NodeId>,
 }
 
 /// The inline formatting that encloses a text run.
@@ -73,12 +91,62 @@ pub(crate) struct XhtmlDocMeta {
     pub(crate) skipped_navs: usize,
     /// TOC fragment splits whose anchor the document lacks; the TOC entries dangle.
     pub(crate) missing_split_anchors: usize,
+    /// Images that stood in the middle of a text and went out below it.
+    pub(crate) images_moved_out_of_text: usize,
+    pub(crate) notes: NoteCounts,
     /// Inline formatting reopenings recovered across block boundaries in this document.
     pub(crate) reopened_formatting_count: usize,
     /// Note definitions left unclosed at EOF and therefore not indexed as footnotes.
     pub(crate) unclosed_note_defs_at_eof: usize,
     /// Text that a raw-text element without its end tag hid.
     pub(crate) hidden_by_unclosed: Option<dom::HiddenText>,
+}
+
+/// What an import decided about notes that the document does not say itself, for the summaries that
+/// report it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct NoteCounts {
+    /// Notes known only by their class, their place, or their links that became footnotes.
+    pub(crate) inferred: usize,
+    /// "Notes" headings and sections left out because their notes all became footnotes.
+    pub(crate) emptied: usize,
+    /// Notes that a reference named and that stayed in the text for what they hold, such as a
+    /// picture or a table.
+    pub(crate) rich: usize,
+}
+
+impl std::ops::AddAssign for NoteCounts {
+    fn add_assign(&mut self, other: Self) {
+        self.inferred += other.inferred;
+        self.emptied += other.emptied;
+        self.rich += other.rich;
+    }
+}
+
+impl NoteCounts {
+    /// Reports each decision once for the whole import.
+    pub(crate) fn report(self, warnings: &mut ImportWarningLog) {
+        let Self {
+            inferred,
+            emptied,
+            rich,
+        } = self;
+        for (count, detail) in [
+            (
+                inferred,
+                WarningDetail::ImportNotesInferred { count: inferred },
+            ),
+            (
+                emptied,
+                WarningDetail::ImportEmptiedNotesRemoved { count: emptied },
+            ),
+            (rich, WarningDetail::ImportRichNotesKept { count: rich }),
+        ] {
+            if count > 0 {
+                warnings.push_structured_summary(detail.into());
+            }
+        }
+    }
 }
 
 /// What the parser knows about an emitted block that the block itself cannot carry. One entry
@@ -110,7 +178,6 @@ pub(crate) struct ParsedSection {
     pub(crate) untitled: bool,
     pub(crate) used_html_title_fallback: bool,
     pub(crate) matched_fragment: Option<String>,
-    pub(crate) skipped_footnote_ids: Vec<String>,
 }
 
 pub(crate) struct PendingNode {
@@ -151,7 +218,9 @@ pub(crate) fn strip_duplicate_leading_headings(
         if let Some(range) = duplicate_leading_heading_range(&pn.blocks, &pn.title) {
             if title_repeat_has_paragraph(&pn.blocks, &range) {
                 warnings.push_structured_with(|| {
-                    StructuredWarning::import_title_paragraph_removed(pn.title.clone())
+                    StructuredWarning::from(WarningDetail::ImportTitleParagraphRemoved {
+                        title: pn.title.clone(),
+                    })
                 });
             }
             let mut prev = range.start.min(pn.align_origins.len());
@@ -364,15 +433,15 @@ pub(crate) struct SectionToc<'b> {
 /// Result of worker-thread parallel pre-parsing of one EPUB spine XHTML file on native targets.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum PreparsedSpineDoc {
-    /// Chapter had no images, `<style>`, `<a href>`, footnote definitions, or complex CSS rules,
+    /// Chapter had no images, `<style>`, `<a href>`, notes, citations, or complex CSS rules,
     /// so it was fully lowered on the worker thread.
     Lowered {
         sections: Vec<ParsedSection>,
         meta: XhtmlDocMeta,
     },
-    /// Chapter needs archive/asset/footnote/origin state from the sequential loop, so only DOM
-    /// construction and footnote indexing ran in parallel.
-    Scanned(Box<ScannedDoc>),
+    /// Chapter needs sequential asset, footnote, or stylesheet state; keep the already-built DOM
+    /// (`Send`, no `Rc`) so the sequential loop skips decoding and XML parsing.
+    Built(Box<dom::Built>),
 }
 
 /// Parses a single EPUB spine document on a worker thread (native only) starting from a snapshot
@@ -382,8 +451,7 @@ pub(crate) enum PreparsedSpineDoc {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn preparse_spine_chapter(
     raw_bytes: Vec<u8>,
-    source_path: &str,
-    file_dir: &str,
+    base: DocBase<'_>,
     toc: SectionToc<'_>,
     manifest_css_rules: &CssRules,
     book_is_rtl: bool,
@@ -393,29 +461,54 @@ pub(crate) fn preparse_spine_chapter(
     let mut local_warnings = ImportWarningLog::new();
     let xhtml = quire_core::importer::zip_io::decode_xml_bytes_owned(
         raw_bytes,
-        source_path,
+        base.file,
         &mut local_warnings,
     );
-    let built = dom::build(&xhtml, source_path, &mut local_budget)?;
+    let built = dom::build(&xhtml, base.file, &mut local_budget)?;
     drop(xhtml);
-    if let Some(err) = built.error {
-        return Err(ImportError::Parse(err));
-    }
-    let index = index_footnotes(&built.dom, source_path, file_dir, &mut local_budget)?;
-    let can_lower_in_parallel = built.dom.is_parallel_lower_safe()
-        && index.defs.is_empty()
-        && manifest_css_rules.complex_rules.is_empty();
-    let scanned = ScannedDoc { built, index };
-    if !can_lower_in_parallel {
+    if built.error.is_some()
+        || !built.dom.is_parallel_lower_safe()
+        || !manifest_css_rules.complex_rules.is_empty()
+    {
         return Ok((
-            PreparsedSpineDoc::Scanned(Box::new(scanned)),
+            PreparsedSpineDoc::Built(Box::new(built)),
             local_budget,
             local_warnings,
         ));
     }
 
+    let after_dom_budget = local_budget.clone();
+    let mut head_warnings = ImportWarningLog::new();
     let mut dummy_origin = OriginAllocator::new();
     let mut local_css_cache = ComplexCssRuleCache::default();
+    let head = head::read_head(
+        &built.dom,
+        base.file,
+        manifest_css_rules,
+        &mut dummy_origin,
+        &mut local_budget,
+        &mut head_warnings,
+    )?;
+    let sheets = Sheets {
+        manifest: manifest_css_rules,
+        local: head.local_css.as_ref(),
+    };
+    let fonts = FontWalk::new(sheets, &mut local_css_cache);
+    let index = index_footnotes(&built.dom, base, &head.title, fonts, &mut local_budget)?;
+    if !index.notes.is_empty()
+        || !index.citations.is_empty()
+        || index.unclosed_eof_defs > 0
+        || head.local_css.is_some()
+    {
+        return Ok((
+            PreparsedSpineDoc::Built(Box::new(built)),
+            after_dom_budget,
+            local_warnings,
+        ));
+    }
+    local_warnings.merge_from(head_warnings, None);
+
+    let scanned = ScannedDoc { built, index };
     let mut dummy_assets = quire_core::model::AssetStore::default();
     let mut dummy_seen = HashMap::new();
     let mut dummy_failed = HashSet::new();
@@ -423,9 +516,9 @@ pub(crate) fn preparse_spine_chapter(
     let mut dummy_links = HashMap::new();
     let (sections, meta) = parse_xhtml_sections(
         SpineDoc::Scanned(Box::new(scanned)),
-        source_path,
-        file_dir,
+        base,
         toc,
+        None,
         false,
         manifest_css_rules,
         &mut dummy_origin,
@@ -448,12 +541,13 @@ pub(crate) fn preparse_spine_chapter(
     ))
 }
 
+/// Lowers one document into sections: its whole body, or the notes in `only`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_xhtml_sections<'b, 'a>(
     doc: SpineDoc,
-    source_path: &'b str,
-    file_dir: &'b str,
+    base: DocBase<'b>,
     toc: SectionToc<'b>,
+    only: Option<&'b UnprintedNotes>,
     isolate_preface_container: bool,
     manifest_css_rules: &'b CssRules,
     origin_alloc: &'b mut OriginAllocator,
@@ -474,30 +568,47 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
             let ScannedDoc { built, index } = *scanned;
             (built, Some(index))
         }
-        SpineDoc::Text(xhtml) => (dom::build(&xhtml, source_path, content_budget)?, None),
+        #[cfg(not(target_arch = "wasm32"))]
+        SpineDoc::Built(built) => (*built, None),
+        SpineDoc::Text(xhtml) => (dom::build(&xhtml, base.file, content_budget)?, None),
     };
-    if let Some(err) = built.error {
+    // A note was indexed from what stands before the error, and is all that is wanted here.
+    if only.is_none()
+        && let Some(err) = built.error
+    {
         return Err(ImportError::Parse(err));
     }
     let reopened_formatting_count = built.reopened_formatting;
     let hidden_by_unclosed = built.hidden_by_unclosed;
     let dom = built.dom;
-    let index = match index {
-        Some(index) => index,
-        None => index_footnotes(&dom, source_path, file_dir, content_budget)?,
+    // The scan that built a document early charged its head and reported on it then.
+    let mut spare = (ImportContentBudget::new(), ImportWarningLog::new());
+    let (head_budget, head_warnings) = match index {
+        Some(_) => (&mut spare.0, &mut spare.1),
+        None => (&mut *content_budget, &mut *import_warnings),
     };
-    let unclosed_note_defs_at_eof = index.unclosed_eof_defs;
     let head = head::read_head(
         &dom,
-        source_path,
+        base.file,
         manifest_css_rules,
         origin_alloc,
-        content_budget,
-        import_warnings,
+        head_budget,
+        head_warnings,
     )?;
+    let index = match index {
+        Some(index) => index,
+        None => {
+            let sheets = Sheets {
+                manifest: manifest_css_rules,
+                local: head.local_css.as_ref(),
+            };
+            let fonts = FontWalk::new(sheets, shared_css_cache);
+            index_footnotes(&dom, base, &head.title, fonts, content_budget)?
+        }
+    };
+    let unclosed_note_defs_at_eof = index.unclosed_eof_defs;
     let input = SectionInput {
-        source_path,
-        file_dir,
+        base,
         default_title: toc.default_title,
         book_title: toc.book_title,
         has_multiple_spine_files: toc.has_multiple_spine_files,
@@ -513,9 +624,9 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
         &dom,
         DocumentInput {
             input: &input,
+            only: only.map(|only| &only.notes),
             images: ImageImporter {
-                source_path,
-                file_dir,
+                base,
                 source: image_source,
                 assets,
                 seen_assets,
@@ -532,8 +643,16 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
         },
     )?;
     let mut meta = head.meta;
-    meta.skipped_navs = counts.skipped_navs;
-    meta.missing_split_anchors = counts.missing_split_anchors;
+    let LoweredCounts {
+        skipped_navs,
+        missing_split_anchors,
+        images_moved_out_of_text,
+        notes,
+    } = counts;
+    meta.skipped_navs = skipped_navs;
+    meta.missing_split_anchors = missing_split_anchors;
+    meta.images_moved_out_of_text = images_moved_out_of_text;
+    meta.notes = notes;
     meta.reopened_formatting_count = reopened_formatting_count;
     meta.unclosed_note_defs_at_eof = unclosed_note_defs_at_eof;
     meta.hidden_by_unclosed = hidden_by_unclosed;
@@ -715,12 +834,12 @@ mod tests {
         let mut shared_css_cache = ComplexCssRuleCache::default();
         let (sections, _) = parse_xhtml_sections(
             SpineDoc::Text(xhtml),
-            "OEBPS/ch1.xhtml",
-            "OEBPS",
+            DocBase::of_member("OEBPS/ch1.xhtml", &zip_index),
             SectionToc {
                 default_title: "Chapter 1",
                 ..SectionToc::default()
             },
+            None,
             false,
             &css_rules,
             &mut origin_alloc,

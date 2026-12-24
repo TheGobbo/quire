@@ -172,9 +172,9 @@ pub enum ErrorReason {
     InvalidColor,
     /// Inline canonical markup syntax failed validation (typed details in `StructuredError.markup`).
     InvalidInlineMarkup,
-    /// A chapter break pattern is not a valid regular expression.
+    /// A search or chapter break pattern is not a valid regular expression.
     InvalidPattern,
-    /// A chapter break pattern compiles past the size limit (`limit`, in bytes).
+    /// A search or chapter break pattern compiles past the size limit (`limit`, in bytes).
     PatternTooComplex,
     /// A split point names a part, volume, or book rather than a chapter.
     SplitNotChapter,
@@ -194,11 +194,14 @@ pub enum ErrorReason {
     InvalidParagraphSplit,
     InvalidParagraphJoin,
     InvalidFigureMove,
+    /// A `.docx` export would hold more pictures, headers and footers than an import reads back
+    /// (`limit`, in package relationships).
+    DocxRelationshipLimit,
 }
 
 impl ErrorReason {
-    /// The cap in files, pixels, selected pages, page-tree levels, characters or bytes, according
-    /// to the reason.
+    /// The cap in files, pixels, selected pages, page-tree levels, package relationships,
+    /// characters or bytes, according to the reason.
     const fn limit(self) -> Option<u64> {
         match self {
             Self::CombineTooManyFiles => Some(crate::model::bounds::MAX_COMBINE_FILES as u64),
@@ -210,8 +213,9 @@ impl ErrorReason {
             Self::PdfPageContentLimit => {
                 Some(crate::policy::MAX_PAGE_CONTENT_DECOMPRESS_BYTES as u64)
             }
-            Self::PatternTooComplex => Some(crate::policy::MAX_SPLIT_REGEX_COMPILED_BYTES as u64),
+            Self::PatternTooComplex => Some(crate::policy::MAX_REGEX_COMPILED_BYTES as u64),
             Self::SplitTitleTooLong => Some(crate::policy::MAX_TITLE_CHARS as u64),
+            Self::DocxRelationshipLimit => Some(crate::policy::MAX_DOCX_RELATIONSHIPS as u64),
             _ => None,
         }
     }

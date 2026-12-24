@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use crate::importer::ImportError;
 pub use crate::model::count_inline_words;
 use crate::model::{Inline, count_script_words};
-use crate::warning_classify::StructuredWarning;
+use crate::warning_classify::{StructuredWarning, WarningDetail};
 
 pub use crate::policy::MAX_IMPORT_NODES;
 /// Maximum structural blocks (paragraphs, headings, list items, table rows, images, etc.).
@@ -30,7 +30,7 @@ pub const MAX_IMPORT_PATH_WORK: usize = 32 * 1024 * 1024;
 pub const MAX_IMPORT_TOC_ENTRIES: usize = 50_000;
 /// Maximum cumulative UTF-8 bytes stored across parsed TOC entries (labels, paths, fragments).
 pub const MAX_IMPORT_TOC_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum total complex CSS alignment matching work units across an entire import
+/// Maximum total complex CSS selector matching work units across an entire import
 /// before falling back to simple rules.
 pub const MAX_IMPORT_COMPLEX_CSS_WORK: usize = 1_000_000;
 /// Maximum cumulative Markdown inline-scanner steps across an import (fails loud if any
@@ -174,6 +174,10 @@ impl ImportWarningLog {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.omitted_count == 0
+    }
+
     /// Merges another file's warning log into `self`, attributing `source_file` while preserving
     /// summary warnings via `push_structured_summary` so later files' summaries are never crowded
     /// out by per-item warnings.
@@ -198,8 +202,10 @@ impl ImportWarningLog {
     pub fn into_structured_vec(self) -> Vec<StructuredWarning> {
         let mut out: Vec<StructuredWarning> = self.entries.into_iter().map(|(w, _)| w).collect();
         if self.omitted_count > 0 {
-            out.push(StructuredWarning::import_warnings_omitted(
-                self.omitted_count,
+            out.push(StructuredWarning::from(
+                WarningDetail::EpubWarningsOmitted {
+                    count: self.omitted_count,
+                },
             ));
         }
         out
@@ -476,7 +482,7 @@ impl ImportContentBudget {
         }
     }
 
-    /// Records that a CSS alignment rule cap was reached in any stylesheet or `<style>` block,
+    /// Records that a CSS rule cap was reached in any stylesheet or `<style>` block,
     /// returning `true` only the first time per import so at most one summary warning emits.
     pub fn note_css_rule_cap_reached(&mut self) -> bool {
         if !self.css_rule_cap_warning_emitted {

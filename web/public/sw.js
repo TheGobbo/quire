@@ -1,4 +1,6 @@
+const CACHE_PREFIX = 'quire-pwa-';
 const CACHE_NAME = /* __QUIRE_CACHE_NAME__ */ 'quire-pwa-dev';
+const PREDECESSORS_KEY = '/__quire_predecessors__';
 const PRECACHE_URLS = [
   '/',
   '/studio',
@@ -125,7 +127,7 @@ async function warmStudioAssets({ full, locales, previous }) {
 }
 
 function isPreviousBuild(key) {
-  return key.startsWith('quire-pwa-') && key !== CACHE_NAME;
+  return key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME;
 }
 
 // The first visit after a deploy can be a landing or download page. Neither requests a full
@@ -145,7 +147,8 @@ function downloadAssets() {
 }
 
 async function installBuild() {
-  const old = (await caches.keys()).find(isPreviousBuild);
+  const previousKeys = (await caches.keys()).filter(isPreviousBuild);
+  const old = previousKeys[previousKeys.length - 1];
   const cache = await caches.open(CACHE_NAME);
   // Let all writes settle before deleting an incomplete replacement. The active worker
   // keeps serving its own cache until the replacement is ready, even on quota failure.
@@ -155,6 +158,12 @@ async function installBuild() {
       const failure = entries.find((item) => item.status === 'rejected');
       if (failure) throw failure.reason;
       await upgradeOfflineStudio(await caches.open(old));
+      await cache.put(
+        PREDECESSORS_KEY,
+        new self.Response(JSON.stringify(previousKeys), {
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
     } catch (error) {
       await caches.delete(CACHE_NAME);
       throw error;
@@ -170,7 +179,7 @@ self.addEventListener('install', (event) => {
 
 // A tab running this build can load another language while the previous worker still
 // controls its requests. Keep only this build's exact catalog hashes before retiring it.
-async function retireBuild(key) {
+async function carryForwardLocales(key) {
   const previous = await caches.open(key);
   for (const url of Object.values(STUDIO_LOCALES)) {
     const catalog = await previous.match(url);
@@ -178,18 +187,108 @@ async function retireBuild(key) {
       await putInCache(url, catalog);
     }
   }
-  await caches.delete(key);
+}
+
+async function readPredecessors() {
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    const entry = await cache.match(PREDECESSORS_KEY);
+    if (!entry) return [];
+    const list = await entry.clone().json();
+    if (!Array.isArray(list)) return [];
+    const existing = new Set(await caches.keys());
+    return list.filter(
+      (key) => typeof key === 'string' && isPreviousBuild(key) && existing.has(key),
+    );
+  } catch {
+    // Distinguish transient storage/read failure from an empty list so metadata stays retryable.
+    return null;
+  }
+}
+
+async function prunePredecessors() {
+  const predecessors = await readPredecessors();
+  if (predecessors === null) return;
+  const results = await Promise.allSettled(
+    predecessors.map(async (key) => {
+      await carryForwardLocales(key);
+      const deleted = await caches.delete(key);
+      if (!deleted) throw new Error('Predecessor cache delete returned false');
+    }),
+  );
+  if (results.some((item) => item.status === 'rejected')) return;
+  const cache = await caches.open(CACHE_NAME);
+  await cache.delete(PREDECESSORS_KEY).catch(() => {});
+}
+
+function eventSenderId(event) {
+  return event.source && 'id' in event.source && typeof event.source.id === 'string'
+    ? event.source.id
+    : null;
+}
+
+async function hasOtherWindowClients(event) {
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  const sourceId = eventSenderId(event);
+  return sourceId
+    ? windows.some((client) => client.id !== sourceId)
+    : windows.length > 1;
 }
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter(isPreviousBuild).map(retireBuild)),
-    ).then(() => self.clients.claim()),
+    (async () => {
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      // When activation happened while a window client is still open (e.g. QUIRE_SKIP_WAITING
+      // whose reload may still be in flight or vetoed), keep snapshotted predecessor caches alive
+      // so the open tab can still lazy-load its content-hashed chunks offline until a sole
+      // new-build tab confirms QUIRE_CLIENT_READY.
+      if (windows.length === 0) {
+        await prunePredecessors();
+      } else {
+        const predecessors = await readPredecessors();
+        if (predecessors) {
+          await Promise.allSettled(predecessors.map(carryForwardLocales));
+        }
+      }
+      await self.clients.claim();
+    })(),
   );
 });
 
+async function handleSkipWaiting(event) {
+  const port = event.ports && event.ports[0];
+  // Never retire the previous build's cache while another Quire tab is still open on it:
+  // an offline tab can lazy-load an older content-hashed chunk at any point in its lifetime.
+  if (await hasOtherWindowClients(event)) {
+    port?.postMessage({ status: 'deferred', reason: 'other_tabs' });
+    return;
+  }
+  port?.postMessage({ status: 'activating' });
+  await self.skipWaiting();
+}
+
+async function handleClientReady(event) {
+  if (event.data?.cacheName !== CACHE_NAME) return;
+  const senderId = eventSenderId(event);
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  // Prune only when no other window exists: either all windows closed, or the sole remaining
+  // window is the confirming sender itself (a departing sender cannot prune an older tab's cache).
+  const safeToPrune =
+    windows.length === 0 || (windows.length === 1 && senderId !== null && windows[0].id === senderId);
+  if (!safeToPrune) return;
+  await prunePredecessors();
+}
+
 self.addEventListener('message', (event) => {
+  if (event.data?.type === 'QUIRE_SKIP_WAITING') {
+    event.waitUntil(handleSkipWaiting(event));
+    return;
+  }
+  if (event.data?.type === 'QUIRE_CLIENT_READY') {
+    event.waitUntil(handleClientReady(event));
+    return;
+  }
   const downloadOnly = event.data?.type === 'QUIRE_WARM_DOWNLOAD';
   if (downloadOnly || event.data?.type === 'QUIRE_WARM_STUDIO') {
     // The first catalog can load before the worker controls the page. Only cache
@@ -212,12 +311,13 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  // Never cache Local Native API / MCP endpoints or live update manifests.
+  // Never cache Local Native API / MCP endpoints, live update manifests, or internal metadata keys.
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname === '/mcp' ||
     url.pathname === '/health' ||
-    url.pathname === '/release.json'
+    url.pathname === '/release.json' ||
+    url.pathname === PREDECESSORS_KEY
   ) {
     return;
   }
@@ -277,9 +377,11 @@ self.addEventListener('fetch', (event) => {
       .catch(async () => {
         const isAppRoute = isStudioRoute(url.pathname);
         if (isAppRoute) {
-          // CacheStorage looks in creation order: prefer this build if it is complete,
-          // otherwise a fully warmed waiting build can serve this new navigation.
-          const ready = await caches.match(OFFLINE_STUDIO);
+          // Prefer this active build's ready shell first (in case an older build cache is still
+          // retained for a reloading tab), falling back to a fully warmed waiting build.
+          const ready =
+            (await caches.match(OFFLINE_STUDIO, { cacheName: CACHE_NAME })) ??
+            (await caches.match(OFFLINE_STUDIO));
           if (ready) return ready;
         }
         const cache = await caches.open(CACHE_NAME);

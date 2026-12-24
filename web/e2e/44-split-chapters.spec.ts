@@ -323,12 +323,52 @@ test.describe('Split Chapters', () => {
     await pattern.fill('^Part [A-Z]$');
     await pattern.press('Enter');
     await titles(['Part B']);
+    const maxChars = id(page, 'split-max-chars');
+    const limitsTop = await maxChars.evaluate((el) => el.getBoundingClientRect().top);
     await pattern.fill('Part (');
     await pattern.press('Enter');
-    await expect(id(page, 'split-scan-error')).toHaveText(/^This pattern is not a valid regular expression \(.+\)\.$/);
+    const note = id(page, 'split-pattern-note');
+    await expect(note).toHaveText(/^This pattern is not a valid regular expression \(.+\)\.$/);
+    await expect(pattern).toHaveAttribute('aria-invalid', 'true');
+    await expect(pattern).toHaveAttribute('aria-describedby', 'split-pattern-note');
+    expect(await note.evaluate((el) => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(
+      await pattern.evaluate((el) => el.getBoundingClientRect().bottom),
+    );
+    expect(await maxChars.evaluate((el) => el.getBoundingClientRect().top)).toBe(limitsTop);
+    await expect(id(page, 'split-scan-error')).toHaveText('Pattern error');
+    await expect(id(page, 'split-chapters-panel')).not.toContainText('No matching changes.');
     await expect(candidates(page)).toHaveCount(0);
     await expect(id(page, 'btn-split-chapters-apply')).toBeDisabled();
     await expectCleanAudit(page, 'invalid-pattern');
+    await pattern.fill('^Part [A-Z]$');
+    await pattern.press('Enter');
+    await titles(['Part B']);
+    await expect(pattern).not.toHaveAttribute('aria-invalid');
+    await expect(note).not.toHaveAttribute('data-fault');
+    await expect(id(page, 'split-scan-error')).toHaveCount(0);
+  });
+
+  test('a phone shows the pattern reason in Matches and Preview with Rules folded', async ({ page, runtimeErrors }) => {
+    runtimeErrors.allow(/status of 400 \(Bad Request\) \(\S+\/api\/chapter-breaks\)$/);
+    await openStudio(page, { width: 390, height: 844 });
+    await importEpubFromWelcome(page, 'lone.epub', LONE_EPUB, LONE_TITLE);
+    await openSplitChaptersFromRibbon(page);
+    const rules = id(page, 'btn-edit-open-rules');
+    await expect(rules).toHaveAttribute('aria-expanded', 'false');
+    await rules.click();
+    await pickRule(page, 'regex');
+    const pattern = id(page, 'split-rule-pattern');
+    await pattern.fill('Chapter (');
+    await pattern.press('Enter');
+    const reason = 'This pattern is not a valid regular expression (unclosed group).';
+    await expect(pattern).toHaveAccessibleDescription(reason);
+    await rules.click();
+    await expect(id(page, 'split-scan-error')).toHaveText(reason);
+    await expect(id(page, 'split-scan-error')).toBeInViewport({ ratio: 1 });
+    await expectCleanAudit(page, 'phone-folded-pattern');
+    await id(page, 'proofing-preview').click();
+    await expect(page.getByText(reason, { exact: true }).filter({ visible: true })).toBeInViewport({ ratio: 1 });
+    await expectCleanAudit(page, 'phone-pattern-preview');
   });
 
   test('the block menu offers a title, untitled text or a rename on the opening line', async ({ page }) => {
@@ -486,6 +526,25 @@ test.describe('Split Chapters', () => {
           document.documentElement.dataset.theme = t;
         }, theme);
         await expectCleanAudit(page, `${theme}-${viewport.width}`);
+      }
+      const rules = id(page, 'btn-edit-open-rules');
+      await rules.click();
+      for (const kind of ['starts_with', 'regex']) {
+        await pickRule(page, kind);
+        if (kind === 'regex') await expect(id(page, 'split-rule-kind')).toContainText('Regular expression');
+        await expect(id(page, 'split-max-chars')).toBeInViewport({ ratio: 1 });
+        await expect(id(page, 'split-include-headings')).toBeInViewport({ ratio: 1 });
+        const layout = await rules.evaluate((button) => {
+          const scroll = button.parentElement!;
+          const settings = scroll.parentElement!;
+          return {
+            overflow: scroll.scrollHeight - scroll.clientHeight,
+            results: settings.parentElement!.clientHeight - settings.clientHeight,
+          };
+        });
+        expect(layout.overflow).toBe(0);
+        expect(layout.results).toBeGreaterThanOrEqual(220);
+        await expectCleanAudit(page, `${kind}-${viewport.width}`);
       }
     });
   }

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { collectStudioWarmAssets, stampStudioBuild } from '../../vite.config';
-import { registerStudioCache } from './studioCache';
+import { registerStudioCache, resetStudioUpdateForTests, subscribeStudioUpdate } from './studioCache';
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SW_SOURCE = fs.readFileSync(path.join(WEB_ROOT, 'public/sw.js'), 'utf8');
@@ -17,6 +17,7 @@ interface MockSwHarness {
   cacheMap: Map<string, Response>;
   putMock: ReturnType<typeof vi.fn>;
   fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
+  openCache: ReturnType<typeof vi.fn>;
   deleteCache: ReturnType<typeof vi.fn>;
   skipWaiting: ReturnType<typeof vi.fn>;
 }
@@ -24,8 +25,10 @@ interface MockSwHarness {
 function loadServiceWorker(opts: {
   warmUrls?: string[];
   previousUrls?: string[];
+  extraCaches?: string[];
   waiting?: Map<string, Response>;
   waitingWorker?: Pick<ServiceWorker, 'postMessage'>;
+  windowClients?: Array<{ id: string }>;
   locales?: Record<string, string>;
   fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   putRejects?: boolean;
@@ -47,19 +50,44 @@ function loadServiceWorker(opts: {
     put: putMock,
     delete: vi.fn(async (req: RequestInfo | URL) => cacheMap.delete(keyOf(req))),
   };
+  const deletedCaches = new Set<string>();
   const previous = {
     keys: async () => opts.previousUrls?.map((url) => new Request('https://quire.example' + url)) ?? [],
-    match: async (url: string) => opts.previousUrls?.includes(url)
-      ? new Response('cached', { headers: { 'Content-Type': url.endsWith('.js') ? 'text/javascript' : 'application/wasm' } })
-      : undefined,
+    match: async (req: RequestInfo | URL) => {
+      if (deletedCaches.has('quire-pwa-old')) return undefined;
+      const url = keyOf(req);
+      return opts.previousUrls?.includes(url)
+        ? new Response('cached-old:' + url, {
+            headers: { 'Content-Type': url.endsWith('.js') ? 'text/javascript' : 'application/wasm' },
+          })
+        : undefined;
+    },
   };
   const cachesMock = {
     open: vi.fn(async (key: string) => key === 'quire-pwa-old' ? previous : cacheObj),
-    match: vi.fn(async (req: RequestInfo | URL, scope?: MultiCacheQueryOptions) =>
-      cacheMap.get(keyOf(req)) ?? (scope?.cacheName ? undefined : opts.waiting?.get(keyOf(req))),
-    ),
-    keys: vi.fn(async () => opts.previousUrls ? ['quire-pwa-old', 'quire-pwa-test'] : ['quire-pwa-test']),
-    delete: vi.fn(async () => true),
+    match: vi.fn(async (req: RequestInfo | URL, scope?: MultiCacheQueryOptions) => {
+      const hit = cacheMap.get(keyOf(req));
+      if (hit) return hit;
+      if (scope?.cacheName) return undefined;
+      const waitHit = opts.waiting?.get(keyOf(req));
+      if (waitHit) return waitHit;
+      return previous.match(req);
+    }),
+    keys: vi.fn(async () => {
+      const result: string[] = [];
+      if (opts.previousUrls && !deletedCaches.has('quire-pwa-old')) {
+        result.push('quire-pwa-old');
+      }
+      result.push('quire-pwa-test');
+      for (const extra of opts.extraCaches ?? []) {
+        if (!deletedCaches.has(extra)) result.push(extra);
+      }
+      return result;
+    }),
+    delete: vi.fn(async (key: string) => {
+      deletedCaches.add(key);
+      return true;
+    }),
   };
   const fetchMock = vi.fn(
     opts.fetchImpl ??
@@ -76,7 +104,10 @@ function loadServiceWorker(opts: {
     Response,
     registration: { active: opts.previousUrls ? {} : null, waiting: opts.waitingWorker },
     skipWaiting: vi.fn(),
-    clients: { claim: vi.fn() },
+    clients: {
+      claim: vi.fn(),
+      matchAll: vi.fn(async () => opts.windowClients ?? []),
+    },
     addEventListener: (type: string, fn: (event: unknown) => void) => {
       const list = listeners.get(type) ?? [];
       list.push(fn);
@@ -101,7 +132,15 @@ function loadServiceWorker(opts: {
     Math,
   });
   vm.runInContext(src, context);
-  return { listeners, cacheMap, putMock, fetchMock, deleteCache: cachesMock.delete, skipWaiting: selfMock.skipWaiting };
+  return {
+    listeners,
+    cacheMap,
+    putMock,
+    fetchMock,
+    openCache: cachesMock.open,
+    deleteCache: cachesMock.delete,
+    skipWaiting: selfMock.skipWaiting,
+  };
 }
 
 function dispatchFetch(
@@ -131,10 +170,20 @@ function dispatchFetch(
   return { response, waitUntils };
 }
 
-async function dispatchCacheEvent(harness: MockSwHarness, name: string, data?: unknown) {
+async function dispatchCacheEvent(
+  harness: MockSwHarness,
+  name: string,
+  data?: unknown,
+  extra?: { source?: { id: string }; ports?: Array<{ postMessage: (msg: unknown) => void }> },
+) {
   const pending: Promise<unknown>[] = [];
   for (const fn of harness.listeners.get(name) ?? []) {
-    fn({ data, waitUntil: (p: Promise<unknown>) => pending.push(p) });
+    fn({
+      data,
+      source: extra?.source,
+      ports: extra?.ports ?? [],
+      waitUntil: (p: Promise<unknown>) => pending.push(p),
+    });
   }
   await Promise.all(pending);
 }
@@ -667,6 +716,293 @@ describe('Service Worker offline PWA & Studio warming', () => {
       ]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('calls self.skipWaiting() only when explicitly asked via QUIRE_SKIP_WAITING and no other Quire tab is open', async () => {
+    const windowClients = [{ id: 'tab-1' }, { id: 'tab-2' }];
+    const harness = loadServiceWorker({
+      previousUrls: ['/assets/quire_wasm_bg-old.wasm'],
+      windowClients,
+    });
+    await dispatchCacheEvent(harness, 'install');
+    expect(harness.skipWaiting).not.toHaveBeenCalled();
+
+    // While another Quire tab is open, defer skipWaiting so the old build's cache stays intact offline.
+    const replyDeferred = vi.fn();
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_SKIP_WAITING' },
+      { source: { id: 'tab-1' }, ports: [{ postMessage: replyDeferred }] },
+    );
+    expect(replyDeferred).toHaveBeenCalledWith({ status: 'deferred', reason: 'other_tabs' });
+    expect(harness.skipWaiting).not.toHaveBeenCalled();
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+
+    // Once the peer tab closes, retrying QUIRE_SKIP_WAITING activates cleanly.
+    windowClients.pop();
+    const replyActivating = vi.fn();
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_SKIP_WAITING' },
+      { source: { id: 'tab-1' }, ports: [{ postMessage: replyActivating }] },
+    );
+    expect(replyActivating).toHaveBeenCalledWith({ status: 'activating' });
+    expect(harness.skipWaiting).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains snapshotted predecessor caches offline across QUIRE_SKIP_WAITING activation and prunes only predecessors on QUIRE_CLIENT_READY without deleting a concurrently installed successor cache', async () => {
+    const oldChunk = '/assets/ProofingDialog-old.js';
+    const windowClients = [{ id: 'tab-1' }];
+    const extraCaches: string[] = [];
+    const harness = loadServiceWorker({
+      previousUrls: ['/assets/quire_wasm_bg-old.wasm', oldChunk],
+      extraCaches,
+      windowClients,
+    });
+    await dispatchCacheEvent(harness, 'install');
+
+    // Internal predecessor metadata key must never be served via fetch.
+    expect(dispatchFetch(harness, 'https://quire.example/__quire_predecessors__').response).toBeNull();
+
+    // Single tab requests QUIRE_SKIP_WAITING and the new SW activates while tab-1 is still open.
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_SKIP_WAITING' },
+      { source: { id: 'tab-1' } },
+    );
+    expect(harness.skipWaiting).toHaveBeenCalledTimes(1);
+    await dispatchCacheEvent(harness, 'activate');
+
+    // Because tab-1 is still open (and may veto window.location.reload()), quire-pwa-old stays intact.
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+
+    // A successor worker installs concurrently and creates its own cache after this worker's install.
+    extraCaches.push('quire-pwa-successor');
+
+    // Offline tab-1 lazy-loads an old hashed chunk from the retained previous cache cleanly.
+    harness.fetchMock.mockRejectedValue(new TypeError('offline'));
+    const lazy = dispatchFetch(harness, 'https://quire.example' + oldChunk);
+    expect(await (await lazy.response)!.text()).toBe('cached-old:' + oldChunk);
+
+    // A QUIRE_CLIENT_READY carrying the old build stamp must NOT prune quire-pwa-old or successor.
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-old' },
+      { source: { id: 'tab-1' } },
+    );
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-successor');
+
+    // Once the sole tab boots on the new build and announces QUIRE_CLIENT_READY, only its
+    // snapshotted predecessor prunes while the concurrently installed successor cache stays intact.
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-test' },
+      { source: { id: 'tab-1' } },
+    );
+    expect(harness.deleteCache).toHaveBeenCalledWith('quire-pwa-old');
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-successor');
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(false);
+  });
+
+  it('refuses to prune another open tab cache when a departing QUIRE_CLIENT_READY sender closes before matchAll resolves', async () => {
+    const windowClients = [{ id: 'tab-a' }];
+    const harness = loadServiceWorker({
+      previousUrls: ['/assets/quire_wasm_bg-old.wasm', '/assets/OldChunk-1.js'],
+      windowClients,
+    });
+    await dispatchCacheEvent(harness, 'install');
+    await dispatchCacheEvent(harness, 'activate');
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+
+    // New-build tab-b sends QUIRE_CLIENT_READY and closes before matchAll resolves, leaving only old tab-a.
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-test' },
+      { source: { id: 'tab-b' } },
+    );
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(true);
+
+    // Once the sole remaining open window is literally the confirming sender tab-b, pruning proceeds.
+    windowClients.splice(0, windowClients.length, { id: 'tab-b' });
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-test' },
+      { source: { id: 'tab-b' } },
+    );
+    expect(harness.deleteCache).toHaveBeenCalledWith('quire-pwa-old');
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(false);
+  });
+
+  it('preserves predecessor metadata for retry across transient storage read and delete failures', async () => {
+    const windowClients = [{ id: 'tab-1' }];
+    const harness = loadServiceWorker({
+      previousUrls: ['/assets/quire_wasm_bg-old.wasm'],
+      windowClients,
+    });
+    await dispatchCacheEvent(harness, 'install');
+    await dispatchCacheEvent(harness, 'activate');
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(true);
+
+    // 1) Transient storage read error during QUIRE_CLIENT_READY keeps metadata intact.
+    harness.openCache.mockRejectedValueOnce(new Error('transient IDB read failure'));
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-test' },
+      { source: { id: 'tab-1' } },
+    );
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(true);
+
+    // 2) Transient caches.delete rejection also preserves metadata intact.
+    harness.deleteCache.mockRejectedValueOnce(new Error('transient cache delete failure'));
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-test' },
+      { source: { id: 'tab-1' } },
+    );
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(true);
+
+    // 3) Next QUIRE_CLIENT_READY retry succeeds and cleans up both predecessor cache and metadata.
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-test' },
+      { source: { id: 'tab-1' } },
+    );
+    expect(harness.deleteCache).toHaveBeenCalledWith('quire-pwa-old');
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(false);
+  });
+
+  it('notifies update listeners once when a waiting worker installs over an active controller, handles multi-tab deferral, timeouts, and unrelated controllers, and revalidates before reload', async () => {
+    resetStudioUpdateForTests();
+    const idle: Array<() => void> = [];
+    const browser = Object.assign(new EventTarget(), { requestIdleCallback: (fn: () => void) => idle.push(fn) });
+    const workers = Object.assign(new EventTarget(), {
+      controller: null as ServiceWorker | null,
+      register: vi.fn(),
+    });
+    const installing = Object.assign(new EventTarget(), { state: 'installing', postMessage: vi.fn() });
+    const registration = Object.assign(new EventTarget(), {
+      waiting: null as ServiceWorker | null,
+      installing: null as ServiceWorker | null,
+      update: vi.fn(),
+    });
+    workers.register.mockResolvedValue(registration);
+    vi.stubGlobal('window', browser);
+    vi.stubGlobal('document', { documentElement: { lang: 'en', dataset: { quireBuild: 'quire-pwa-v1' } } });
+    const reload = vi.fn();
+    const onReady = vi.fn();
+    const unsub = subscribeStudioUpdate(onReady);
+    try {
+      // First install (no active controller) must never prompt to reload.
+      await registerStudioCache(workers as unknown as ServiceWorkerContainer, undefined, {
+        reload,
+        handshakeTimeoutMs: 30,
+      });
+      registration.installing = installing as unknown as ServiceWorker;
+      registration.dispatchEvent(new Event('updatefound'));
+      registration.waiting = installing as unknown as ServiceWorker;
+      installing.state = 'installed';
+      installing.dispatchEvent(new Event('statechange'));
+      expect(onReady).not.toHaveBeenCalled();
+
+      // Booting with an active controller notifies QUIRE_CLIENT_READY with the stamped build.
+      registration.waiting = null;
+      const bootController = { postMessage: vi.fn() };
+      workers.controller = bootController as unknown as ServiceWorker;
+      await registerStudioCache(workers as unknown as ServiceWorkerContainer, undefined, {
+        reload,
+        handshakeTimeoutMs: 30,
+      });
+      expect(bootController.postMessage).toHaveBeenCalledWith({
+        type: 'QUIRE_CLIENT_READY',
+        cacheName: 'quire-pwa-v1',
+      });
+
+      // Subsequent update over an active controller notifies exactly once.
+      let replyMode: 'defer' | 'silent' | 'activate' = 'defer';
+      const next = Object.assign(new EventTarget(), {
+        state: 'installing',
+        postMessage: vi.fn((_msg: unknown, transfer?: Transferable[]) => {
+          const port = transfer?.[0] as MessagePort | undefined;
+          if (replyMode === 'defer') {
+            port?.postMessage({ status: 'deferred', reason: 'other_tabs' });
+          } else if (replyMode === 'activate') {
+            port?.postMessage({ status: 'activating' });
+          }
+        }),
+      });
+      registration.installing = next as unknown as ServiceWorker;
+      registration.dispatchEvent(new Event('updatefound'));
+      registration.waiting = next as unknown as ServiceWorker;
+      next.state = 'installed';
+      next.dispatchEvent(new Event('statechange'));
+      expect(onReady).toHaveBeenCalledTimes(1);
+
+      // Re-firing statechange for the same waiting worker never duplicates the toast.
+      next.dispatchEvent(new Event('statechange'));
+      expect(onReady).toHaveBeenCalledTimes(1);
+
+      const applyUpdate = onReady.mock.calls[0]![0] as (opts?: {
+        canReload?: () => boolean;
+      }) => Promise<string>;
+
+      // Peer tab open -> deferred without reloading, and handler stays retryable.
+      await expect(applyUpdate()).resolves.toBe('deferred_other_tabs');
+      expect(next.postMessage).toHaveBeenCalledTimes(1);
+      expect(next.postMessage.mock.calls[0]?.[0]).toEqual({ type: 'QUIRE_SKIP_WAITING' });
+      expect(reload).not.toHaveBeenCalled();
+
+      // Bounded timeout resets applying cleanly when a worker never answers (with or without MessageChannel).
+      replyMode = 'silent';
+      await expect(applyUpdate()).resolves.toBe('timeout');
+      expect(reload).not.toHaveBeenCalled();
+
+      const SavedMessageChannel = globalThis.MessageChannel;
+      vi.stubGlobal('MessageChannel', undefined);
+      try {
+        await expect(applyUpdate()).resolves.toBe('timeout');
+        expect(reload).not.toHaveBeenCalled();
+      } finally {
+        vi.stubGlobal('MessageChannel', SavedMessageChannel);
+      }
+
+      // Unrelated controllerchange is ignored; mid-activation veto aborts reload when `next` takes control.
+      replyMode = 'activate';
+      let allowed = true;
+      const pending = applyUpdate({ canReload: () => allowed });
+      const unrelated = { postMessage: vi.fn() } as unknown as ServiceWorker;
+      workers.controller = unrelated;
+      workers.dispatchEvent(new Event('controllerchange'));
+      expect(reload).not.toHaveBeenCalled();
+
+      allowed = false;
+      workers.controller = next as unknown as ServiceWorker;
+      next.state = 'activated';
+      workers.dispatchEvent(new Event('controllerchange'));
+      await expect(pending).resolves.toBe('aborted');
+      expect(reload).not.toHaveBeenCalled();
+
+      // Once clean again, retrying reload proceeds immediately on the already-activated worker.
+      allowed = true;
+      await expect(applyUpdate({ canReload: () => allowed })).resolves.toBe('reloading');
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      unsub();
+      resetStudioUpdateForTests();
+      vi.unstubAllGlobals();
     }
   });
 

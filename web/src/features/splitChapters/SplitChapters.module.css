@@ -6,6 +6,12 @@
   color: var(--q-ink-secondary);
 }
 
+/* Keep room for the localized reason without moving the limits while typing. */
+.patternNote {
+  min-block-size: 2lh;
+  overflow-wrap: anywhere;
+}
+
 .ruleTextRow {
   display: flex;
   align-items: flex-end;

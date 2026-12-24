@@ -25,9 +25,10 @@ use typst_pdf::PdfOptions;
 use typst_svg::SvgOptions;
 
 use crate::diagnostics::{
-    BookDiagnostics, StructuredWarning, WarningCode, WarningDetail, analyze_document_with_sources,
+    BookDiagnostics, StructuredWarning, WarningDetail, analyze_document_with_sources,
     detect_preview_warnings, edge_art_pages,
 };
+use crate::images::ImageRole;
 use crate::impose::ImpositionSpec;
 use crate::model::{
     AddedPage, AssetId, AssetStore, ChapterNumbers, ImageSpec, LayoutSpec, LiteraryNode, MM_TO_PT,
@@ -53,15 +54,18 @@ pub use markup::{
     resolve_title_page_lines,
 };
 use markup::{
-    GlyphSources, PrintedBlocks, collect_needed_assets, emit_added_page, emit_divider_page,
-    emit_end_page, emit_title_page,
+    GlyphSources, PrintedBlocks, collect_needed_assets, collect_page_needed_assets,
+    emit_added_page, emit_divider_page, emit_end_page, emit_title_page, page_artwork,
 };
 pub(crate) use markup::{
     PreparedAssetCache, collect_book_needed_assets, generate_typst_source_with_options,
-    prepare_virtual_assets_bytes, prepare_virtual_assets_with_prefix, volume_zero_heading_tracking,
+    prepare_virtual_assets_bytes, prepare_virtual_assets_with_prefix, unwrapped_ornament_height_mm,
+    volume_zero_heading_tracking,
 };
-pub(crate) use preflight::MissingGlyphTracker;
-use preflight::{collect_content_warnings, collect_divider_warnings};
+pub(crate) use preflight::{
+    MissingGlyphTracker, push_divider_artwork_warnings, push_volume_ornament_warnings,
+};
+use preflight::{collect_content_warnings, collect_divider_warnings, push_ornament_warning};
 pub use quarantine::{
     ActiveFontRef, FontDecision, FontQuarantineState, QuarantinedFontEntry, font_bytes_digest,
 };
@@ -120,10 +124,7 @@ const MAX_PREVIEW_EST_PAGES: f64 = 150.0;
 ///   faster re-previews and re-compiles at higher peak memory usage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(
-    feature = "schemars",
-    schemars(description = "Memory vs. speed profile.")
-)]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryProfile {
@@ -241,21 +242,17 @@ fn typst_warning(message: &str, loaded_fonts: &str) -> StructuredWarning {
     if message.ends_with(" was ignored")
         || message.contains("may not occur inside of a paragraph and was ignored")
     {
-        return StructuredWarning::new(
-            WarningCode::DroppedContent,
-            message.to_string(),
-            Some(WarningDetail::DroppedContent {
-                detail: message.to_string(),
-            }),
-        );
+        return StructuredWarning::from(WarningDetail::DroppedContent {
+            detail: message.to_string(),
+        });
     }
     if let Some(rest) = message.strip_prefix("unknown font family:") {
         let requested = rest.trim();
         if !requested.is_empty() {
-            return StructuredWarning::font_fallback(
-                requested.to_string(),
-                loaded_fonts.to_string(),
-            );
+            return StructuredWarning::from(WarningDetail::FontFallback {
+                requested_font: requested.to_string(),
+                loaded_fonts: loaded_fonts.to_string(),
+            });
         }
     }
     StructuredWarning::general(message.to_string())
@@ -306,8 +303,13 @@ pub(crate) fn chapter_leading_warning(
 ) -> Option<StructuredWarning> {
     let (requested, effective) = markup::chapter_leading_pt(layout, node_id);
     // Typst paragraph gaps are emitted to 0.001 pt. Ignore differences within that precision.
-    (requested < effective - 0.001)
-        .then(|| StructuredWarning::chapter_leading_limited(node_id.0, requested, effective))
+    (requested < effective - 0.001).then(|| {
+        StructuredWarning::from(WarningDetail::ChapterLeadingLimited {
+            node_id: node_id.0,
+            requested_pt: requested,
+            effective_pt: effective,
+        })
+    })
 }
 
 /// Post-compile checks for code blocks, running heads and chapter titles.
@@ -349,7 +351,11 @@ fn detect_craft_layout_warnings(
         }
         if let Some(sample) = first_sample {
             out.push(
-                StructuredWarning::running_head_truncated(seen.len(), sample).on_page(first_page),
+                StructuredWarning::from(WarningDetail::RunningHeadTruncated {
+                    count: seen.len(),
+                    sample,
+                })
+                .on_page(first_page),
             );
         }
     }
@@ -1120,6 +1126,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
         effective_image_overrides,
         &prepared_assets,
         &bad_assets,
+        &BTreeSet::new(),
         chapter_numbers,
     );
     structured_warnings.extend(source.warnings);
@@ -1252,10 +1259,10 @@ pub(crate) fn preview_divider_page_with_cache(
         paper_caliper_mm: book.paper_caliper_mm,
     };
 
-    let mut needed = HashSet::new();
-    if let Some(aid) = preview_book.layout.divider_page_assets.get(&container.id) {
-        needed.insert(aid.clone());
-    }
+    let needed = collect_page_needed_assets(
+        preview_book.layout.divider_page_assets.get(&container.id),
+        &preview_book.layout.divider_ornament,
+    );
     let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets_bytes(
         &work.assets,
         extra_assets,
@@ -1305,6 +1312,7 @@ pub(crate) fn preview_divider_page_with_cache(
         container,
         &container_display_title,
         fonts,
+        &prepared_assets,
         &bad_assets,
     );
     push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
@@ -1395,24 +1403,27 @@ pub(crate) fn preview_special_page_with_cache(
         paper_caliper_mm: book.paper_caliper_mm,
     };
 
-    let mut needed = HashSet::new();
-    match kind {
-        PreviewPageKind::TitlePage => {
-            if let Some(ref aid) = preview_book.layout.title_page_asset {
-                needed.insert(aid.clone());
-            }
-        }
-        PreviewPageKind::EndPage => {
-            if let Some(ref aid) = preview_book.layout.end_page_asset {
-                needed.insert(aid.clone());
-            }
-        }
+    let layout = &preview_book.layout;
+    let (artwork, artwork_role, ornament, ornament_role) = match kind {
+        PreviewPageKind::TitlePage => (
+            layout.title_page_asset.as_ref(),
+            ImageRole::TitlePage,
+            &layout.title_page_ornament,
+            ImageRole::TitlePageOrnament,
+        ),
+        PreviewPageKind::EndPage => (
+            layout.end_page_asset.as_ref(),
+            ImageRole::EndPage,
+            &layout.end_page_ornament,
+            ImageRole::EndPageOrnament,
+        ),
         PreviewPageKind::DividerPage | PreviewPageKind::AddedPage => {
             return Err(TypesetError::Compile(
                 "preview_special_page requires title_page or end_page".into(),
             ));
         }
-    }
+    };
+    let needed = collect_page_needed_assets(artwork, ornament);
     let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets_bytes(
         &work.assets,
         extra_assets,
@@ -1452,24 +1463,25 @@ pub(crate) fn preview_special_page_with_cache(
     let world = QuireWorld::new_with_bytes(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
     let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
-    if let Some(aid) = match kind {
-        PreviewPageKind::TitlePage => preview_book.layout.title_page_asset.as_ref(),
-        PreviewPageKind::EndPage => preview_book.layout.end_page_asset.as_ref(),
-        PreviewPageKind::DividerPage | PreviewPageKind::AddedPage => None,
-    } && let Some(reason) = bad_assets.get(aid)
+    if let Some(aid) = artwork
+        && let Some(reason) = bad_assets.get(aid)
     {
-        let role = match kind {
-            PreviewPageKind::TitlePage => crate::images::ImageRole::TitlePage,
-            PreviewPageKind::EndPage => crate::images::ImageRole::EndPage,
-            PreviewPageKind::DividerPage | PreviewPageKind::AddedPage => unreachable!(),
-        };
         structured_warnings.push(StructuredWarning::unreadable_layout_asset(
-            role,
+            artwork_role,
             aid.0.clone(),
             None,
             None,
             reason,
         ));
+    }
+    if page_artwork(artwork, &prepared_assets).is_none() {
+        push_ornament_warning(
+            ornament_role,
+            layout,
+            &prepared_assets,
+            &bad_assets,
+            &mut structured_warnings,
+        );
     }
     push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
     let document = match warned.output {
@@ -1604,7 +1616,7 @@ pub(crate) fn preview_added_page_with_cache(
         && let Some(reason) = bad_assets.get(aid)
     {
         structured_warnings.push(StructuredWarning::unreadable_layout_asset(
-            crate::images::ImageRole::AddedPage,
+            ImageRole::AddedPage,
             aid.0.clone(),
             None,
             None,
@@ -1955,6 +1967,7 @@ pub(crate) fn compile_document_with_cache(
         image_overrides,
         &prepared_assets,
         &bad_assets,
+        continued_containers,
         options.chapter_numbers,
     );
     structured_warnings.extend(source.warnings);
@@ -1964,9 +1977,9 @@ pub(crate) fn compile_document_with_cache(
             .filter_map(|node| chapter_leading_warning(&book.layout, node.id)),
     );
     if source.blocks.verse_paragraphs > 0 {
-        structured_warnings.push(StructuredWarning::verse_paragraphs_set(
-            source.blocks.verse_paragraphs,
-        ));
+        structured_warnings.push(StructuredWarning::from(WarningDetail::VerseParagraphsSet {
+            count: source.blocks.verse_paragraphs,
+        }));
     }
     push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
 
@@ -3135,10 +3148,10 @@ mod tests {
     #[test]
     fn push_typst_warnings_deduplicates_unknown_font_family_against_preflight() {
         let fonts = FontRegistry::new();
-        let mut out = vec![StructuredWarning::font_fallback(
-            "NoSuchBody".into(),
-            String::new(),
-        )];
+        let mut out = vec![StructuredWarning::from(WarningDetail::FontFallback {
+            requested_font: "NoSuchBody".into(),
+            loaded_fonts: String::new(),
+        })];
         let diag = typst::diag::SourceDiagnostic::warning(
             typst::syntax::Span::detached(),
             "unknown font family: nosuchbody",

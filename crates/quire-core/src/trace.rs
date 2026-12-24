@@ -89,6 +89,12 @@ pub struct LayoutDiagnosticSummary {
     pub has_monospace_font: bool,
     #[serde(default)]
     pub has_chapter_heading_ornament_asset: bool,
+    #[serde(default)]
+    pub has_title_page_ornament_asset: bool,
+    #[serde(default)]
+    pub has_divider_ornament_asset: bool,
+    #[serde(default)]
+    pub has_end_page_ornament_asset: bool,
     pub drop_cap_kind: String,
     pub chapter_override_count: usize,
 }
@@ -128,6 +134,9 @@ impl From<&LayoutSpec> for LayoutDiagnosticSummary {
             has_chapter_heading_font: l.chapter_heading_font.is_some(),
             has_monospace_font: l.monospace_font.is_some(),
             has_chapter_heading_ornament_asset: l.chapter_heading_ornament_asset.is_some(),
+            has_title_page_ornament_asset: l.title_page_ornament.asset.is_some(),
+            has_divider_ornament_asset: l.divider_ornament.asset.is_some(),
+            has_end_page_ornament_asset: l.end_page_ornament.asset.is_some(),
             drop_cap_kind,
             chapter_override_count: l.chapter_overrides.len(),
         }

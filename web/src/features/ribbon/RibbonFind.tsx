@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
-import type { ReplaceReport, ReplaceTextOptions } from '@/client/types';
+import { humanizeError } from '@/client/humanizeError';
+import type { QuireError, ReplaceReport, ReplaceTextOptions } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { DEFAULT_FIND_OPTIONS } from '@/state/store/helpers';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -7,8 +8,8 @@ import { QButton, QCheckbox, QInput, useSingleFlightDryRun } from '@/ui';
 import { QPopover } from '@/ui/QPopover';
 import { ChevronLeft, ChevronRight, Search, X } from '@/ui/icons';
 import {
-  buildChapterMarks, buildNodeMatchCounts, buildReviewGroups, changedFind, extractSampleOccurrences,
-  readChapterMatches, sameFindOptions, sharedCaptionNodes, type SampleOccurrenceItem,
+  buildChapterMarks, buildNodeMatchCounts, buildReviewGroups, changedFind, chapterOccurrences, countChanges,
+  listMatchAt, matchPosition, readChapterMatches, sameFindOptions, sharedCaptionNodes,
 } from '@/features/editReview/editReviewModel';
 import { useReviewSummary } from '@/features/editReview/EditScope';
 import styles from './RibbonFind.module.css';
@@ -24,7 +25,9 @@ interface RibbonFindScan {
 
 interface RibbonFindResult {
   scan: RibbonFindScan;
-  report: ReplaceReport;
+  /** `null` when the engine refused the pattern, for the reason in `fault`. */
+  report: ReplaceReport | null;
+  fault?: QuireError;
   chapterId: number | null;
 }
 
@@ -54,46 +57,50 @@ export function RibbonFind() {
     {
       scan: RibbonFindScan;
       chapterId: number | null;
+      /** Go to the first or the last match of a chapter that is not open. */
       step?: 1 | -1;
+      /** Go to the match at `position` of the open chapter, which `report` does not list. */
+      jump?: { report: ReplaceReport; position: number };
     },
     RibbonFindResult | null
   >({
     generation: projectGen,
-    execute: async ({ scan, chapterId, step }) => {
+    execute: async ({ scan, chapterId, step, jump }) => {
       const { query } = scan;
+      // A pattern is unfinished on most keystrokes, so its fault shows here and raises no notice.
+      let fault: QuireError | undefined;
+      const search = (opts: ReplaceTextOptions) => replaceText(opts, (error) => { fault = error; });
       if (chapterId === null) {
-        const report = await replaceText({ ...query, dryRun: true, samples: { limit: 0 } });
-        return report ? { scan, report, chapterId } : null;
+        const report = await search({ ...query, dryRun: true, samples: { limit: 0 } });
+        return report || fault ? { scan, report, fault, chapterId } : null;
       }
-      // Every match of the open chapter, so Text view marks and stepping reach past one page.
+      // Every block of the open chapter with a match, so marks and stepping reach past one page.
       const run = runTokenRef.current;
-      const report = await readChapterMatches(
-        replaceText,
-        query,
-        chapterId,
-        CHAPTER_PAGE_SIZE,
-        () => run !== runTokenRef.current,
-        sharedCaptionNodes(storeApi.getState().images).has(chapterId),
-      );
-      if (!report || run !== runTokenRef.current) return null;
-      if (step) {
-        // The first or last sample identifies the destination block without loading other chapters.
-        const sample = report.samples.at(step === 1 ? 0 : -1);
-        const match = sample && extractSampleOccurrences(sample).at(step === 1 ? 0 : -1);
-        if (match) {
-          const now = storeApi.getState();
-          if (now.projectGen !== projectGen || now.activeModal || now.structure?.state_version !== scan.version ||
-            now.selectedNodeId !== selectedNodeId || now.editTool.findQuery !== query.find ||
-            !sameFindOptions(now.editTool, query)) return null;
-          patchEditTool({ currentOccurrenceKey: match.key });
-          void jumpToBlock(chapterId, match.blockIndex ?? 0);
-        }
+      const superseded = () => run !== runTokenRef.current;
+      const keepScope = sharedCaptionNodes(storeApi.getState().images).has(chapterId);
+      const report = jump?.report ??
+        await readChapterMatches(search, query, chapterId, CHAPTER_PAGE_SIZE, superseded, keepScope);
+      if (superseded()) return null;
+      if (!report) return fault ? { scan, report, fault, chapterId } : null;
+      // The report can hold too many matches to list, so read the part with the one to go to. A new
+      // scan keeps the one it was on.
+      const position = jump?.position ?? (step === 1 ? 1 : step === -1 ? countChanges(report.samples)
+        : matchPosition(report.samples, storeApi.getState().editTool.currentOccurrenceKey));
+      const found = position ? await listMatchAt(search, query, chapterId, report, position, keepScope) : null;
+      if (superseded()) return null;
+      if (position && (step || jump)) {
+        const now = storeApi.getState();
+        if (!found || now.projectGen !== projectGen || now.activeModal ||
+          now.structure?.state_version !== scan.version || now.selectedNodeId !== selectedNodeId ||
+          now.editTool.findQuery !== query.find || !sameFindOptions(now.editTool, query)) return null;
+        patchEditTool({ currentOccurrenceKey: found.match.key });
+        if (step) void jumpToBlock(chapterId, found.match.blockIndex ?? 0);
       }
-      return { scan, report, chapterId };
+      return { scan, report: found?.report ?? report, chapterId };
     },
   });
 
-  const { findQuery, caseSensitive, wholeWord, includeTitles, rescanToken } = editTool;
+  const { findQuery, caseSensitive, wholeWord, regex, includeTitles, rescanToken } = editTool;
   const optionsActive = !sameFindOptions(editTool, DEFAULT_FIND_OPTIONS);
   // A chapter jump already reads its matches. Reuse that scan until the query or book changes.
   const scan = useMemo<RibbonFindScan>(
@@ -101,19 +108,21 @@ export function RibbonFind() {
       query: {
         captionPlacements: true,
         find: findQuery,
-        // A search has no replacement. An empty one would reject a full-title match.
-        replace: '…',
         caseSensitive,
         wholeWord,
+        regex,
         includeTitles,
       },
       version: structure?.state_version,
       rescanToken,
     }),
-    [findQuery, caseSensitive, wholeWord, includeTitles, structure?.state_version, rescanToken],
+    [findQuery, caseSensitive, wholeWord, regex, includeTitles, structure?.state_version, rescanToken],
   );
   const scanCurrent = dryRun.data?.scan === scan && dryRun.data.chapterId === activeNodeId;
-  useReviewSummary(isShown && findQuery && scanCurrent ? dryRun.data?.report : undefined);
+  // The next keystroke's answer replaces the fault, so it does not blink while that scan runs.
+  const fault = findQuery && regex ? dryRun.data?.fault : undefined;
+  const faultReason = fault && humanizeError(fault, t).message;
+  useReviewSummary(isShown && findQuery && scanCurrent ? dryRun.data?.report ?? undefined : undefined);
   const { reset, run, cancel } = dryRun;
   const previousQuery = useRef(scan.query);
 
@@ -144,19 +153,12 @@ export function RibbonFind() {
     };
   }, [isShown, structure, findQuery, scan, scanCurrent, activeNodeId, reset, run, cancel, patchEditTool]);
 
-  const chapterOccurrences = useMemo<SampleOccurrenceItem[]>(() => {
-    const samples = dryRun.data?.report.samples ?? [];
-    const out: SampleOccurrenceItem[] = [];
-    for (const s of samples) {
-      if (activeNodeId !== null && s.node_id !== activeNodeId) continue;
-      out.push(...extractSampleOccurrences(s));
-    }
-    return out;
-  }, [dryRun.data, activeNodeId]);
-
-  const selected = chapterOccurrences.findIndex((occ) => occ.key === editTool.currentOccurrenceKey);
-  const matchIndex = selected >= 0 ? selected : chapterOccurrences.length ? 0 : -1;
-  const currentOcc = chapterOccurrences[matchIndex];
+  const samples = useMemo(
+    () => dryRun.data?.report?.samples.filter((s) => s.node_id === activeNodeId) ?? [],
+    [dryRun.data, activeNodeId],
+  );
+  const occurrences = useMemo(() => chapterOccurrences(samples), [samples]);
+  const currentOcc = occurrences.find((occ) => occ.key === editTool.currentOccurrenceKey) ?? occurrences[0];
 
   // Sync counts and active-chapter inline marks into store for LeftPane + TextEditView.
   useEffect(() => {
@@ -169,9 +171,9 @@ export function RibbonFind() {
       patchEditTool({ activeChapterMarks: {} });
       return;
     }
-    const counts = buildNodeMatchCounts(data.report.by_node);
+    const counts = buildNodeMatchCounts(data.report?.by_node ?? []);
     const marks = buildChapterMarks(
-      data.report.samples,
+      data.report?.samples ?? [],
       activeNodeId,
       currentOcc?.key ?? null,
       new Set(),
@@ -186,34 +188,36 @@ export function RibbonFind() {
     currentOcc?.key, editTool.currentOccurrenceKey, storeApi, patchEditTool,
   ]);
 
-  const groups = useMemo(() => buildReviewGroups(dryRun.data?.report.by_node ?? []), [dryRun.data]);
+  const groups = useMemo(() => buildReviewGroups(dryRun.data?.report?.by_node ?? []), [dryRun.data]);
   const groupIndex = groups.findIndex((group) => group.nodeId === activeNodeId);
   const preceding = groups.slice(0, Math.max(groupIndex, 0)).reduce((sum, group) => sum + group.count, 0);
 
   const report = dryRun.data?.report ?? null;
-  const totalMatches = report?.replacements ?? 0;
+  const totalMatches = report?.matches ?? 0;
   const ready = isShown && scanCurrent && !dryRun.pending;
   const canStep = ready && totalMatches > 0;
   const stepMatch = (delta: 1 | -1) => {
-    if (!canStep || !dryRun.data || !groups.length) return;
-    const next = matchIndex < 0 && delta < 0 ? chapterOccurrences.length - 1 : matchIndex + delta;
-    if (!chapterOccurrences[next] && (groups.length > 1 || groupIndex < 0)) {
-      // The sampled chapter can sit between matches, including outside the loaded tree.
-      const before = report?.preceding_match_nodes ?? 0;
-      const index = groupIndex >= 0 ? groupIndex + delta : delta === 1 ? before : before - 1;
-      const target = groups[(index + groups.length) % groups.length];
-      run({ scan, chapterId: target.nodeId, step: delta });
-      return;
+    if (!canStep || !report || !groups.length) return;
+    const last = countChanges(samples);
+    let position = currentOcc ? currentOcc.position + delta : 0;
+    if (position < 1 || position > last) {
+      if (groups.length > 1 || groupIndex < 0) {
+        // The sampled chapter can sit between matches, including outside the loaded tree.
+        const before = report.preceding_match_nodes ?? 0;
+        const index = groupIndex >= 0 ? groupIndex + delta : delta === 1 ? before : before - 1;
+        const target = groups[(index + groups.length) % groups.length];
+        run({ scan, chapterId: target.nodeId, step: delta });
+        return;
+      }
+      position = delta === 1 ? 1 : last;
     }
-    const count = chapterOccurrences.length;
-    const match = chapterOccurrences[(next + count) % count];
-    if (match) {
-      patchEditTool({ currentOccurrenceKey: match.key, findStep: editTool.findStep + 1 });
-    }
+    const match = occurrences.find((occ) => occ.position === position);
+    if (match) patchEditTool({ currentOccurrenceKey: match.key, findStep: editTool.findStep + 1 });
+    else run({ scan, chapterId: activeNodeId, jump: { report, position } });
   };
 
-  const count = ready && findQuery ? t('edit.findOfTotal', {
-    current: formatNumber(currentOcc ? preceding + matchIndex + 1 : 0, 0),
+  const count = ready && report && findQuery ? t('edit.findOfTotal', {
+    current: formatNumber(currentOcc ? preceding + currentOcc.position : 0, 0),
     total: formatNumber(totalMatches, 0),
   }) : '';
   const change = (findQuery: string) => patchEditTool(changedFind({ findQuery }));
@@ -228,6 +232,8 @@ export function RibbonFind() {
           ariaLabel={t('edit.findLabel')}
           value={findQuery}
           disabled={!structure}
+          invalid={!!fault}
+          ariaDescribedBy={fault && 'ribbon-find-count'}
           placeholder={t('edit.findPlaceholder')}
           onChange={change}
           onKeyDown={(e) => {
@@ -252,41 +258,58 @@ export function RibbonFind() {
         )}
       </div>
       <div className={styles.actions}>
-        <QButton variant="ghost" size="xs" icon={<ChevronLeft />} ariaLabel={t('edit.findPrev')}
-          title={t('edit.findPrev')} testId="ribbon-find-prev" disabled={!canStep} onClick={() => stepMatch(-1)} />
-        <span className={styles.count} data-testid="ribbon-find-count" title={count} aria-live="polite">{count}</span>
-        <QButton variant="ghost" size="xs" icon={<ChevronRight />} ariaLabel={t('edit.findNext')}
-          title={t('edit.findNext')} testId="ribbon-find-next" disabled={!canStep} onClick={() => stepMatch(1)} />
-        <QButton variant="ghost" size="xs" title={t('tip.findReplace')} testId="ribbon-find-replace"
-          disabled={!structure} onClick={() => setProofingTool('find')}>
-          {t('edit.replaceMore')}
-        </QButton>
-        <span className={styles.divider} aria-hidden="true" />
-        <QPopover trigger="Aa" label={t('edit.findOptionsAria')} active={optionsActive}
-          disabled={!structure} testId="ribbon-find-options">
-          <div className={styles.options}>
-            <div className={styles.option}>
-              <QCheckbox label={t('edit.caseSensitive')} checked={caseSensitive}
-                onChange={(caseSensitive) => patchEditTool(changedFind({ caseSensitive }))} />
-              <span aria-hidden="true">Aa</span>
+        <div className={styles.stepper}>
+          {/* A fault leaves nothing to step through, and its label needs the arrows' room. */}
+          {!fault && (
+            <QButton variant="ghost" size="xs" icon={<ChevronLeft />} ariaLabel={t('edit.findPrev')}
+              title={t('edit.findPrev')} testId="ribbon-find-prev" disabled={!canStep} onClick={() => stepMatch(-1)} />
+          )}
+          <span id="ribbon-find-count" className={styles.count} role="status" data-testid="ribbon-find-count"
+            data-fault={fault ? '' : undefined} aria-label={faultReason} data-q-tip={faultReason} title={count}>
+            {fault ? t('edit.patternFault') : count}
+          </span>
+          {!fault && (
+            <QButton variant="ghost" size="xs" icon={<ChevronRight />} ariaLabel={t('edit.findNext')}
+              title={t('edit.findNext')} testId="ribbon-find-next" disabled={!canStep} onClick={() => stepMatch(1)} />
+          )}
+        </div>
+        <div className={styles.trailing}>
+          <QButton variant="ghost" size="xs" title={t('tip.findReplace')} testId="ribbon-find-replace"
+            disabled={!structure} onClick={() => setProofingTool('find')}>
+            {t('edit.replaceMore')}
+          </QButton>
+          <span className={styles.divider} aria-hidden="true" />
+          <QPopover trigger="Aa.*" label={t('edit.findOptionsAria')} active={optionsActive}
+            disabled={!structure} testId="ribbon-find-options">
+            <div className={styles.options}>
+              <div className={styles.option}>
+                <QCheckbox label={t('edit.caseSensitive')} checked={caseSensitive}
+                  onChange={(caseSensitive) => patchEditTool(changedFind({ caseSensitive }))} />
+                <span aria-hidden="true">Aa</span>
+              </div>
+              <div className={styles.option}>
+                <QCheckbox label={t('edit.wholeWord')} checked={wholeWord}
+                  onChange={(wholeWord) => patchEditTool(changedFind({ wholeWord }))} />
+                <span aria-hidden="true">ab</span>
+              </div>
+              <div className={styles.option}>
+                <QCheckbox label={t('edit.regex')} checked={regex}
+                  onChange={(regex) => patchEditTool(changedFind({ regex }))} />
+                <span aria-hidden="true">.*</span>
+              </div>
+              <div className={styles.option}>
+                <QCheckbox label={t('edit.includeTitles')} checked={includeTitles}
+                  onChange={(includeTitles) => patchEditTool(changedFind({ includeTitles }))} />
+              </div>
+              <div className={styles.reset}>
+                <QButton variant="ghost" size="xs" testId="ribbon-find-reset-options" disabled={!optionsActive}
+                  onClick={() => patchEditTool(changedFind(DEFAULT_FIND_OPTIONS))}>
+                  {t('edit.resetOptions')}
+                </QButton>
+              </div>
             </div>
-            <div className={styles.option}>
-              <QCheckbox label={t('edit.wholeWord')} checked={wholeWord}
-                onChange={(wholeWord) => patchEditTool(changedFind({ wholeWord }))} />
-              <span aria-hidden="true">ab</span>
-            </div>
-            <div className={styles.option}>
-              <QCheckbox label={t('edit.includeTitles')} checked={includeTitles}
-                onChange={(includeTitles) => patchEditTool(changedFind({ includeTitles }))} />
-            </div>
-            <div className={styles.reset}>
-              <QButton variant="ghost" size="xs" testId="ribbon-find-reset-options" disabled={!optionsActive}
-                onClick={() => patchEditTool(changedFind(DEFAULT_FIND_OPTIONS))}>
-                {t('edit.resetOptions')}
-              </QButton>
-            </div>
-          </div>
-        </QPopover>
+          </QPopover>
+        </div>
       </div>
     </div>
   );

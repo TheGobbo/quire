@@ -543,9 +543,11 @@ export function collectEngineWarnings(
     if (w.detail?.kind === 'unreadable_image' && oversized.has(w.detail.asset_id)) return false;
     const formatted = formatStructuredWarning(w, i18n);
     const chapter = warningChapter(w);
+    // One picture can sit behind headings and several pages. Only the row's heading tells them apart.
+    const role = w.detail?.kind === 'heading_ornament_not_faded' ? w.detail.role : '';
     const key = chapter != null
       ? `${w.code}:${chapter}:${w.source_block?.block_index ?? ''}:${formatted}`
-      : w.page ? `${w.page}:${formatted}` : formatted;
+      : `${role}:${w.page || ''}:${formatted}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -1026,6 +1028,9 @@ const IMAGE_ROLE_KEYS = {
   end_page: 'images.roleEndPage',
   added_page: 'images.roleAddedPage',
   chapter_heading_ornament: 'images.roleChapterHeadingOrnament',
+  title_page_ornament: 'images.roleTitlePageOrnament',
+  divider_ornament: 'images.roleDividerOrnament',
+  end_page_ornament: 'images.roleEndPageOrnament',
   scene_break: 'images.roleSceneBreak',
   drop_cap: 'images.roleDropCap',
 } as const satisfies Record<Exclude<ImageRole, 'illustration'>, string>;
@@ -1095,6 +1100,9 @@ export function imageWarningHint(
       return framedHint();
     case 'scene_break':
     case 'chapter_heading_ornament':
+    case 'title_page_ornament':
+    case 'divider_ornament':
+    case 'end_page_ornament':
       return t('assets.ornamentDpiTip', { dpi });
     case 'drop_cap':
       return t('assets.initialDpiTip', { dpi });

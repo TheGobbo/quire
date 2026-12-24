@@ -11,10 +11,12 @@ use crate::model::{
     AssetId, AssetStore, Block, ChapterNumbers, DropCapStyle, ImagePlacement, LiteraryNode, NodeId,
     PhysicalBook, Project, QUIRE_VERSION, Work,
 };
+use crate::structure::{VolumeOpenings, volume_openings};
 use crate::typeset::{
-    FontRegistry, collect_book_needed_assets, font_family_names,
+    FontRegistry, PreparedAsset, collect_book_needed_assets, font_family_names,
     generate_typst_source_with_options, prepare_virtual_assets_with_prefix,
-    resolve_volume_font_stack, volume_zero_heading_tracking,
+    push_divider_artwork_warnings, push_volume_ornament_warnings, resolve_volume_font_stack,
+    volume_zero_heading_tracking,
 };
 
 use super::{
@@ -198,27 +200,20 @@ pub(crate) struct PreparedTypstVolume {
     pub(crate) initial_bytes: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_bundle_asset_warnings(
     work: &Work,
     project: &Project,
     book: &PhysicalBook,
     nodes: &[&LiteraryNode],
+    openings: &VolumeOpenings,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
     bad_assets: &HashMap<AssetId, String>,
     chapter_numbers: &ChapterNumbers,
 ) -> Vec<StructuredWarning> {
     let layout = &book.layout;
     let mut out = Vec::new();
-    if let Some(ref orn_id) = layout.chapter_heading_ornament_asset
-        && let Some(reason) = bad_assets.get(orn_id)
-    {
-        out.push(StructuredWarning::unreadable_layout_asset(
-            ImageRole::ChapterHeadingOrnament,
-            orn_id.0.clone(),
-            None,
-            None,
-            reason,
-        ));
-    }
+    push_volume_ornament_warnings(layout, openings, prepared_assets, bad_assets, &mut out);
     if let Some(ref sb_id) = layout.scene_break_asset
         && let Some(reason) = bad_assets.get(sb_id)
     {
@@ -254,17 +249,7 @@ fn collect_bundle_asset_warnings(
             reason,
         ));
     }
-    for (nid, aid) in &layout.divider_page_assets {
-        if let Some(reason) = bad_assets.get(aid) {
-            out.push(StructuredWarning::unreadable_layout_asset(
-                ImageRole::DividerPage,
-                aid.0.clone(),
-                None,
-                Some(nid.0),
-                reason,
-            ));
-        }
-    }
+    push_divider_artwork_warnings(layout, &openings.dividers, bad_assets, &mut out);
     for page in &layout.added_pages {
         if let Some(ref aid) = page.asset_id
             && let Some(reason) = bad_assets.get(aid)
@@ -399,13 +384,25 @@ pub(crate) fn prepare_typst_volume(
         "assets/",
     );
     let chapter_numbers = project.chapter_numbers();
-    let mut warnings =
-        collect_bundle_asset_warnings(work, project, book, &nodes, &bad_assets, &chapter_numbers);
-
     let continued_containers = project
         .containers_continued_all()
         .remove(&book.id)
         .unwrap_or_default();
+    let mut warnings = collect_bundle_asset_warnings(
+        work,
+        project,
+        book,
+        &nodes,
+        &volume_openings(
+            &nodes,
+            &work.ancestor_containers_map(),
+            &continued_containers,
+        ),
+        &prepared_assets,
+        &bad_assets,
+        &chapter_numbers,
+    );
+
     let zero_heading_tracking = volume_zero_heading_tracking(work, book);
     let source = generate_typst_source_with_options(
         work,

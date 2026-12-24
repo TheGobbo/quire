@@ -325,9 +325,10 @@ describe('Split Chapters review', () => {
       const toastsBefore = state().toasts.length;
       state().setSplitRule({ regex: { pattern: '(Chapter' } });
       await tick();
-      expect(state().splitTool.scanError).toBe(
-        'This pattern is not a valid regular expression (unclosed group).',
-      );
+      expect(state().splitTool.scanError).toEqual({
+        message: 'This pattern is not a valid regular expression (unclosed group).',
+        pattern: true,
+      });
       expect(state().splitTool.scanReport).toBeNull();
       expect(state().toasts.length).toBe(toastsBefore);
     } finally {

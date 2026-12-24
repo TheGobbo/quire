@@ -58,6 +58,7 @@ export const ALL_SMART_RULES: readonly SmartRule[] = [
 export const DEFAULT_FIND_OPTIONS = {
   caseSensitive: false,
   wholeWord: false,
+  regex: false,
   includeTitles: true,
 };
 
@@ -209,17 +210,19 @@ export function holdsCanvasImpose(s: Pick<StudioState, 'activeModal'>): boolean 
 }
 
 /**
- * The dialog that handed off to the active one and reopens when it closes. It stays mounted,
- * hidden, until then, so the user comes back to the section, view, and scroll they left.
+ * The dialogs that wait behind the active one, nearest first: each handed off to the one above it
+ * and reopens when that one closes. They stay mounted, hidden, until then, so the user comes back
+ * to the section, view, and scroll they left.
  */
-export function suspendedModalOf(
+export function suspendedModalsOf(
   s: Pick<StudioState, 'activeModal'>,
-): 'bookOptions' | null {
+): readonly ('pageDesign' | 'bookOptions')[] {
   const modal = s.activeModal;
-  if (!modal) return null;
-  if (modal.kind === 'assets' && modal.returnToBookOptions) return 'bookOptions';
-  if (modal.kind === 'pageDesign' && modal.target.returnToBookOptions) return 'bookOptions';
-  return null;
+  if (modal?.kind === 'pageDesign') return modal.target.returnToBookOptions ? ['bookOptions'] : [];
+  if (modal?.kind !== 'assets') return [];
+  const page = modal.returnToPageDesign;
+  if (page) return page.returnToBookOptions ? ['pageDesign', 'bookOptions'] : ['pageDesign'];
+  return modal.returnToBookOptions ? ['bookOptions'] : [];
 }
 
 /**
@@ -230,9 +233,11 @@ export function selectTextDraftCount(s: Pick<StudioState, 'textDrafts'>): number
   return Object.keys(s.textDrafts).length;
 }
 
-/** Book Pages target while Book Pages is the active dialog. */
+/** Book Pages target while Book Pages is the active dialog, or waits behind Assets. */
 export function selectPageDesignTarget(s: Pick<StudioState, 'activeModal'>): PageDesignTarget | null {
-  return activeModalOf(s, 'pageDesign')?.target ?? null;
+  return (
+    activeModalOf(s, 'pageDesign')?.target ?? activeModalOf(s, 'assets')?.returnToPageDesign ?? null
+  );
 }
 
 /**
@@ -248,11 +253,13 @@ export function isCompileCurrent(
 }
 
 /** Keep the previous PDF on the canvas during a deferred re-impose.
- * Its plan and warnings no longer describe the current settings. */
+ * Its plan and warnings no longer describe the current settings. A write commits its settings
+ * before it can mark the re-impose owed, so sheets from another version are never current. */
 export function selectCurrentSheets(
-  s: Pick<StudioState, 'imposedOutput' | 'reimposeOwed' | 'impositionPending'>,
+  s: Pick<StudioState, 'imposedOutput' | 'reimposeOwed' | 'impositionPending' | 'volumeSettings'>,
 ) {
-  return s.reimposeOwed || s.impositionPending ? null : s.imposedOutput;
+  const superseded = s.volumeSettings && s.volumeSettings.state_version !== s.imposedOutput?.state_version;
+  return s.reimposeOwed || s.impositionPending || superseded ? null : s.imposedOutput;
 }
 
 /**
@@ -260,7 +267,7 @@ export function selectCurrentSheets(
  * show the same sheets. From another view, imposing also navigates to Sheets, so it stays useful.
  */
 export function isImposedViewCurrent(
-  s: Pick<StudioState, 'imposedOutput' | 'canvasView' | 'compileState' | 'impositionPending' | 'reimposeOwed'>,
+  s: Parameters<typeof selectCurrentSheets>[0] & Pick<StudioState, 'canvasView' | 'compileState'>,
 ): boolean {
   return (
     selectCurrentSheets(s) !== null &&
@@ -637,6 +644,9 @@ export function sniffDroppedFileKind(
   return 'manuscript';
 }
 
+/** The layout fields that hold the ornament of a title, divider or end page. */
+const PAGE_ORNAMENTS = ['title_page_ornament', 'divider_ornament', 'end_page_ornament'] as const;
+
 export function mergeTypographyPatch(
   base: TypographyPatch,
   incoming: TypographyPatch,
@@ -659,6 +669,9 @@ export function mergeTypographyPatch(
   }
   if (base.accent_targets || incoming.accent_targets) {
     merged.accent_targets = { ...(base.accent_targets ?? {}), ...(incoming.accent_targets ?? {}) };
+  }
+  for (const page of PAGE_ORNAMENTS) {
+    if (base[page] || incoming[page]) merged[page] = { ...base[page], ...incoming[page] };
   }
   // The engine clears before applying overrides: a later clear wipes earlier queued overrides,
   // while overrides queued after a clear still apply on top of it.
@@ -806,6 +819,9 @@ export function applyOptimisticTypography(
   }
   if (patch.chapter_heading_ornament_opacity !== undefined) {
     nextLayout.chapter_heading_ornament_opacity = patch.chapter_heading_ornament_opacity;
+  }
+  for (const page of PAGE_ORNAMENTS) {
+    if (patch[page]) nextLayout[page] = { ...nextLayout[page], ...patch[page] };
   }
   if (patch.chapter_title_size_pt !== undefined) {
     nextLayout.chapter_title_size_pt = patch.chapter_title_size_pt;

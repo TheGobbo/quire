@@ -2,9 +2,22 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { vi } from 'vitest';
+import type { CoreCommand } from '@/client/generated/core';
 import { VirtualIndexedDb } from '@/client/testBrowserStorage';
+import { parseErrorDetail, QuireError, type QuireErrorCode } from '@/client/types';
+import type { WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+/** Runs one command on a session a test holds. A refusal arrives as the clients report it. */
+export function runCore(engine: WasmQuireSession, command: CoreCommand) {
+  try {
+    return JSON.parse(engine.execute_command(JSON.stringify(command)));
+  } catch (error) {
+    const { message, code, structured } = error as Error & { code?: QuireErrorCode; structured?: unknown };
+    throw new QuireError(message, code, parseErrorDetail(structured));
+  }
+}
 
 /**
  * Runs the browser worker in this process, so `WasmClient` drives the real engine with the

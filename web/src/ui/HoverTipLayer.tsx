@@ -149,7 +149,7 @@ export function HoverTipLayer() {
   useEffect(() => {
     let timer: number | null = null;
     let autoDismissTimer: number | null = null;
-    let labelWatch: MutationObserver | undefined;
+    let stopWatchingLabel: (() => void) | undefined;
     let activeTarget: Element | null = null;
     let suppressedTarget: Element | null = null;
     // A held touch can outlast the tooltip. Suppress its click, never the next tap.
@@ -174,10 +174,19 @@ export function HoverTipLayer() {
       }
     };
 
+    /** The shown tip's target when it follows the pointer, else `null`. */
+    let followTarget: Element | null = null;
+
+    const hide = () => {
+      activeTarget = null;
+      followTarget = null;
+      setAnchor(null);
+    };
+
     const clear = () => {
       cancelTouchPress();
-      labelWatch?.disconnect();
-      labelWatch = undefined;
+      stopWatchingLabel?.();
+      stopWatchingLabel = undefined;
       if (timer !== null) {
         window.clearTimeout(timer);
         timer = null;
@@ -186,13 +195,8 @@ export function HoverTipLayer() {
         window.clearTimeout(autoDismissTimer);
         autoDismissTimer = null;
       }
-      activeTarget = null;
-      followTarget = null;
-      setAnchor(null);
+      hide();
     };
-
-    /** The shown tip's target when it follows the pointer, else `null`. */
-    let followTarget: Element | null = null;
 
     /** `at`: the touch point a long press shows a `pointer` tip from. */
     const showFor = (el: Element, fromTouch = false, at?: { x: number; y: number }) => {
@@ -368,26 +372,33 @@ export function HoverTipLayer() {
         if (el) showFor(el);
         return;
       }
-      // Let the keyboard scroll dispatch first. A newly mounted row can receive its
-      // measured hint later, so watch only the focused label until it arrives or is dismissed.
+      // Measure after keyboard scrolling. The focused label can start or stop
+      // overflowing on each resize, until focus moves or the user dismisses its tip.
       const stillFocused = () => document.activeElement === target && lastModality === 'keyboard';
       focusFrame = requestAnimationFrame(() => {
         if (!stillFocused()) return;
         const label = target.querySelector('[data-q-slot="filename"]');
         if (!label) return;
-        if (label.hasAttribute('data-q-tip')) return showFor(label);
-        labelWatch = new MutationObserver(() => {
-          labelWatch?.disconnect();
-          labelWatch = undefined;
-          if (stillFocused()) showFor(label);
-        });
+        const syncLabelTip = () => {
+          if (!stillFocused()) return;
+          if (label.hasAttribute('data-q-tip')) showFor(label);
+          else hide();
+        };
+        const labelWatch = new MutationObserver(syncLabelTip);
         labelWatch.observe(label, { attributes: true, attributeFilter: ['data-q-tip'] });
+        // A title can stay truncated while its card moves across the grid.
+        window.addEventListener('resize', syncLabelTip);
+        stopWatchingLabel = () => {
+          labelWatch.disconnect();
+          window.removeEventListener('resize', syncLabelTip);
+        };
+        syncLabelTip();
       });
     };
 
     const onFocusOut = (e: FocusEvent) => {
       cancelAnimationFrame(focusFrame);
-      if (!activeTarget && !labelWatch) return;
+      if (!activeTarget && !stopWatchingLabel) return;
       const related = e.relatedTarget instanceof Node ? e.relatedTarget : null;
       if (related && activeTarget?.contains(related)) return;
       clear();

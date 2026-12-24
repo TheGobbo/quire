@@ -11,7 +11,7 @@ import { CommandPalette } from './CommandPalette';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-async function mountPalette() {
+async function mountPalette(withBook = true) {
   const { store, dispose } = createStudioStore({
     createClient: async () => createMockClient(),
     localStorage: null,
@@ -19,7 +19,7 @@ async function mountPalette() {
     triggerDownload: vi.fn(),
   });
   await store.getState().connectClient();
-  await store.getState().importManuscript(makeFile('book.md', '# Chapter\n\nText'));
+  if (withBook) await store.getState().importManuscript(makeFile('book.md', '# Chapter\n\nText'));
   store.getState().setCommandPaletteOpen(true);
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
@@ -47,10 +47,20 @@ async function mountPalette() {
     const active = input.getAttribute('aria-activedescendant');
     return active ? document.getElementById(active)?.textContent ?? null : null;
   };
-  return { search };
+  return { search, input, store };
 }
 
 describe('the command palette', () => {
+  it.each([true, false])('opens the Format Guide from Help with a book open = %s', async (withBook) => {
+    const { search, input, store } = await mountPalette(withBook);
+    const command = await search('format guide');
+    expect(command).toContain('Format Guide');
+    expect(command).toContain('Help');
+    act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(store.getState().activeModal).toBeNull();
+    expect(store.getState().formatGuideOpen).toBe(true);
+  });
+
   it('names the page size as its field does and still finds it by its trade names', async () => {
     const { search } = await mountPalette();
     for (const query of ['page size', 'trim size', 'trade']) {
@@ -68,5 +78,23 @@ describe('the command palette', () => {
     ] as const) {
       expect(await search(query), query).toMatch(label);
     }
+  });
+
+  it.each([
+    [null, 'divider', 'select-scene-break-ornament'],
+    ['divider', null, 'input-scene-break-glyph'],
+  ])('opens the scene break control in use when the divider goes from %s to %s as Enter lands', async (before, after, testId) => {
+    const { search, input, store } = await mountPalette();
+    const setDivider = (scene_break_asset: string | null) => {
+      const settings = store.getState().volumeSettings!;
+      store.setState({ volumeSettings: { ...settings, layout: { ...settings.layout, scene_break_asset } } });
+    };
+    act(() => setDivider(before));
+    expect(await search('scene break')).toMatch(/^Scene break/i);
+    act(() => {
+      setDivider(after);
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(store.getState().spotlight?.selector).toBe(`[data-testid="${testId}"]`);
   });
 });

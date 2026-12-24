@@ -1140,13 +1140,14 @@ test.describe('Mobile & phone UX invariants', () => {
         'impose-preview-duplex',
         'impose-preview-creep-tab',
       ]);
-      // The orientation pair is Page & Paper's. Its launcher ends the phone sheet's Sheet heading.
+      // The orientation pair is Page & Paper's. Its command ends the phone sheet's Sheet heading.
       await page.getByTestId('impose-options-close').click();
-      const launcher = await ribbonControl(page, 'print', 'ribbon-impose-page-paper');
+      const pagePaper = await ribbonControl(page, 'print', 'ribbon-impose-page-paper');
       // The sheet slides in; a box measured mid-entrance is still scaled down.
       await settleAnimations(page);
       await expectTargets(['ribbon-impose-page-paper']);
-      await launcher.click();
+      await expect(pagePaper).toHaveText('Page & Paper');
+      await pagePaper.click();
       await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
       await expectTargets(['sheet-orientation-portrait-dialog', 'sheet-orientation-landscape-dialog']);
       await page.getByTestId('page-paper-close').click();

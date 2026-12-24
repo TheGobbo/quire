@@ -83,7 +83,8 @@ pub fn looks_like_section_heading(title: &str) -> bool {
 /// A heading matches the title after folding case and punctuation, or by a chapter label. A
 /// paragraph with no heading beside it matches only when its text equals the title once spaces
 /// are collapsed: the first line of a poem or of prose may share the title's words, and folding
-/// would delete it. Callers report a removed paragraph ([`title_repeat_has_paragraph`]).
+/// would delete it. Callers report a removed paragraph ([`title_repeat_has_paragraph`]). A heading
+/// with a ruby always stays, since the title is plain text and would lose its reading.
 pub fn duplicate_leading_heading_range(
     blocks: &[Block],
     title: &str,
@@ -99,6 +100,8 @@ pub fn duplicate_leading_heading_range(
     if blocks.len() >= 2
         && let Some(first) = block_heading_plain_text(&blocks[0], 120)
         && let Some(second) = block_heading_plain_text(&blocks[1], 140)
+        && is_title_line(&blocks[0], &first, title)
+        && is_title_line(&blocks[1], &second, title)
     {
         let has_heading = matches!(
             (&blocks[0], &blocks[1]),
@@ -106,9 +109,8 @@ pub fn duplicate_leading_heading_range(
         );
         let repeats_title = if has_heading {
             let combined = normalize_heading_compare(&format!("{first} {second}"));
-            !combined.is_empty()
-                && (combined == norm_title
-                    || headings_differ_only_by_chapter_label(&combined, &norm_title, true))
+            combined == norm_title
+                || headings_differ_only_by_chapter_label(&combined, &norm_title, true)
         } else {
             paragraph_repeats_title(&format!("{first} {second}"), title)
         };
@@ -123,6 +125,7 @@ pub fn duplicate_leading_heading_range(
     //    TOC `"1. What Are Microservices?"` vs `<h1>Chapter 1. What Are Microservices?</h1>`,
     //    its inverse, or TOC `"Chapter 1: Loomings"` vs `<h1>Loomings</h1>`).
     if let Some(first_block) = blocks.first()
+        && !is_heading_with_ruby(first_block)
         && let Some(first) = block_heading_plain_text(first_block, 200)
     {
         let norm_first = normalize_heading_compare(&first);
@@ -142,7 +145,9 @@ pub fn duplicate_leading_heading_range(
             && (heading_matches_numbered_title_suffix(&norm_first, title)
                 || heading_matches_numbered_title_suffix(&norm_title, &first));
         if is_exact || is_label_variant || is_heading_suffix {
-            if let Some(Block::Heading { content, .. }) = blocks.get(1) {
+            if let Some(next @ Block::Heading { content, .. }) = blocks.get(1)
+                && !is_heading_with_ruby(next)
+            {
                 let h = heading_title_text(content);
                 let norm_next = normalize_heading_compare(&h);
                 if !norm_next.is_empty()
@@ -159,12 +164,21 @@ pub fn duplicate_leading_heading_range(
     }
 
     // 3. Also strip a duplicate `Block::Heading` appearing immediately after chapter-opening
-    //    epigraphs or illustrations (e.g. `<blockquote class="epigraph">...</blockquote><h1 id="h1">Chapter 1</h1>`).
-    let first_non_opener = blocks
-        .iter()
-        .position(|b| !matches!(b, Block::BlockQuote(_) | Block::Image { .. }));
+    //    epigraphs, illustrations, or lines of ornaments
+    //    (e.g. `<blockquote class="epigraph">...</blockquote><h1 id="h1">Chapter 1</h1>`). An
+    //    ornament that is the title itself is the heading to strip.
+    let first_non_opener = blocks.iter().position(|b| {
+        !matches!(
+            b,
+            Block::BlockQuote(_) | Block::Image { .. } | Block::SceneBreak
+        ) && block_heading_plain_text(b, 200).is_none_or(|text| {
+            let norm = normalize_heading_compare(&text);
+            !norm.is_empty() && (norm == norm_title || !is_text_scene_break(&text))
+        })
+    });
     if let Some(idx) = first_non_opener
         && idx > 0
+        && !is_heading_with_ruby(&blocks[idx])
         && let Block::Heading { content, .. } = &blocks[idx]
     {
         let h = heading_title_text(content);
@@ -179,6 +193,21 @@ pub fn duplicate_leading_heading_range(
         }
     }
     None
+}
+
+/// Whether `block`, which reads `text`, can be one of the two lines that `title` is split over.
+/// A line that folds to nothing, such as one of ornaments, gives the title no word, so it is text
+/// of its own. No title keeps the reading of a ruby, so a heading with one is never such a line,
+/// and a paragraph with one also has to stand in the title word for word.
+fn is_title_line(block: &Block, text: &str, title: &str) -> bool {
+    let has_reading = matches!(block, Block::Paragraph { content, .. } if has_ruby(content));
+    !is_heading_with_ruby(block)
+        && !normalize_heading_compare(text).is_empty()
+        && (!has_reading || collapse_ws(title).contains(&collapse_ws(text)))
+}
+
+fn is_heading_with_ruby(block: &Block) -> bool {
+    matches!(block, Block::Heading { content, .. } if has_ruby(content))
 }
 
 /// Whether paragraph text repeats `title` exactly, spaces collapsed.
@@ -322,15 +351,21 @@ pub fn normalize_heading_compare(s: &str) -> String {
 
 /// Recognizes standalone typographic scene-break paragraphs such as `* * *`, `***`,
 /// `— — —`, `~~~`, `• • •`, `---`, or a lone asterism/ornament (`⁂`, `*`, `❦`, `✦`).
+///
+/// The length limit applies to the text as [`collapse_ws`] leaves it. Importers and exporters
+/// collapse different spaces before they ask, and they have to get the same answer: an exporter
+/// marks as text each line that an importer would take for a break.
 pub fn is_text_scene_break(plain: &str) -> bool {
-    let trimmed = plain.trim();
-    if trimmed.is_empty() || trimmed.len() > 40 {
-        return false;
-    }
+    let mut len = 0usize;
+    let mut after_space = false;
     let mut glyph_count = 0usize;
     let mut first_glyph: Option<char> = None;
-    for ch in trimmed.chars() {
+    for ch in plain.chars() {
+        if is_invisible_junk(ch) {
+            continue;
+        }
         if ch.is_whitespace() {
+            after_space = len > 0;
             continue;
         }
         if matches!(
@@ -352,6 +387,11 @@ pub fn is_text_scene_break(plain: &str) -> bool {
                 | '#'
                 | '+'
         ) {
+            len += usize::from(after_space) + ch.len_utf8();
+            after_space = false;
+            if len > 40 {
+                return false;
+            }
             if first_glyph.is_none() {
                 first_glyph = Some(ch);
             }
@@ -366,6 +406,28 @@ pub fn is_text_scene_break(plain: &str) -> bool {
                 first_glyph,
                 Some('⁂' | '⁑' | '⁎' | '*' | '❦' | '✦' | '✧' | '◊' | '§')
             ))
+}
+
+/// Whether `inlines` hold a ruby or a footnote at any depth. A line of ornaments that does is never
+/// a scene break, which could keep neither.
+pub fn has_ruby_or_footnote(inlines: &[Inline]) -> bool {
+    any_inline(inlines, |i| {
+        matches!(i, Inline::Ruby { .. } | Inline::Footnote(_))
+    })
+}
+
+/// Whether `inlines` hold a ruby at any depth.
+fn has_ruby(inlines: &[Inline]) -> bool {
+    any_inline(inlines, |i| matches!(i, Inline::Ruby { .. }))
+}
+
+/// Whether `test` holds for one of `inlines`, at any depth of styles.
+fn any_inline(inlines: &[Inline], test: fn(&Inline) -> bool) -> bool {
+    inlines.iter().any(|inline| {
+        test(inline)
+            || matches!(inline, Inline::Emphasis(children) | Inline::Strong(children)
+                if any_inline(children, test))
+    })
 }
 
 pub fn is_toc_title(title: &str) -> bool {
@@ -821,5 +883,139 @@ mod tests {
             duplicate_leading_heading_range(&split_exact, "Chapter 1: Loomings"),
             Some(0..2)
         );
+    }
+
+    /// Ornaments beside a heading that repeats the title stay, whichever they are and on either
+    /// side, and only the heading goes. A title that is an ornament itself still counts as one.
+    #[test]
+    fn ornaments_never_hide_or_join_the_heading_that_repeats_the_title() {
+        use super::duplicate_leading_heading_range;
+        use crate::model::{AssetId, Block, Inline};
+
+        let h1 = |s: &str| Block::heading(1, vec![Inline::Text(s.into())]);
+        let p = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+        let image = Block::Image {
+            asset_id: AssetId("map.png".into()),
+            alt: String::new(),
+            caption: None,
+        };
+        for glyphs in ["· · ·", "❦", "* * *", "⁂", "— — —", "§", "~~~"] {
+            let ruby = Block::paragraph(vec![Inline::Ruby {
+                base: glyphs.into(),
+                annotation: "pause".into(),
+            }]);
+            for ornament in [ruby, p(glyphs), h1(glyphs), Block::SceneBreak] {
+                for (blocks, removed) in [
+                    (vec![h1("First"), ornament.clone()], Some(0..1)),
+                    (vec![ornament.clone(), h1("First")], Some(1..2)),
+                    (
+                        vec![
+                            image.clone(),
+                            ornament.clone(),
+                            ornament.clone(),
+                            h1("FIRST."),
+                        ],
+                        Some(3..4),
+                    ),
+                    (vec![ornament.clone(), h1("Second")], None),
+                    (vec![ornament.clone(), p("Body."), h1("First")], None),
+                ] {
+                    let blocks = [blocks, vec![p("Body.")]].concat();
+                    assert_eq!(
+                        duplicate_leading_heading_range(&blocks, "First"),
+                        removed,
+                        "{blocks:?}"
+                    );
+                }
+            }
+        }
+        for title in ["❦", "* * *", "⁂"] {
+            let blocks = [image.clone(), h1(title), p("Body.")];
+            assert_eq!(
+                duplicate_leading_heading_range(&blocks, title),
+                Some(1..2),
+                "{title}"
+            );
+        }
+    }
+
+    /// A title is plain text, so a heading with a ruby has a reading that the title cannot keep.
+    /// It stays wherever a repeat of the title would go, and a plain repeat beside it still goes.
+    #[test]
+    fn a_heading_with_a_reading_is_never_a_repeat_of_the_title() {
+        use super::duplicate_leading_heading_range;
+        use crate::model::{Block, Inline};
+
+        let h1 = |s: &str| Block::heading(1, vec![Inline::Text(s.into())]);
+        let p = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+        let ruby = |s: &str| Inline::Ruby {
+            base: s.into(),
+            annotation: "reading".into(),
+        };
+        let styles: [fn(Inline) -> Inline; 2] = [
+            |inline| inline,
+            |inline| Inline::Strong(vec![Inline::Emphasis(vec![inline])]),
+        ];
+        let split = "Chapter 1: The Arrival";
+        for styled in styles {
+            let read = |s: &str| Block::heading(1, vec![styled(ruby(s))]);
+            for (blocks, title, removed) in [
+                (vec![read("東京")], "東京", None),
+                (vec![p("❦"), read("東京")], "東京", None),
+                (vec![Block::SceneBreak, read("東京")], "東京", None),
+                (vec![read("The Arrival")], split, None),
+                (vec![h1("Chapter 1"), read("The Arrival")], split, None),
+                (vec![read("Chapter 1"), h1("The Arrival")], split, None),
+                (vec![h1("東京"), read("東京")], "東京", Some(0..1)),
+                (vec![read("❦"), h1("東京")], "東京", Some(1..2)),
+            ] {
+                let blocks = [blocks, vec![p("Body.")]].concat();
+                assert_eq!(
+                    duplicate_leading_heading_range(&blocks, title),
+                    removed,
+                    "{blocks:?}"
+                );
+            }
+        }
+    }
+
+    /// Two lines are removed as one title only when both give it words. A line of ornaments beside
+    /// a heading stays, and so does a reading over words that the title spells another way.
+    #[test]
+    fn a_split_title_takes_only_the_lines_that_it_spells_out() {
+        use super::duplicate_leading_heading_range;
+        use crate::model::{Block, Inline};
+
+        let h1 = |s: &str| Block::heading(1, vec![Inline::Text(s.into())]);
+        let p = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+        let ruby = |s: &str| {
+            Block::paragraph(vec![Inline::Strong(vec![Inline::Ruby {
+                base: s.into(),
+                annotation: "pause".into(),
+            }])])
+        };
+        let split = "Chapter 1: The Arrival";
+        for (lines, title, removed) in [
+            ([h1("First"), ruby("· · ·")], "First", Some(0..1)),
+            ([ruby("· · ·"), h1("First")], "First", Some(1..2)),
+            ([h1("First"), p("— — —")], "First", Some(0..1)),
+            ([p("— — —"), h1("First")], "First", Some(1..2)),
+            ([h1("First"), h1("...")], "First", Some(0..1)),
+            ([h1("..."), h1("First")], "First", Some(1..2)),
+            ([h1("Chapter 1"), h1("The Arrival")], split, Some(0..2)),
+            ([h1("Chapter 1."), p("The arrival")], split, Some(0..2)),
+            ([p("Chapter 1"), h1("THE ARRIVAL")], split, Some(0..2)),
+            ([h1("Chapter 1"), ruby("The Arrival")], split, Some(0..2)),
+            ([h1("Chapter 1"), ruby("The arrival!")], split, None),
+            ([ruby("CHAPTER 1"), h1("The Arrival")], split, None),
+        ] {
+            let mut blocks = lines.to_vec();
+            blocks.push(p("Body."));
+            assert_eq!(
+                duplicate_leading_heading_range(&blocks, title),
+                removed,
+                "{lines:?}"
+            );
+        }
     }
 }

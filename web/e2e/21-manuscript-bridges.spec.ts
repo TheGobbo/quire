@@ -10,6 +10,7 @@ import {
   openStudio,
   openTab,
   readDownloadBuffer,
+  settleRibbon,
 } from './helpers';
 
 interface AuditReport {
@@ -22,6 +23,7 @@ interface AuditReport {
 }
 
 async function auditLayout(page: Page): Promise<AuditReport> {
+  await settleRibbon(page);
   return page.evaluate(() => {
     const bridge = (window as unknown as { __quireAgent: { auditLayout: () => AuditReport } })
       .__quireAgent;
@@ -484,6 +486,19 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     const preserveNudges = page.getByTestId('replace-opt-preserve-nudges');
     await preserveNudges.click();
     await expect(preserveNudges).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('replace-source-apply')).toBeEnabled();
+
+    const guideButton = dialog.getByTestId('replace-source-format-guide');
+    await guideButton.click();
+    const guide = page.getByTestId('welcome-format-guide');
+    await expect(guide).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(guide).toBeHidden();
+    await expect(guideButton).toBeFocused();
+    await expect(dialog.getByTestId('dialog-dirty-guard')).toHaveCount(0);
+    await expect(dialog).toContainText('v2.md');
+    await expect(preserveNudges).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('replace-preview-added')).toContainText('Chapter Three');
     await expect(page.getByTestId('replace-source-apply')).toBeEnabled();
 
     // Each heading policy re-stages the dry run with that policy: one chapter, then three.

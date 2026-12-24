@@ -10,7 +10,7 @@ use std::io::{Cursor, SeekFrom};
 
 use zip::ZipArchive;
 
-use quire_core::diagnostics::{ImportSplitRule, StructuredWarning};
+use quire_core::diagnostics::{ImportSplitRule, StructuredWarning, WarningDetail};
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog, short_path};
 use quire_core::importer::outline::{
     OutlineMeta, PreambleDecision, StructureDecision, StructurePolicy, build_outline_tree,
@@ -24,7 +24,9 @@ use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, decode_xml_bytes, is_xhtml_media_type, parent_dir, read_zip_into,
     read_zip_string,
 };
-use quire_core::importer::{ImportContext, ImportError, Importer, ReadSeek, TocResolution};
+use quire_core::importer::{
+    ImportContext, ImportError, Importer, ReadSeek, TocResolution, report_binding_conflict,
+};
 use quire_core::model::{
     AssetId, Block, LiteraryNode, NodeId, NodeKind, PageDirection, SourceFormat, SourceWritingMode,
     TextDirection, Work, is_rtl_language, names_no_language, primary_lang_subtag,
@@ -37,9 +39,9 @@ use css::{OriginAllocator, scan_css_styles};
 use opf::{check_drm_encryption, load_toc, parse_container_opf_path, parse_opf};
 use toc_plan::{ContainerNode, fill_container_chain, plan_toc, scan_toc_files, spine_file_indices};
 use xhtml::{
-    ComplexCssRuleCache, CrossFileFootnotes, ImageSource, PendingNode, SectionToc, SpineDoc,
-    finalize_pending_nodes_with_alignment, parse_xhtml_sections, push_outline_items,
-    strip_duplicate_leading_headings, upgrade_lightbox_thumbnails,
+    BookCss, ComplexCssRuleCache, CrossFileFootnotes, DocBase, ImageSource, NoteCounts,
+    PendingNode, SectionToc, SpineDoc, finalize_pending_nodes_with_alignment, parse_xhtml_sections,
+    push_outline_items, strip_duplicate_leading_headings, upgrade_lightbox_thumbnails,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use xhtml::{PreparsedSpineDoc, preparse_spine_chapter};
@@ -133,13 +135,14 @@ impl EpubImporter {
                 }
                 Err(err) => return Err(err),
             };
-        let opf = match parse_opf(&opf_xml, &opf_dir, content_budget, import_warnings) {
+        let mut opf = match parse_opf(&opf_xml, &opf_dir, content_budget, import_warnings) {
             Ok(o) => o,
             Err(ImportError::Parse(_)) if has_drm_encryption => {
                 return Err(ImportError::Drm);
             }
             Err(err) => return Err(err),
         };
+        opf.use_archive_names(&zip_index);
 
         let toc = load_toc(
             &mut archive,
@@ -152,11 +155,24 @@ impl EpubImporter {
         let mut cross_file_footnotes = CrossFileFootnotes::default();
         let spine_files = spine_file_indices(&opf, &zip_index);
         let has_multiple_spine_files = spine_files.len() > 1;
+        let css_styles = scan_css_styles(
+            &mut archive,
+            &zip_index,
+            &opf.manifest,
+            budget,
+            content_budget,
+            &mut origin_alloc,
+            import_warnings,
+        );
         let scans = scan_toc_files(
             &toc.entries,
             &spine_files,
             &mut archive,
             &zip_index,
+            &mut BookCss {
+                rules: &css_styles.rules,
+                cache: &mut shared_css_cache,
+            },
             budget,
             content_budget,
             &mut cross_file_footnotes,
@@ -179,15 +195,6 @@ impl EpubImporter {
             ..Work::default()
         };
 
-        let css_styles = scan_css_styles(
-            &mut archive,
-            &zip_index,
-            &opf.manifest,
-            budget,
-            content_budget,
-            &mut origin_alloc,
-            import_warnings,
-        );
         let mut any_vertical_css = opf.primary_writing_mode == Some(SourceWritingMode::VerticalRl)
             || css_styles.has_vertical_rl;
         let opf_is_rtl = opf.primary_writing_mode == Some(SourceWritingMode::HorizontalRtl)
@@ -217,10 +224,11 @@ impl EpubImporter {
         let mut linked_image_targets: HashMap<AssetId, String> = HashMap::new();
         let mut lightbox_full_images: HashMap<String, AssetId> = HashMap::new();
         let mut data_uri_seq = 0usize;
-        let mut raw_buf = Vec::with_capacity(32 * 1024);
         let mut nav_lists_skipped = 0usize;
         // Fragment entries the TOC model could not check, found missing while lowering.
         let mut missing_split_anchors = 0usize;
+        let mut images_moved_out_of_text = 0usize;
+        let mut notes = NoteCounts::default();
         let mut reopened_formatting_count = 0usize;
         let mut reopened_formatting_files = 0usize;
         let mut unclosed_note_defs_at_eof = 0usize;
@@ -259,7 +267,7 @@ impl EpubImporter {
                 if chunk_byte_budget > 0 {
                     use rayon::prelude::*;
                     let max_chunk_end = (spine_idx + PARALLEL_SPINE_CHUNK).min(opf.spine.len());
-                    let mut jobs: Vec<(usize, &str, String, Vec<u8>)> = Vec::new();
+                    let mut jobs: Vec<(usize, &str, Vec<u8>)> = Vec::new();
                     let mut chunk_seen_paths: HashSet<&str> = HashSet::new();
                     let mut chunk_raw_bytes = 0usize;
                     let mut actual_chunk_end = spine_idx;
@@ -282,7 +290,7 @@ impl EpubImporter {
                         if !is_xhtml_media_type(&c_item.media_type)
                             || opf.nav_path.as_deref() == Some(c_item.path.as_str())
                             || missing_spine_paths.contains(c_item.path.as_str())
-                            || cross_file_footnotes.is_tracked(&c_item.path)
+                            || cross_file_footnotes.has_read(&c_item.path)
                             || !chunk_seen_paths.insert(c_item.path.as_str())
                         {
                             actual_chunk_end = spine_idx + offset + 1;
@@ -331,12 +339,7 @@ impl EpubImporter {
                         }
                         actual_chunk_end = spine_idx + offset + 1;
                         chunk_raw_bytes = chunk_raw_bytes.saturating_add(entry_bytes.len());
-                        jobs.push((
-                            offset,
-                            c_item.path.as_str(),
-                            parent_dir(&c_item.path),
-                            entry_bytes,
-                        ));
+                        jobs.push((offset, c_item.path.as_str(), entry_bytes));
                         if chunk_raw_bytes >= chunk_byte_budget {
                             break;
                         }
@@ -351,17 +354,18 @@ impl EpubImporter {
                     let book_title_ref = work.metadata.title.as_str();
                     let manifest_css_ref = &css_styles.rules;
                     let toc_files_ref = &toc_plan.files;
+                    let zip_index_ref = &zip_index;
                     let parsed_jobs: Vec<(usize, PreparsedSlot)> = jobs
                         .into_par_iter()
-                        .map(|(offset, path, file_dir, entry_bytes)| {
+                        .map(|(offset, path, entry_bytes)| {
                             let read_bytes = entry_bytes.len();
                             let c_toc = toc_files_ref.get(path);
                             let has_unfrag = c_toc.is_some_and(|f| f.has_unfragmented_toc);
                             let use_frag = c_toc.is_some_and(|f| !f.frag_splits.is_empty());
+                            let base = DocBase::of_member(path, zip_index_ref);
                             let result = preparse_spine_chapter(
                                 entry_bytes,
-                                path,
-                                &file_dir,
+                                base,
                                 SectionToc {
                                     default_title: c_toc.map_or("", |f| f.default_title),
                                     book_title: book_title_ref,
@@ -394,10 +398,10 @@ impl EpubImporter {
                 if let Some(remote_href) = opf.remote_manifest_ids.get(idref) {
                     content_budget.add_spine_work(remote_href.len().max(1))?;
                     import_warnings.push_structured_with(|| {
-                        StructuredWarning::epub_remote_spine_item_omitted(
-                            short_path(idref).into_owned(),
-                            short_path(remote_href).into_owned(),
-                        )
+                        StructuredWarning::from(WarningDetail::EpubRemoteSpineItemOmitted {
+                            idref: short_path(idref).into_owned(),
+                            url: short_path(remote_href).into_owned(),
+                        })
                     });
                     continue;
                 }
@@ -405,13 +409,17 @@ impl EpubImporter {
                 // the empty-tree check below fails the import.
                 content_budget.add_spine_work(idref.len().max(1))?;
                 import_warnings.push_structured_with(|| {
-                    StructuredWarning::epub_unknown_spine_idref(short_path(idref).into_owned())
+                    StructuredWarning::from(WarningDetail::EpubUnknownSpineIdref {
+                        idref: short_path(idref).into_owned(),
+                    })
                 });
                 continue;
             };
             if !seen_spine_idrefs.insert(idref.as_str()) {
                 import_warnings.push_structured_with(|| {
-                    StructuredWarning::epub_duplicate_spine_item(short_path(idref).into_owned())
+                    StructuredWarning::from(WarningDetail::EpubDuplicateSpineItem {
+                        idref: short_path(idref).into_owned(),
+                    })
                 });
             }
             content_budget.add_spine_work(item.path.len().max(1))?;
@@ -419,6 +427,17 @@ impl EpubImporter {
                 continue;
             }
 
+            if zip_index.resolve(&item.path).is_none() {
+                if missing_spine_paths.insert(item.path.as_str()) {
+                    import_warnings.push_structured_with(|| {
+                        StructuredWarning::from(WarningDetail::EpubMissingSpineFile {
+                            path: short_path(&item.path).into_owned(),
+                        })
+                    });
+                }
+                continue;
+            }
+            let base = DocBase::of_member(&item.path, &zip_index);
             let file_toc = toc_plan.files.get(item.path.as_str());
             let is_nav_document = opf.nav_path.as_deref() == Some(item.path.as_str());
             // A navigation document that no TOC entry points into holds only what surrounds
@@ -429,9 +448,9 @@ impl EpubImporter {
             let use_fragment_splits = file_toc.is_some_and(|f| !f.frag_splits.is_empty());
 
             #[cfg(not(target_arch = "wasm32"))]
-            let (pre_lowered, pre_scanned) = {
+            let (pre_lowered, pre_built) = {
                 let mut pre_lowered = None;
-                let mut pre_scanned = None;
+                let mut pre_built = None;
                 let preparsed_slot = if parallel_enabled && !chunk_slots.is_empty() {
                     let slot_idx = spine_idx.saturating_sub(active_chunk_start);
                     chunk_slots.get_mut(slot_idx).and_then(Option::take)
@@ -439,7 +458,7 @@ impl EpubImporter {
                     None
                 };
                 if let Some(pre) = preparsed_slot
-                    && !cross_file_footnotes.is_tracked(&item.path)
+                    && !cross_file_footnotes.has_read(&item.path)
                 {
                     if pre.read_bytes > budget.remaining_total {
                         budget.remaining_total = 0;
@@ -450,7 +469,13 @@ impl EpubImporter {
                         )));
                     }
                     budget.remaining_total -= pre.read_bytes;
-                    let (preparsed_doc, local_budget, local_warnings) = pre.result?;
+                    let (preparsed_doc, local_budget, local_warnings) = match pre.result {
+                        Ok(ok) => ok,
+                        Err(ImportError::Parse(_)) if has_drm_encryption => {
+                            return Err(ImportError::Drm);
+                        }
+                        Err(err) => return Err(err),
+                    };
                     content_budget.merge_since(&chunk_base_budget, &local_budget)?;
                     import_warnings.merge_from(local_warnings, None);
                     match preparsed_doc {
@@ -458,15 +483,15 @@ impl EpubImporter {
                             cross_file_footnotes.mark_parsed_empty(&item.path);
                             pre_lowered = Some((sections, meta));
                         }
-                        PreparsedSpineDoc::Scanned(scanned) => {
-                            pre_scanned = Some(SpineDoc::Scanned(scanned));
+                        PreparsedSpineDoc::Built(built) => {
+                            pre_built = Some(SpineDoc::Built(built));
                         }
                     }
                 }
-                (pre_lowered, pre_scanned)
+                (pre_lowered, pre_built)
             };
             #[cfg(target_arch = "wasm32")]
-            let (pre_lowered, pre_scanned): (
+            let (pre_lowered, pre_built): (
                 Option<(Vec<xhtml::ParsedSection>, xhtml::XhtmlDocMeta)>,
                 Option<SpineDoc>,
             ) = (None, None);
@@ -474,49 +499,28 @@ impl EpubImporter {
             let (sections, doc_meta) = if let Some(pair) = pre_lowered {
                 pair
             } else {
-                let doc = if let Some(scanned) = pre_scanned {
-                    scanned
-                } else if let Some(scanned) = cross_file_footnotes.take_cached_file(&item.path) {
-                    SpineDoc::Scanned(Box::new(scanned))
+                let doc = if let Some(built) = pre_built {
+                    built
                 } else {
-                    raw_buf.clear();
-                    if missing_spine_paths.contains(item.path.as_str()) {
-                        continue;
-                    }
-                    if zip_index.resolve(&item.path).is_none() {
-                        missing_spine_paths.insert(item.path.as_str());
-                        import_warnings.push_structured_with(|| {
-                            StructuredWarning::epub_missing_spine_file(
-                                short_path(&item.path).into_owned(),
-                            )
-                        });
-                        continue;
-                    }
-                    // A document built before its turn that the cache could not keep was charged
-                    // then; building it again charges nothing.
-                    let charged = cross_file_footnotes.take_charged_early(&item.path);
-                    let mut spare = ZipBudget::new();
-                    let zip_budget = if charged { &mut spare } else { &mut *budget };
-                    if let Err(err) = read_zip_into(
+                    let mut css = BookCss {
+                        rules: &css_styles.rules,
+                        cache: &mut shared_css_cache,
+                    };
+                    open_document(
+                        base,
                         &mut archive,
                         &zip_index,
-                        &item.path,
-                        &mut raw_buf,
-                        zip_budget,
-                    ) {
-                        if has_drm_encryption && !matches!(err, ImportError::SizeLimit(_)) {
-                            return Err(ImportError::Drm);
-                        }
-                        return Err(err);
-                    }
-                    let xhtml = decode_xml_bytes(&raw_buf, &item.path, import_warnings);
-                    if charged {
-                        SpineDoc::build_spare(&xhtml, &item.path)?
-                    } else {
-                        SpineDoc::Text(xhtml)
-                    }
+                        &mut css,
+                        &mut cross_file_footnotes,
+                        budget,
+                        import_warnings,
+                    )
+                    .map_err(|err| match err {
+                        ImportError::SizeLimit(_) => err,
+                        _ if has_drm_encryption => ImportError::Drm,
+                        _ => err,
+                    })?
                 };
-                let file_dir = parent_dir(&item.path);
                 // A file the TOC points into, but not at its start, continues the node before it.
                 let allow_leading_continuation = file_toc.is_some()
                     && !has_unfragmented_toc
@@ -526,8 +530,7 @@ impl EpubImporter {
 
                 match parse_xhtml_sections(
                     doc,
-                    &item.path,
-                    &file_dir,
+                    base,
                     SectionToc {
                         default_title: file_toc.map_or("", |f| f.default_title),
                         book_title: &work.metadata.title,
@@ -539,6 +542,7 @@ impl EpubImporter {
                         allow_leading_continuation,
                         skip_reading_system_navs: is_nav_document,
                     },
+                    None,
                     false,
                     &css_styles.rules,
                     &mut origin_alloc,
@@ -573,6 +577,8 @@ impl EpubImporter {
             }
             nav_lists_skipped += doc_meta.skipped_navs;
             missing_split_anchors += doc_meta.missing_split_anchors;
+            images_moved_out_of_text += doc_meta.images_moved_out_of_text;
+            notes += doc_meta.notes;
             if doc_meta.reopened_formatting_count > 0 {
                 reopened_formatting_count =
                     reopened_formatting_count.saturating_add(doc_meta.reopened_formatting_count);
@@ -582,11 +588,11 @@ impl EpubImporter {
                 unclosed_note_defs_at_eof.saturating_add(doc_meta.unclosed_note_defs_at_eof);
             if let Some(hidden) = doc_meta.hidden_by_unclosed {
                 import_warnings.push_structured_with(|| {
-                    StructuredWarning::import_text_hidden_by_unclosed_tag(
-                        short_path(&item.path).into_owned(),
-                        hidden.element.into(),
-                        hidden.words,
-                    )
+                    StructuredWarning::from(WarningDetail::ImportTextHiddenByUnclosedTag {
+                        path: short_path(&item.path).into_owned(),
+                        element: hidden.element.into(),
+                        words: hidden.words,
+                    })
                 });
             }
             let has_prose_blocks = sections.iter().any(|s| {
@@ -627,11 +633,7 @@ impl EpubImporter {
                     && sec.blocks.len() == 1
                     && let Block::Image { ref asset_id, .. } = sec.blocks[0]
                 {
-                    let canonical_path = zip_index
-                        .resolve(&item.path)
-                        .unwrap_or(&item.path)
-                        .to_string();
-                    lightbox_full_images.insert(canonical_path, asset_id.clone());
+                    lightbox_full_images.insert(item.path.clone(), asset_id.clone());
                 }
                 if sec.is_continuation
                     && sec_idx == 0
@@ -788,6 +790,98 @@ impl EpubImporter {
             }
         }
 
+        // A file outside the reading order prints nothing of its own, so a note there that a
+        // reference names and that cannot move into the text gets a place after the book. The notes
+        // of one such file can name more of them, there or in other files, so all are known before
+        // the first one prints, and each file is lowered once.
+        let after_the_book = cross_file_footnotes.reach_unprinted(|cross, path| {
+            cross.read_note_file(
+                DocBase::of_member(path, &zip_index),
+                &mut ImageSource::Zip {
+                    archive: &mut archive,
+                    zip_index: &zip_index,
+                    zip_budget: budget,
+                    manifest_by_path: &opf.manifest_by_path,
+                },
+                &mut BookCss {
+                    rules: &css_styles.rules,
+                    cache: &mut shared_css_cache,
+                },
+                content_budget,
+                import_warnings,
+            )
+        })?;
+        for unprinted in after_the_book {
+            let base = DocBase::of_member(&unprinted.path, &zip_index);
+            let mut css = BookCss {
+                rules: &css_styles.rules,
+                cache: &mut shared_css_cache,
+            };
+            let doc = open_document(
+                base,
+                &mut archive,
+                &zip_index,
+                &mut css,
+                &mut cross_file_footnotes,
+                budget,
+                import_warnings,
+            )?;
+            let (sections, doc_meta) = parse_xhtml_sections(
+                doc,
+                base,
+                SectionToc {
+                    book_title: &work.metadata.title,
+                    has_multiple_spine_files: true,
+                    ..SectionToc::default()
+                },
+                Some(&unprinted),
+                false,
+                &css_styles.rules,
+                &mut origin_alloc,
+                &mut shared_css_cache,
+                opf_is_rtl,
+                ImageSource::Zip {
+                    archive: &mut archive,
+                    zip_index: &zip_index,
+                    zip_budget: budget,
+                    manifest_by_path: &opf.manifest_by_path,
+                },
+                Some(&mut cross_file_footnotes),
+                content_budget,
+                &mut work.assets,
+                &mut seen_assets,
+                &mut failed_assets,
+                &mut data_uri_seq,
+                &mut linked_image_targets,
+                import_warnings,
+            )?;
+            images_moved_out_of_text += doc_meta.images_moved_out_of_text;
+            notes += doc_meta.notes;
+            let (mut blocks, mut align_origins) = (Vec::new(), Vec::new());
+            for sec in sections {
+                blocks.extend(sec.blocks);
+                align_origins.extend(sec.align_origins);
+            }
+            if blocks.is_empty() {
+                continue;
+            }
+            content_budget.add_nodes(1)?;
+            // The notes take no title from their file, which was never part of the book. One such as
+            // "Contents" would leave them out of the default volume, and Quire labels a section
+            // without a title in the language of the book.
+            pending_nodes.push(PendingNode {
+                kind: NodeKind::BackMatter,
+                title: String::new(),
+                blocks,
+                align_origins,
+                has_quire_chapter_title: false,
+                container_id: None,
+                self_container_id: None,
+                toc_entry: false,
+            });
+        }
+        notes.rich = cross_file_footnotes.kept_rich_notes();
+
         // Reconcile OPF `dc:language` against chapter XHTML `xml:lang`/`lang` and `dir` BEFORE
         // dominant start-edge class suppression so books declaring RTL only via `<html lang="ar">`
         // resolve their start edge accurately. Never let boilerplate XHTML `en` override a specific
@@ -922,9 +1016,9 @@ impl EpubImporter {
         // records: without a contents list the spine files or headings set the chapters.
         if decision.policy != structure_policy {
             import_warnings.push_structured_summary(if toc_plan.has_structure() {
-                StructuredWarning::epub_structure_policy_ignored()
+                StructuredWarning::from(WarningDetail::EpubStructurePolicyIgnored)
             } else {
-                StructuredWarning::epub_structure_policy_without_toc()
+                StructuredWarning::from(WarningDetail::EpubStructurePolicyWithoutToc)
             });
         }
         if let Some(counts) = toc_plan.level_counts()
@@ -933,14 +1027,17 @@ impl EpubImporter {
             import_warnings.push_structured_summary(notice);
         }
         if nav_lists_skipped > 0 {
-            import_warnings
-                .push_structured_summary(StructuredWarning::epub_navigation_lists_skipped());
+            import_warnings.push_structured_summary(StructuredWarning::from(
+                WarningDetail::EpubNavigationListsSkipped,
+            ));
         }
-        import_warnings.push_structured_summary(StructuredWarning::import_structure_summary(
-            SourceFormat::Epub,
-            decision.split_rule,
-            decision.part_count,
-            decision.chapter_count,
+        import_warnings.push_structured_summary(StructuredWarning::from(
+            WarningDetail::ImportStructureSummary {
+                format: SourceFormat::Epub,
+                split_rule: decision.split_rule,
+                part_count: decision.part_count,
+                chapter_count: decision.chapter_count,
+            },
         ));
         work.structure_decision = Some(Box::new(decision));
 
@@ -957,23 +1054,30 @@ impl EpubImporter {
             || is_rtl_language(&eff_lang)
         {
             work.source_writing_mode = Some(SourceWritingMode::HorizontalRtl);
-            if opf.page_progression_direction == Some(PageDirection::Ltr) {
-                import_warnings
-                    .push_structured_summary(StructuredWarning::epub_rtl_direction_conflict());
-            }
         } else if ltr_files > 0
             || opf.primary_writing_mode == Some(SourceWritingMode::HorizontalLtr)
             || opf.page_progression_direction == Some(PageDirection::Ltr)
         {
             work.source_writing_mode = Some(SourceWritingMode::HorizontalLtr);
         }
+        report_binding_conflict(&work, import_warnings);
 
         if untitled_chapter_count > 0 || untitled_part_count > 0 {
-            import_warnings.push_structured_summary(StructuredWarning::import_untitled_headings(
-                untitled_chapter_count,
-                untitled_part_count,
+            import_warnings.push_structured_summary(StructuredWarning::from(
+                WarningDetail::ImportUntitledHeadings {
+                    untitled_chapters: untitled_chapter_count,
+                    untitled_parts: untitled_part_count,
+                },
             ));
         }
+        if images_moved_out_of_text > 0 {
+            import_warnings.push_structured_summary(StructuredWarning::from(
+                WarningDetail::ImportInlineImagesMoved {
+                    count: images_moved_out_of_text,
+                },
+            ));
+        }
+        notes.report(import_warnings);
         if reopened_formatting_count > 0 {
             let msg = if reopened_formatting_count == 1 {
                 "Recovered 1 inline formatting tag reopened across a block boundary in 1 XHTML file."
@@ -1009,9 +1113,11 @@ impl EpubImporter {
             work.metadata.title = "Untitled".to_string();
         } else if let Some((truncated, orig_len)) = truncate_title(&work.metadata.title) {
             work.metadata.title = truncated;
-            import_warnings.push_structured_summary(StructuredWarning::import_title_truncated(
-                orig_len,
-                MAX_TITLE_CHARS,
+            import_warnings.push_structured_summary(StructuredWarning::from(
+                WarningDetail::EpubTitleTruncated {
+                    original_len: orig_len,
+                    max_len: MAX_TITLE_CHARS,
+                },
             ));
         }
 
@@ -1032,6 +1138,41 @@ impl EpubImporter {
             }
         }
         Ok(work)
+    }
+}
+
+/// The document `base` names, for lowering: the one that an earlier pass built, when the cache kept
+/// it, or its text. A document that was read before was reported on then, and one built before its
+/// turn was charged then too, so neither counts twice.
+fn open_document<R: std::io::Read + std::io::Seek>(
+    base: DocBase<'_>,
+    archive: &mut ZipArchive<R>,
+    zip_index: &ZipIndex,
+    css: &mut BookCss<'_>,
+    cross: &mut CrossFileFootnotes,
+    zip_budget: &mut ZipBudget,
+    warnings: &mut ImportWarningLog,
+) -> Result<SpineDoc, ImportError> {
+    let path = base.file();
+    if let Some(scanned) = cross.take_cached_file(path) {
+        return Ok(SpineDoc::Scanned(scanned));
+    }
+    let is_charged = cross.take_charged_early(path);
+    let mut raw = Vec::new();
+    let mut spare = ZipBudget::new();
+    let zip_budget = if is_charged { &mut spare } else { zip_budget };
+    read_zip_into(archive, zip_index, path, &mut raw, zip_budget)?;
+    let mut spare = ImportWarningLog::new();
+    let warnings = if cross.has_read(path) {
+        &mut spare
+    } else {
+        warnings
+    };
+    let xhtml = decode_xml_bytes(&raw, path, warnings);
+    if is_charged {
+        SpineDoc::build_spare(&xhtml, base, css)
+    } else {
+        Ok(SpineDoc::Text(xhtml))
     }
 }
 
@@ -1181,7 +1322,9 @@ fn strip_title_repeats(
             let range = range.start + lead..range.end + lead;
             if title_repeat_has_paragraph(&node.blocks, &range) {
                 warnings.push_structured_with(|| {
-                    StructuredWarning::import_title_paragraph_removed(node.title.clone())
+                    StructuredWarning::from(WarningDetail::ImportTitleParagraphRemoved {
+                        title: node.title.clone(),
+                    })
                 });
             }
             remove_title_repeat(&mut node.blocks, range);

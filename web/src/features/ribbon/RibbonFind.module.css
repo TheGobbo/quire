@@ -50,12 +50,22 @@
 .actions {
   display: flex;
   align-items: center;
+  gap: var(--q-space-1);
+  min-width: 0;
+}
+
+.stepper {
+  display: inline-flex;
+  align-items: center;
   gap: var(--q-space-05);
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .count {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
+  padding-inline: var(--q-space-05);
   text-align: center;
   font-size: var(--q-text-xs);
   font-variant-numeric: tabular-nums;
@@ -63,6 +73,22 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.count:empty {
+  display: none;
+}
+
+.count[data-fault] {
+  color: var(--q-danger);
+}
+
+.trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-05);
+  margin-inline-start: auto;
+  flex: none;
 }
 
 .divider {

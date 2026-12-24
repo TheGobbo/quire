@@ -6,45 +6,16 @@ import { buildBookOptionsSections } from './bookOptions.options';
 import {
   ACCENT_INK_PRESETS,
   accentPresetFor,
-  BEHIND_START_OPACITY,
   BOOK_PREVIEW_LINKS,
   countCustomBookPages,
   customInkInput,
   headingStackHasGap,
-  ornamentPositionPatch,
   viewForBookLink,
 } from './bookOptionsModel';
 import { packMeasuredText } from './previewType';
 
 const bounds = TEST_CONTRACT_BOUNDS.layout;
 const baseLayout = (): LayoutSpec => makeTestVolumeSettings().layout;
-describe('ornamentPositionPatch', () => {
-  it('fades full-strength art when it first moves behind the title', () => {
-    expect(ornamentPositionPatch('behind', 1, bounds)).toEqual({
-      chapter_heading_ornament_position: 'behind',
-      chapter_heading_ornament_opacity: BEHIND_START_OPACITY,
-    });
-  });
-
-  it('keeps a chosen opacity and never touches it for above or below', () => {
-    expect(ornamentPositionPatch('behind', 0.55, bounds)).toEqual({
-      chapter_heading_ornament_position: 'behind',
-    });
-    for (const position of ['above', 'below'] as const) {
-      for (const opacity of [0.3, 1]) {
-        expect(ornamentPositionPatch(position, opacity, bounds)).toEqual({
-          chapter_heading_ornament_position: position,
-        });
-      }
-    }
-  });
-
-  it('starts inside the core opacity bounds', () => {
-    const { min, max } = bounds.chapter_heading_ornament_opacity;
-    expect(BEHIND_START_OPACITY).toBeGreaterThanOrEqual(min);
-    expect(BEHIND_START_OPACITY).toBeLessThanOrEqual(max);
-  });
-});
 
 describe('countCustomBookPages and unspaced preview wrapping', () => {
   it('includes added pages alongside title, end, and divider artwork assignments', () => {

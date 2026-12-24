@@ -1,11 +1,19 @@
 import type { BookDiagnostics } from '@/client/generated/core';
 import { formatStructuredWarningAtPage, toStructuredList } from '@/client/humanizeError';
 import type { ImposedOutput, QuireClient } from '@/client/types';
-import { chapterOnPage } from '@/features/canvas/readingSync';
-import { encodeOutputSide } from '@/features/canvas/spreadMath';
+import {
+  chapterOnPage,
+  compileLandingPage,
+  resolveImposedSheetTarget,
+  selectionPageInput,
+  sourcePagesOnSheet,
+} from '@/features/canvas/readingSync';
+import { signatureRange } from '@/features/canvas/signatureRuns';
+import { decodeOutputSide, encodeOutputSide } from '@/features/canvas/spreadMath';
 import { countedWarnings } from '@/features/panels/inspectorWarnings';
 import { preflightSources, printPreflight } from '@/features/panels/printPreflight';
 import { comparingPageBreaks } from '@/features/tutorial/steps';
+import { chapterLocation } from '@/state/structureTree';
 import {
   cacheCompiledVolume,
   imposedFilenameSuffix,
@@ -73,12 +81,23 @@ export function createRenderSlice(
   selection: SelectionController,
 ): {
   actions: RenderSliceActions;
+  cancelQueuedPreview: StoreInternals['cancelQueuedPreview'];
   refreshQuickPreview: StoreInternals['refreshQuickPreview'];
   previewSettled: StoreInternals['previewSettled'];
   scheduleQuickPreview: StoreInternals['scheduleQuickPreview'];
   invalidateCompiled: StoreInternals['invalidateCompiled'];
   scheduleAutoImpose: StoreInternals['scheduleAutoImpose'];
 } {
+  const askPreview = (volId: number, nodeId: number | null) => ({
+    volId,
+    nodeId,
+    pick: selection.snapshot(),
+  });
+  type PreviewAsk = ReturnType<typeof askPreview>;
+  let previewTimer: ReturnType<typeof setTimeout> | null = null;
+  let previewInFlight = false;
+  let followUp: PreviewAsk | null = null;
+
   /** Callers of `previewSettled`, let go when the render loop ends or the store is disposed. */
   const settleWaiters: Array<() => void> = [];
   const releaseSettleWaiters = () => {
@@ -86,34 +105,43 @@ export function createRenderSlice(
   };
 
   const previewSettled = (): Promise<void> => {
-    if (!rt.previewInFlight || rt.disposed) return Promise.resolve();
+    if (!previewInFlight || rt.disposed) return Promise.resolve();
     return new Promise<void>((resolve) => settleWaiters.push(resolve));
   };
 
-  type PreviewAsk = NonNullable<StudioRuntime['previewFollowUp']>;
-  const askPreview = (volId: number, nodeId: number | null): PreviewAsk => ({
-    volId,
-    nodeId,
-    pick: selection.snapshot(),
-  });
   /** The node asked for, or what is selected now once the user has picked since. */
   const currentTarget = (ask: PreviewAsk): PreviewAsk =>
     selection.isPickCurrent(ask.pick)
       ? ask
       : askPreview(get().activeVolumeId, get().selectedNodeId);
 
+  const publishPreviewPending = () => {
+    const quickPreviewPending = previewInFlight || previewTimer !== null;
+    if (get().quickPreviewPending !== quickPreviewPending) set({ quickPreviewPending });
+  };
+
+  // A direct page request supersedes any queued render of the opening window.
+  const cancelQueuedPreview = () => {
+    if (previewTimer !== null) globalThis.clearTimeout(previewTimer);
+    previewTimer = null;
+    followUp = null;
+    publishPreviewPending();
+  };
+
   const renderPreview = async (ask: PreviewAsk) => {
-    const client = get().client;
-    if (!client || !get().capabilities.can_preview_chapter) return;
-    if (rt.previewDebounceTimer !== null) {
-      globalThis.clearTimeout(rt.previewDebounceTimer);
-      rt.previewDebounceTimer = null;
-    }
-    if (rt.previewInFlight) {
-      rt.previewFollowUp = ask;
+    const { client, capabilities } = get();
+    if (!client || !capabilities.can_preview_chapter || rt.disposed) {
+      cancelQueuedPreview();
       return;
     }
-    rt.previewInFlight = true;
+    if (previewTimer !== null) globalThis.clearTimeout(previewTimer);
+    previewTimer = null;
+    if (previewInFlight) {
+      followUp = ask;
+      return;
+    }
+    previewInFlight = true;
+    publishPreviewPending();
     let nextReq: PreviewAsk | null = ask;
     try {
       while (nextReq) {
@@ -122,7 +150,7 @@ export function createRenderSlice(
         nextReq = null;
         const previewPick = selection.beginPreview({
           volumeId: current.volId,
-          checkNodeSeq: false,
+          pick: current.pick,
         });
         try {
           const previewPages = MEMORY_PROFILE_VIEW[get().memoryProfile].previewPages;
@@ -138,20 +166,27 @@ export function createRenderSlice(
           selection.showForPick(previewPick, {
             preview: prev,
             extra: (s) => ({
-              previewSpreadPage: Math.max(start, Math.min(s.previewSpreadPage, end)),
+              previewSpreadPage: s.chapterPreview?.node_id === prev.node_id
+                ? Math.max(start, Math.min(s.previewSpreadPage, end))
+                : start,
             }),
           });
-        } catch {
-          // Keep settings applied even if selected node cannot preview yet.
+        } catch (err) {
+          // The edit succeeded. Only report a failure that leaves the current pick without pages.
+          if (!rt.disposed && selection.isPickCurrent(previewPick) &&
+              !get().chapterPreview && !followUp && previewTimer === null) {
+            h.reportProblem(err, deps.i18n.t('busy.preview'));
+          }
         }
-        if (rt.previewFollowUp) {
-          nextReq = rt.previewFollowUp;
-          rt.previewFollowUp = null;
+        if (followUp) {
+          nextReq = followUp;
+          followUp = null;
         }
         if (rt.disposed) releaseSettleWaiters();
       }
     } finally {
-      rt.previewInFlight = false;
+      previewInFlight = false;
+      publishPreviewPending();
       releaseSettleWaiters();
     }
   };
@@ -160,15 +195,14 @@ export function createRenderSlice(
     renderPreview(askPreview(volId, nodeId));
 
   const scheduleQuickPreview = (volId: number, nodeId: number | null, delayMs = 140) => {
-    if (rt.previewDebounceTimer !== null) {
-      globalThis.clearTimeout(rt.previewDebounceTimer);
-    }
-    if (rt.disposed) return;
+    if (rt.disposed || !get().capabilities.can_preview_chapter) return;
+    if (previewTimer !== null) globalThis.clearTimeout(previewTimer);
     const ask = askPreview(volId, nodeId);
-    rt.previewDebounceTimer = globalThis.setTimeout(() => {
-      rt.previewDebounceTimer = null;
+    previewTimer = globalThis.setTimeout(() => {
+      previewTimer = null;
       void renderPreview(ask);
     }, delayMs);
+    publishPreviewPending();
   };
 
   // Labels and file names follow the optimistic ribbon immediately. Until
@@ -233,6 +267,14 @@ export function createRenderSlice(
     nodeId = get().selectedNodeId,
   ) => {
     h.invalidateOutput();
+    if (rt.navAuthority?.volumeId === volId) {
+      if (rt.navAuthority.kind === 'spread' || rt.navAuthority.kind === 'imposed') {
+        rt.navAuthority = null;
+      } else {
+        rt.navAuthority.synced.spread = rt.navAuthority.kind === 'preview';
+        rt.navAuthority.synced.imposed = false;
+      }
+    }
     set({
       compileState: 'idle',
       diagnostics: null,
@@ -274,20 +316,41 @@ export function createRenderSlice(
     return out?.diagnostics ?? null;
   };
 
+  const readingBlockForState = () => {
+    const s = get();
+    const leafId = s.selectedNodeId !== null
+      ? chapterLocation(s.structure, s.selectedNodeId).leafId
+      : s.activeChapter?.node_id ?? null;
+    return leafId !== null ? (rt.textReadingBlockByNode.get(leafId) ?? 0) : 0;
+  };
+
   /** Compiles the volume and stores its diagnostics and optional reading PDF; null once no longer current. */
   const compileVolume = async (
     client: QuireClient,
     volId: number,
     stillCurrent: () => boolean,
     fetchPdf = true,
-    requestedPage?: number,
+    opts?: { preservePage?: boolean },
   ) => {
     const out = fetchPdf
       ? await client.compileBook(volId)
       : await client.compileBook(volId, { fetchPdf: false });
     if (!stillCurrent()) return null;
-    const activeSpreadPage = requestedPage === undefined ? get().activeSpreadPage
-      : Math.max(1, Math.min(requestedPage, out.diagnostics.total_pages));
+    const s = get();
+    const auth = rt.navAuthority?.volumeId === volId ? rt.navAuthority : null;
+    const usePreview = auth?.kind === 'preview';
+    const useBlock = auth === null || auth.kind === 'text';
+    const activeSpreadPage = compileLandingPage({
+      ...selectionPageInput(s, {
+        diagnostics: out.diagnostics,
+        readingBlock: useBlock ? readingBlockForState() : 0,
+        includePreviewOffset: usePreview,
+      }),
+      volumeId: volId,
+      activeSpreadPage: s.activeSpreadPage,
+      preservePage: opts?.preservePage ?? false,
+      openingUntouched: rt.bookOpeningUntouched,
+    });
     cacheCompiledVolume(
       rt.compiledByVol,
       volId,
@@ -296,9 +359,10 @@ export function createRenderSlice(
         compiledPdfBytes: out.pdfBytes,
         activeSpreadPage,
       },
-      get().memoryProfile,
-      get().isPdfProject,
+      s.memoryProfile,
+      s.isPdfProject,
     );
+    if (rt.lastImposedMeta?.volumeId === volId) rt.lastImposedMeta = null;
     set({
       diagnostics: out.diagnostics,
       activeSpreadPage,
@@ -306,6 +370,16 @@ export function createRenderSlice(
       imposedOutput: null,
       reimposeOwed: false,
     });
+    if (auth?.kind === 'preview') {
+      rt.navAuthority = {
+        kind: 'spread',
+        volumeId: volId,
+        synced: { edit: auth.synced.edit, spread: true, imposed: false },
+      };
+    } else if (auth && (auth.kind === 'text' || auth.kind === 'chapter_pick')) {
+      auth.synced.spread = true;
+      auth.synced.imposed = false;
+    }
     await refreshCompiledVolumeSettings(client, volId, stillCurrent);
     return stillCurrent() ? out : null;
   };
@@ -394,14 +468,13 @@ export function createRenderSlice(
 
   /**
    * The imposed output an Imposed PDF export decided its preflight from, while the download may
-   * reuse it: nothing replaced it and no re-impose is queued.
+   * reuse it: nothing replaced or superseded it and no re-impose is queued.
    */
   const reusableExportImposed = (held: HeldExportImposed | undefined): ImposedOutput | null => {
     if (
       !held ||
       !h.isStillActive(held.gen, held.volId) ||
-      get().imposedOutput !== held.output ||
-      get().reimposeOwed ||
+      selectCurrentSheets(get()) !== held.output ||
       rt.imposeTimer !== null ||
       rt.pendingReimpose
     ) {
@@ -523,8 +596,14 @@ export function createRenderSlice(
       rt.imposeTimer = null;
     }
     const impSeq = ++rt.imposeSeq;
+    let settingsVersion: number | undefined;
     const unchanged = captureOutput();
-    const current = () => unchanged() && impSeq === rt.imposeSeq;
+    const current = () =>
+      unchanged() &&
+      impSeq === rt.imposeSeq &&
+      (settingsVersion === undefined ||
+        (get().volumeSettings?.volume_id === volId &&
+          get().volumeSettings?.state_version === settingsVersion));
     set({ compileState: 'imposing' });
     const result = runOutput(
       current,
@@ -538,13 +617,53 @@ export function createRenderSlice(
         if (!(await compileIfStale(client, volId, current, fetchPdf))) return null;
         const settings = get().volumeSettings;
         if (!settings) return null;
+        // The compile can bring the shown settings up to date after an edit that did not reread
+        // them. From here on, a newer version means a write committed during the render.
+        settingsVersion = settings.state_version;
+        if (!current()) return null;
+        // Capture prior sheets before the async imposition call and fall back to lightweight
+        // `rt.lastImposedMeta` so Low Memory `imposedOutput` release (whether during an auto-impose
+        // debounce before `imposePrepared` starts or mid-flight) never drops the Print sheet remap.
+        const startSheets = get().imposedOutput;
         const imposed = renderedSheets(settings, await client.imposePdf(volId));
         if (!current()) return null;
         const dropReading = get().memoryProfile === 'low_memory';
+        const authBeforeSet = rt.navAuthority?.volumeId === volId ? rt.navAuthority : null;
+        const currentPrior = get().imposedOutput;
+        const fallbackPrior =
+          startSheets ?? (rt.lastImposedMeta?.volumeId === volId ? rt.lastImposedMeta : null);
+        const effectivePrior =
+          currentPrior ?? (authBeforeSet?.kind === 'imposed' ? fallbackPrior : null);
+        const priorPhysical = effectivePrior?.plan
+          ? decodeOutputSide(
+              get().activeSheetIndex,
+              effectivePrior.plan.total_sheets,
+              effectivePrior.imposition.duplex_mode,
+              effectivePrior.imposition.reverse_manual_backs,
+            )
+          : null;
+        const priorSidePages = effectivePrior?.plan
+          ? sourcePagesOnSheet(
+              effectivePrior.plan,
+              get().activeSheetIndex,
+              effectivePrior.imposition.duplex_mode,
+              effectivePrior.imposition.reverse_manual_backs,
+            ).sidePages
+          : null;
+        const readingBlock = readingBlockForState();
+        let outcome = { remapped: false, sheetResolved: false };
         set((s) => ({
           // Drop the reading PDF from React/pdf.js while viewing imposed sheets to halve JS RAM.
           compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
-          ...showSheets(s, imposed),
+          ...showSheets(s, imposed, {
+            readingBlock,
+            navAuthority: rt.navAuthority,
+            bookOpeningUntouched: rt.bookOpeningUntouched,
+            priorSheets: authBeforeSet?.kind === 'imposed' ? fallbackPrior : null,
+            onResolved: (res) => {
+              outcome = res;
+            },
+          }),
           diagnostics:
             s.diagnostics && imposed.plan
               ? {
@@ -560,6 +679,89 @@ export function createRenderSlice(
               : s.diagnostics,
           compileState: 'ready',
         }));
+        if (imposed.plan) {
+          rt.lastImposedMeta = {
+            volumeId: volId,
+            plan: imposed.plan,
+            imposition: imposed.imposition,
+            outputPdfPages: imposed.outputPdfPages,
+            stale: false,
+          };
+        }
+        const after = get();
+        const auth = rt.navAuthority?.volumeId === volId ? rt.navAuthority : null;
+        if (!outcome.remapped) {
+          if (auth && outcome.sheetResolved && imposed.plan && after.diagnostics) {
+            auth.synced.imposed = true;
+            auth.synced.spread = true;
+          }
+          const cached = rt.compiledByVol.get(volId);
+          if (cached) cached.activeSpreadPage = after.activeSpreadPage;
+        } else if (auth?.kind === 'imposed' && imposed.plan) {
+          if (outcome.sheetResolved) auth.synced.imposed = true;
+          // If the new print pass moved to a different physical sheet/side or changed the printed
+          // pages on the displayed side (e.g. duplex back -> fronts_only front, or page_range),
+          // invalidate prior Spread/Text sync so those views follow the new side.
+          const nextPhysical = decodeOutputSide(
+            after.activeSheetIndex,
+            imposed.plan.total_sheets,
+            imposed.imposition.duplex_mode,
+            imposed.imposition.reverse_manual_backs,
+          );
+          const nextSidePages = sourcePagesOnSheet(
+            imposed.plan,
+            after.activeSheetIndex,
+            imposed.imposition.duplex_mode,
+            imposed.imposition.reverse_manual_backs,
+          ).sidePages;
+          const sidePagesChanged =
+            priorSidePages !== null &&
+            (priorSidePages.length !== nextSidePages.length ||
+              priorSidePages.some((p, i) => p !== nextSidePages[i]));
+          if (
+            (priorPhysical !== null &&
+              (priorPhysical.sheetNum !== nextPhysical.sheetNum ||
+                priorPhysical.side !== nextPhysical.side)) ||
+            sidePagesChanged
+          ) {
+            auth.synced.spread = false;
+            auth.synced.edit = false;
+          }
+          // If the user already switched to Design or Manuscript while re-imposition was pending,
+          // resolve and commit the displayed sheet's page/chapter now that sheets have settled.
+          if (!after.isPdfProject && after.diagnostics) {
+            if (after.canvasView === 'spread' && !auth.synced.spread) {
+              const target = resolveImposedSheetTarget(
+                after.diagnostics,
+                imposed,
+                after.activeSheetIndex,
+                null,
+              );
+              if (target) {
+                if (target.page !== after.activeSpreadPage) set({ activeSpreadPage: target.page });
+                auth.synced.spread = true;
+                const cached = rt.compiledByVol.get(volId);
+                if (cached) cached.activeSpreadPage = target.page;
+              }
+            } else if (after.canvasView === 'edit' && !auth.synced.edit) {
+              const target = resolveImposedSheetTarget(
+                after.diagnostics,
+                imposed,
+                after.activeSheetIndex,
+                null,
+              );
+              if (target?.chapterHit) {
+                void internals.openChapterForPage(
+                  target.chapterHit.chapter.node_id,
+                  target.chapterHit.page,
+                  target.chapterHit.chapter.start_page,
+                  target.chapterHit.chapter.end_page,
+                  { switchView: false, authToAck: auth },
+                );
+              }
+            }
+          }
+        }
         return imposed;
       },
       automatic ? undefined : deps.i18n.t('busy.impose', { id: volId }),
@@ -655,29 +857,28 @@ export function createRenderSlice(
   };
 
   const actions: RenderSliceActions = {
-    loadPreviewWindow: async (
-      pageOffset: number,
-      opts?: { maxPages?: number; targetSpreadPage?: number; fromSync?: boolean },
-    ) => {
+    loadPreviewWindow: async (pageOffset, opts) => {
       const s = get();
       if (!s.client || !s.capabilities.can_preview_chapter) return;
-      if (!opts?.fromSync) {
-        rt.spreadNavSeq += 1;
-        rt.lastNavSource = 'spread';
-      }
-      if (rt.previewDebounceTimer !== null) {
-        globalThis.clearTimeout(rt.previewDebounceTimer);
-        rt.previewDebounceTimer = null;
-      }
-      rt.previewFollowUp = null;
+      cancelQueuedPreview();
       const volId = s.activeVolumeId;
-      const previewPick = selection.beginPreview({ volumeId: volId, checkNodeSeq: false });
-      const nodeId = s.chapterPreview?.node_id ?? s.selectedNodeId ?? undefined;
+      const previewPick = selection.beginPreview({ volumeId: volId, checkNodeSeq: !!opts?.forSelection });
+      const nodeId = (opts?.forSelection ? s.selectedNodeId : s.chapterPreview?.node_id ?? s.selectedNodeId) ?? undefined;
+      if (opts?.forSelection) {
+        // A missing reading PDF needs a preview of the current selection, without a page turn.
+        selection.showForPick(previewPick, { preview: null });
+      } else {
+        rt.navAuthority = {
+          kind: 'preview',
+          volumeId: volId,
+          synced: { edit: false, spread: true, imposed: false },
+        };
+      }
       const previewPages = opts?.maxPages ?? MEMORY_PROFILE_VIEW[s.memoryProfile].previewPages;
       await h.withBusy(
         deps.i18n.t('busy.preview'),
         async () => {
-          await h.runAction(async (c) => {
+          await runOutput(() => !rt.disposed && selection.isPickCurrent(previewPick), async (c) => {
             const prev = await c.previewChapterSvg(
               volId,
               nodeId,
@@ -688,9 +889,10 @@ export function createRenderSlice(
             const start = (prev.page_offset ?? 0) + 1;
             const end = start + Math.max(1, prev.svgs?.length ?? prev.rendered_pages ?? 1) - 1;
             const target = opts?.targetSpreadPage ?? start;
+            const clamped = Math.max(start, Math.min(target, end));
             selection.showForPick(previewPick, {
               preview: prev,
-              extra: { previewSpreadPage: Math.max(start, Math.min(target, end)) },
+              extra: { previewSpreadPage: clamped },
             });
           });
         },
@@ -704,15 +906,13 @@ export function createRenderSlice(
       const volId = get().activeVolumeId;
       if (!(await waitForPrint()) || !h.isStillActive(gen, volId)) return null;
       const current = captureOutput();
-      const requestedPage = preservePage ? get().activeSpreadPage : 1;
       set({ compileState: 'compiling' });
       const res = await runOutput(
         current,
         async (client) => {
-          const out = await compileVolume(client, volId, current, true, requestedPage);
+          const out = await compileVolume(client, volId, current, true, { preservePage });
           if (!out || !current()) return null;
           set({ compileState: 'ready' });
-          rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
           h.pushToast(
             'ok',
             deps.i18n.tp('toast.compiled', out.diagnostics.signature_plan.total_sheets, {
@@ -745,6 +945,12 @@ export function createRenderSlice(
 
     setActiveSheetIndex: (idx) => {
       sheetNavigation += 1;
+      rt.bookOpeningUntouched = false;
+      rt.navAuthority = {
+        kind: 'imposed',
+        volumeId: get().activeVolumeId,
+        synced: { edit: false, spread: false, imposed: true },
+      };
       set({ activeSheetIndex: idx });
     },
 
@@ -758,19 +964,28 @@ export function createRenderSlice(
       if (sheets !== selectCurrentSheets(state) || state.canvasView !== 'imposed') return;
       const plan = sheets.plan ?? state.diagnostics?.signature_plan;
       const spec = sheets.imposition;
-      if (!plan) return;
+      if (!plan || plan.sheets_per_sig.length === 0) return;
       // The first sheet and its PDF position both belong to the rendered plan and print pass.
-      const lengths = plan.sheets_per_sig;
-      const preceding = Math.max(0, Math.min(signature, lengths.length) - 1);
-      const first = lengths.slice(0, preceding).reduce((sum, n) => sum + n, 1);
+      const clampedSig = Math.max(1, Math.min(signature, plan.sheets_per_sig.length));
+      const range = signatureRange(plan, clampedSig);
+      if (!range) return;
+      const first = range.firstSheet + 1;
+      const shownSide: 'front' | 'back' = spec.duplex_mode === 'backs_only' ? 'back' : 'front';
       const side = encodeOutputSide(
         first,
-        spec.duplex_mode === 'backs_only' ? 'back' : 'front',
+        shownSide,
         plan.total_sheets,
         spec.duplex_mode,
         spec.reverse_manual_backs,
       );
-      set({ activeSheetIndex: sheetIndex(side, sheets) });
+      const targetIdx = sheetIndex(side, sheets);
+      rt.bookOpeningUntouched = false;
+      rt.navAuthority = {
+        kind: 'imposed',
+        volumeId: state.activeVolumeId,
+        synced: { edit: false, spread: false, imposed: true },
+      };
+      set({ activeSheetIndex: targetIdx });
     },
 
     downloadSignaturePdf: (signatureIndex: number) =>
@@ -887,6 +1102,7 @@ export function createRenderSlice(
 
   return {
     actions,
+    cancelQueuedPreview,
     refreshQuickPreview,
     previewSettled,
     scheduleQuickPreview,

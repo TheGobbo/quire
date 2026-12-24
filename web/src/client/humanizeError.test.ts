@@ -360,6 +360,18 @@ describe('humanizeError', () => {
     expect(humanizeError(tooLong, en.t).message).toBe('This block is too long for a chapter title: the limit is 500 characters.');
   });
 
+  it('names the limit on the parts that a Word export refers to when a book needs more', () => {
+    const err = new QuireError(
+      'the .docx file would need 16385 package relationships for its pictures, headers, footers and other parts',
+      'invalid_input',
+      { reason: 'docx_relationship_limit', limit: 16_384 },
+    );
+    expectLocalized(err, (t) => t('errors.docxRelationshipLimit', { limit: (16_384).toLocaleString() }));
+    expect(humanizeError(err, en.t).message).toBe(
+      `A Word file from Quire can refer to at most ${(16_384).toLocaleString()} distinct document parts, such as pictures, headers and footers, and this book needs more. Export one volume at a time.`,
+    );
+  });
+
   it('asks for blocks that are not next to each other when two adjacent selected blocks would leave an empty chapter', () => {
     // Splitting at blocks 3 and 4 with both as titles leaves the chapter opened at block 3 empty.
     const err = new QuireError('split point 0 (node 1, block 3): the split would leave a chapter with no blocks', 'invalid_input', {
@@ -928,7 +940,10 @@ describe('humanizeError', () => {
       { kind: 'drawn_small_caps', font_family: 'Liberation Serif' },
       { kind: 'chapter_title_exceeds_sink', count: 1, sample_title: 'Long Chapter Title', title_height_mm: 24.5, sink_mm: 14.0 },
       { kind: 'chapter_title_exceeds_sink', count: 2, sample_title: 'Long Chapter Title', title_height_mm: 28.0, sink_mm: 14.0 },
-      { kind: 'heading_ornament_not_faded', asset_id: 'fleuron.svg' },
+      { kind: 'heading_ornament_not_faded', role: 'chapter_heading_ornament', asset_id: 'fleuron.svg' },
+      { kind: 'heading_ornament_not_faded', role: 'title_page_ornament', asset_id: 'fleuron.svg' },
+      { kind: 'heading_ornament_not_faded', role: 'divider_ornament', asset_id: 'fleuron.svg' },
+      { kind: 'heading_ornament_not_faded', role: 'end_page_ornament', asset_id: 'fleuron.svg' },
       { kind: 'preset_unknown_enum_value', field: 'layout.chapter_heading_style', value: 'ornate_v2' },
       { kind: 'verse_paragraphs_set', count: 3 },
       { kind: 'export_markdown_preformatted_flattened', count: 2 },
@@ -939,6 +954,9 @@ describe('humanizeError', () => {
       { kind: 'font_missing_style_face', font_family: 'Custom Serif', italic: true },
       { kind: 'unreadable_layout_asset', role: 'title_page', asset_id: 'cover.png' },
       { kind: 'unreadable_layout_asset', role: 'chapter_heading_ornament', asset_id: 'ch-orn.png' },
+      { kind: 'unreadable_layout_asset', role: 'title_page_ornament', asset_id: 'title-orn.png' },
+      { kind: 'unreadable_layout_asset', role: 'divider_ornament', asset_id: 'div-orn.png' },
+      { kind: 'unreadable_layout_asset', role: 'end_page_ornament', asset_id: 'end-orn.png' },
       { kind: 'unreadable_layout_asset', role: 'drop_cap', asset_id: 'init-a.png', letter: 'A' },
       { kind: 'creep_excessive', creep_mm: 4.2, margin_inner_mm: 6.0 },
       { kind: 'caliper_preview_only', caliper_mm: 0.6, min_mm: 0.04, max_mm: 0.4 },
@@ -1022,11 +1040,23 @@ describe('humanizeError', () => {
       { kind: 'markdown_nested_lists_flattened', count: 3 },
       { kind: 'markdown_code_blocks_flattened', count: 1 },
       { kind: 'markdown_code_blocks_flattened', count: 2 },
+      { kind: 'import_inline_images_moved', count: 1 },
+      { kind: 'import_inline_images_moved', count: 2 },
+      { kind: 'import_notes_inferred', count: 1 },
+      { kind: 'import_notes_inferred', count: 2 },
+      { kind: 'import_emptied_notes_removed', count: 1 },
+      { kind: 'import_emptied_notes_removed', count: 2 },
+      { kind: 'import_rich_notes_kept', count: 1 },
+      { kind: 'import_rich_notes_kept', count: 2 },
       { kind: 'import_preformatted_blocks_flattened', count: 1 },
       { kind: 'import_preformatted_blocks_flattened', count: 2 },
       { kind: 'markdown_strikethrough_flattened', count: 1 },
       { kind: 'markdown_strikethrough_flattened', count: 5 },
       { kind: 'markdown_unresolved_footnote', label: 'note-1' },
+      { kind: 'docx_unresolved_note', endnote: false, id: '7' },
+      { kind: 'docx_unresolved_note', endnote: false },
+      { kind: 'docx_unresolved_note', endnote: true, id: '7' },
+      { kind: 'docx_unresolved_note', endnote: true },
       { kind: 'markdown_malformed_frontmatter' },
       { kind: 'import_no_headings_single_chapter', format: 'plain_text' },
       { kind: 'import_policy_levels_missing', format: 'markdown', policy: 'h2_chapters', present_levels: [1] },

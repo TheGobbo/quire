@@ -495,6 +495,10 @@ fn footnote_marker_that_repeats_the_noteref_label_is_stripped_once() {
         ("a", "<p><sup>a</sup> Actual note text</p>"),
         ("1", "<p><sup>1</sup>Actual note text</p>"),
         ("1", "<p><b>1.</b> Actual note text</p>"),
+        ("1", "<p><em>1. Actual note text</em></p>"),
+        ("1", "<p><strong><em>[1] Actual note text</em></strong></p>"),
+        ("1", "<p><b>1.<i> Actual</i> note text</b></p>"),
+        ("1", "<p><i>1\u{00A0}Actual</i> note text</p>"),
         ("1", "<p>1<br/>Actual note text</p>"),
     ];
     for (label, note_html) in cases {
@@ -544,6 +548,16 @@ fn footnote_text_that_does_not_repeat_the_noteref_label_is_untouched() {
         // A note that is only the marker keeps it. An empty note would lose the reference.
         ("1", "<p>1</p>", "1"),
         ("1", "<p>1.</p>", "1."),
+        // The same holds inside emphasis.
+        (
+            "1",
+            "<p><em>1984 was the year.</em></p>",
+            "1984 was the year.",
+        ),
+        ("1", "<p><em>1 mile north.</em></p>", "1 mile north."),
+        ("1", "<p><em>1</em></p>", "1"),
+        ("1", "<p><b>1<sup>st</sup> edition.</b></p>", "1st edition."),
+        ("a", "<p><em>a small detail.</em></p>", "a small detail."),
         // Bare leading numerals in prose, ranges, fractions, and book citations stay intact.
         (
             "1",
@@ -1834,13 +1848,11 @@ fn footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget() {
 
     let single_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Notes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
 
-    // Minified footnotes using td, th, section, hr, aside, header emit LineBreak instead
-    // of fusing words across block boundaries.
+    // Minified footnotes using section, hr, aside, header emit LineBreak instead of fusing words
+    // across block boundaries.
     let xhtml = concat!(
         r##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch</title></head><body><h1>Ch</h1>"##,
-        r##"<p>a<a epub:type="noteref" href="#f_td">1</a> b<a epub:type="noteref" href="#f_th">2</a> c<a epub:type="noteref" href="#f_sec">3</a> d<a epub:type="noteref" href="#f_hr">4</a> e<a epub:type="noteref" href="#f_aside">5</a> f<a epub:type="noteref" href="#f_hdr">6</a></p>"##,
-        r##"<aside epub:type="footnote" id="f_td"><table><tr><td>Waa</td><td>Wbb</td></tr></table></aside>"##,
-        r##"<aside epub:type="footnote" id="f_th"><table><tr><th>Waa</th><th>Wbb</th></tr></table></aside>"##,
+        r##"<p>c<a epub:type="noteref" href="#f_sec">1</a> d<a epub:type="noteref" href="#f_hr">2</a> e<a epub:type="noteref" href="#f_aside">3</a> f<a epub:type="noteref" href="#f_hdr">4</a></p>"##,
         r##"<aside epub:type="footnote" id="f_sec"><section>Waa</section><section>Wbb</section></aside>"##,
         r##"<aside epub:type="footnote" id="f_hr">Waa<hr/>Wbb</aside>"##,
         r##"<aside epub:type="footnote" id="f_aside"><aside>Waa</aside><aside>Wbb</aside></aside>"##,
@@ -1862,7 +1874,7 @@ fn footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget() {
             _ => None,
         })
         .collect();
-    assert_eq!(notes.len(), 6);
+    assert_eq!(notes.len(), 4);
     for (idx, note) in notes.iter().enumerate() {
         assert_eq!(
             *note,
@@ -2132,6 +2144,48 @@ fn deepest_document_citing_a_note_file_imports_on_a_one_mebibyte_stack() {
         "the deep reference must carry its note: {:?}",
         work.tree
     );
+}
+
+/// A line of ornaments is a scene break only when that loses nothing. With a ruby or a note it stays
+/// a paragraph, also when nothing in the file marks it as text.
+#[test]
+fn ornaments_with_a_ruby_or_a_note_are_never_a_scene_break() {
+    let flowers = ["\u{2766}"; 9].join("\u{a0}");
+    for tags in [&[][..], &["strong"], &["strong", "em"]] {
+        let open: String = tags.iter().map(|t| format!("<{t}>")).collect();
+        let close: String = tags.iter().rev().map(|t| format!("</{t}>")).collect();
+        let styled = |inline: Inline| match tags.len() {
+            0 => inline,
+            1 => Inline::Strong(vec![inline]),
+            _ => Inline::Strong(vec![Inline::Emphasis(vec![inline])]),
+        };
+        for line in ["\u{2766}", "* * *", &flowers] {
+            let ruby = Block::paragraph(vec![styled(Inline::Ruby {
+                base: line.into(),
+                annotation: "flowers".into(),
+            })]);
+            let noted = Block::paragraph(vec![
+                styled(Inline::Text(line.into())),
+                Inline::Footnote(vec![Inline::Text("Kept.".into())]),
+            ]);
+            for (content, expected) in [
+                (format!("{open}{line}{close}"), Block::SceneBreak),
+                (
+                    format!("{open}<ruby>{line}<rt>flowers</rt></ruby>{close}"),
+                    ruby,
+                ),
+                (
+                    format!(r##"{open}{line}{close}<a epub:type="noteref" href="#n">1</a>"##),
+                    noted,
+                ),
+            ] {
+                let blocks = import_chapter_blocks(&format!(
+                    r#"<p>Before.</p><p>{content}</p><p>After.</p><aside epub:type="footnote" id="n"><p>Kept.</p></aside>"#
+                ));
+                assert_eq!(blocks[1], expected, "{content}");
+            }
+        }
+    }
 }
 
 #[test]

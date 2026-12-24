@@ -1,6 +1,6 @@
 //! Proofreading hints for the nodes in a physical book. Keep one example of each
 //! problem per block, with a separate allowance so neither signal hides the other.
-use crate::diagnostics::{SourceBlock, StructuredWarning, WarningCode, WarningDetail};
+use crate::diagnostics::{SourceBlock, StructuredWarning, WarningDetail};
 use crate::model::{Block, LiteraryNode, is_unspaced_char};
 
 const EXAMPLES_PER_KIND: usize = 6;
@@ -17,40 +17,33 @@ pub(crate) fn check(nodes: &[&LiteraryNode], warnings: &mut Vec<StructuredWarnin
             let mut hints = Hints::default();
             hints.scan(block, &mut scratch);
             let node_id = node.id.0;
-            let mut emit = |message, detail| {
-                warnings.push(
-                    StructuredWarning::new(WarningCode::General, message, Some(detail))
-                        .with_source_block(Some(SourceBlock {
-                            node_id: node.id,
-                            block_index,
-                        })),
-                );
+            let mut emit = |detail| {
+                warnings.push(StructuredWarning::from(detail).with_source_block(Some(
+                    SourceBlock {
+                        node_id: node.id,
+                        block_index,
+                    },
+                )));
             };
             if long > 0
                 && let Some(sample) = hints.long
             {
                 long -= 1;
-                emit(
-                    format!("Unusually long word “{sample}”. Check for missing spaces."),
-                    WarningDetail::LongWord {
-                        node_id,
-                        block_index,
-                        sample,
-                    },
-                );
+                emit(WarningDetail::LongWord {
+                    node_id,
+                    block_index,
+                    sample,
+                });
             }
             if missing > 0
                 && let Some(sample) = hints.missing
             {
                 missing -= 1;
-                emit(
-                    format!("Possible missing space after punctuation in “{sample}”."),
-                    WarningDetail::MissingSpace {
-                        node_id,
-                        block_index,
-                        sample,
-                    },
-                );
+                emit(WarningDetail::MissingSpace {
+                    node_id,
+                    block_index,
+                    sample,
+                });
             }
         }
     }

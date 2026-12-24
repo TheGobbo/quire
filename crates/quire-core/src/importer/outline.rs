@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::diagnostics::{ImportSplitRule, StructuredWarning};
+use crate::diagnostics::{ImportSplitRule, StructuredWarning, WarningDetail};
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::postprocess::{classify_node, normalize_heading_compare};
 use crate::importer::{ImportError, ImportStructureReason};
@@ -71,8 +71,13 @@ pub fn policy_levels_notice(
         .split_levels()
         .iter()
         .any(|level| !present.contains(level));
-    (lacks_one && !present.is_empty())
-        .then(|| StructuredWarning::import_policy_levels_missing(format, policy, present))
+    (lacks_one && !present.is_empty()).then(|| {
+        StructuredWarning::from(WarningDetail::ImportPolicyLevelsMissing {
+            format,
+            policy,
+            present_levels: present,
+        })
+    })
 }
 
 /// How preamble blocks preceding the first split heading were classified.
@@ -149,6 +154,8 @@ pub struct TocResolution {
 #[derive(Debug, Clone)]
 pub enum OutlineItem {
     Heading {
+        /// From 1, the outermost, as the source counts it. It can pass 6: the subheadings of a
+        /// chapter are counted from that chapter, however deep it is.
         level: u8,
         title: String,
         inlines: Vec<Inline>,
@@ -257,23 +264,28 @@ pub fn emit_structure_decision_warnings(
     warnings: &mut ImportWarningLog,
 ) {
     if decision.untitled_chapters > 0 || decision.untitled_parts > 0 {
-        warnings.push_structured_summary(StructuredWarning::import_untitled_headings(
-            decision.untitled_chapters,
-            decision.untitled_parts,
+        warnings.push_structured_summary(StructuredWarning::from(
+            WarningDetail::ImportUntitledHeadings {
+                untitled_chapters: decision.untitled_chapters,
+                untitled_parts: decision.untitled_parts,
+            },
         ));
     }
-    warnings.push_structured_summary(StructuredWarning::import_structure_summary(
-        format,
-        decision.split_rule,
-        decision.part_count,
-        decision.chapter_count,
+    warnings.push_structured_summary(StructuredWarning::from(
+        WarningDetail::ImportStructureSummary {
+            format,
+            split_rule: decision.split_rule,
+            part_count: decision.part_count,
+            chapter_count: decision.chapter_count,
+        },
     ));
     if let Some(notice) = policy_levels_notice(format, decision.policy, &decision.heading_counts) {
         warnings.push_structured_summary(notice);
     }
     if no_headings {
-        warnings
-            .push_structured_summary(StructuredWarning::import_no_headings_single_chapter(format));
+        warnings.push_structured_summary(StructuredWarning::from(
+            WarningDetail::ImportNoHeadingsSingleChapter { format },
+        ));
     }
 }
 

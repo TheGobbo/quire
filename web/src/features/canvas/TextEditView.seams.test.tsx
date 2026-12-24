@@ -125,6 +125,24 @@ const press = (el: HTMLElement, key: string) =>
     el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
   });
 
+it('offers to retry the selected chapter when neither Spread nor Text could read it', async () => {
+  const { client, state, find, click } = await mount(1);
+  const error = new Error('Chapter unavailable');
+  vi.mocked(client.readChapter).mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+  await act(async () => {
+    state().switchCanvasView('spread');
+    await state().selectNode(2);
+    state().switchCanvasView('edit');
+  });
+  expect(state().activeChapter).toBeNull();
+  expect(state().lastError).toBe(error.message);
+  expect(find('retry-open-chapter')).not.toBeNull();
+  await click('retry-open-chapter');
+  expect(state().activeChapter?.node_id).toBe(2);
+  expect(find('title-slip')!.textContent).toContain('Middle');
+  expect(find('retry-open-chapter')).toBeNull();
+});
+
 it('the top seam names the chapter before, its fringe opens that chapter, and Merge Up follows the core rule', async () => {
   const { find, click, isDisabled, select, state, client } = await mount(2);
   expect(find('seam-top')!.getAttribute('data-seam-kind')).toBe('part');

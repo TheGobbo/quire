@@ -13,11 +13,12 @@ pub use preset::{
     ApplyPresetArgs, CraftPreset, ExportPresetArgs, InspectPresetArgs, MAX_PRESET_JSON_BYTES,
     PRESET_SCHEMA_VERSION, PresetAccentTargets, PresetApplied, PresetAssetRef, PresetDirectionSpec,
     PresetDropCapSpec, PresetExported, PresetImpositionSpec, PresetInspection, PresetKeptSettings,
-    PresetLayoutSpec, PresetPageArtworkFraming, PresetTocConfig,
+    PresetLayoutSpec, PresetPageArtworkFraming, PresetPageOrnament, PresetTocConfig,
 };
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Write};
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
@@ -26,6 +27,7 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
+use crate::importer::postprocess::is_text_scene_break;
 use crate::model::{
     AssetId, Block, Caption, ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId,
     NodeKind, PageDirection, Project, QUIRE_VERSION, SourceWritingMode, TextDirection, Work,
@@ -91,6 +93,9 @@ pub struct ExportManuscriptArgs {
     /// Include illustrations marked `ImagePlacement::Hidden` in manuscript exports (default: `false`).
     #[serde(default)]
     pub include_hidden_images: bool,
+    /// Lay a `.docx` out as the printed book: title, contents, added, divider and end pages, running heads, page numbers and chapter openings. Those extra pages are left out again on import (default: `false`).
+    #[serde(default)]
+    pub include_book_layout: bool,
     /// Optional RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) for package metadata; omitted uses a deterministic core timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -107,6 +112,7 @@ impl ExportManuscriptArgs {
             bundle_images: true,
             include_system_fonts: true,
             include_hidden_images: false,
+            include_book_layout: false,
             modified_utc: None,
         }
     }
@@ -333,6 +339,8 @@ pub(crate) enum ExportBlock<'a> {
         asset_id: &'a AssetId,
         alt: &'a str,
         caption: Option<String>,
+        /// Whether the next block is the paragraph that captions the image.
+        caption_follows: bool,
     },
     Preformatted {
         content: &'a [Inline],
@@ -353,6 +361,27 @@ pub(crate) fn resolve_export_blocks<'a>(
     include_hidden_images: bool,
     hidden_images_omitted: &mut usize,
 ) -> Vec<ExportBlock<'a>> {
+    resolve_export_blocks_with_source(
+        node_id,
+        blocks,
+        image_overrides,
+        include_hidden_images,
+        hidden_images_omitted,
+    )
+    .into_iter()
+    .map(|(_, block)| block)
+    .collect()
+}
+
+/// [`resolve_export_blocks`], each block with the indices in `blocks` that it holds: one, or two
+/// for an image that took in its paired caption.
+pub(crate) fn resolve_export_blocks_with_source<'a>(
+    node_id: NodeId,
+    blocks: &'a [Block],
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    include_hidden_images: bool,
+    hidden_images_omitted: &mut usize,
+) -> Vec<(Range<usize>, ExportBlock<'a>)> {
     resolve_export_blocks_inner(
         node_id,
         &[],
@@ -370,16 +399,20 @@ fn resolve_export_blocks_inner<'a>(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     include_hidden_images: bool,
     hidden_images_omitted: &mut usize,
-) -> Vec<ExportBlock<'a>> {
+) -> Vec<(Range<usize>, ExportBlock<'a>)> {
     let mut out = Vec::with_capacity(blocks.len());
     let mut idx = 0usize;
     while idx < blocks.len() {
+        let one = idx..idx + 1;
         match &blocks[idx] {
             Block::Paragraph { content, align } => {
-                out.push(ExportBlock::Paragraph {
-                    content,
-                    align: *align,
-                });
+                out.push((
+                    one,
+                    ExportBlock::Paragraph {
+                        content,
+                        align: *align,
+                    },
+                ));
                 idx += 1;
             }
             Block::Heading {
@@ -387,15 +420,18 @@ fn resolve_export_blocks_inner<'a>(
                 content,
                 align,
             } => {
-                out.push(ExportBlock::Heading {
-                    level: *level,
-                    content,
-                    align: *align,
-                });
+                out.push((
+                    one,
+                    ExportBlock::Heading {
+                        level: *level,
+                        content,
+                        align: *align,
+                    },
+                ));
                 idx += 1;
             }
             Block::SceneBreak => {
-                out.push(ExportBlock::SceneBreak);
+                out.push((one, ExportBlock::SceneBreak));
                 idx += 1;
             }
             Block::BlockQuote(inner) => {
@@ -411,7 +447,8 @@ fn resolve_export_blocks_inner<'a>(
                     hidden_images_omitted,
                 );
                 if !resolved.is_empty() {
-                    out.push(ExportBlock::BlockQuote(resolved));
+                    let inner = resolved.into_iter().map(|(_, block)| block).collect();
+                    out.push((one, ExportBlock::BlockQuote(inner)));
                 }
                 idx += 1;
             }
@@ -421,16 +458,19 @@ fn resolve_export_blocks_inner<'a>(
                 start,
                 list_style,
             } => {
-                out.push(ExportBlock::List {
-                    ordered: *ordered,
-                    items,
-                    start: *start,
-                    list_style: *list_style,
-                });
+                out.push((
+                    one,
+                    ExportBlock::List {
+                        ordered: *ordered,
+                        items,
+                        start: *start,
+                        list_style: *list_style,
+                    },
+                ));
                 idx += 1;
             }
             Block::Table { headers, rows } => {
-                out.push(ExportBlock::Table { headers, rows });
+                out.push((one, ExportBlock::Table { headers, rows }));
                 idx += 1;
             }
             Block::Preformatted { content, language } => {
@@ -439,7 +479,7 @@ fn resolve_export_blocks_inner<'a>(
                 let language = language
                     .as_deref()
                     .filter(|l| crate::model::code_language_hint(l).as_deref() == Some(*l));
-                out.push(ExportBlock::Preformatted { content, language });
+                out.push((one, ExportBlock::Preformatted { content, language }));
                 idx += 1;
             }
             Block::Image { asset_id, alt, .. } => {
@@ -462,8 +502,9 @@ fn resolve_export_blocks_inner<'a>(
                         Some(s) => s.resolve_caption(source),
                         None => source,
                     };
+                    // Unchanged, a paired caption is written next, as itself.
+                    let caption_follows = matches!(resolved, Some(Caption::Paired(_)));
                     let caption = match resolved {
-                        // Unchanged: the paragraph is written next, as itself.
                         Some(Caption::Paired(_)) => None,
                         other => {
                             consumed_caption = matches!(source, Some(Caption::Paired(_)));
@@ -472,11 +513,16 @@ fn resolve_export_blocks_inner<'a>(
                                 .filter(|s| !s.is_empty())
                         }
                     };
-                    out.push(ExportBlock::Image {
-                        asset_id,
-                        alt,
-                        caption,
-                    });
+                    let held = 1 + usize::from(consumed_caption);
+                    out.push((
+                        idx..idx + held,
+                        ExportBlock::Image {
+                            asset_id,
+                            alt,
+                            caption,
+                            caption_follows,
+                        },
+                    ));
                 }
                 idx += if consumed_caption { 2 } else { 1 };
             }
@@ -618,13 +664,21 @@ pub(crate) fn escape_xml_attr(raw: &str) -> String {
     out
 }
 
-/// Computes plain text of an inline slice (without footnotes).
+/// Computes plain text of an inline slice, with each footnote in brackets.
 pub(crate) fn inlines_plain_text(inlines: &[Inline]) -> String {
     let mut s = String::new();
     for inl in inlines {
         inl.plain_text(&mut s);
     }
     s
+}
+
+/// Whether an importer would take a paragraph with this text for a scene break.
+pub(crate) fn reads_back_as_scene_break(inlines: &[Inline]) -> bool {
+    let mut plain = inlines_plain_text(inlines);
+    // The XML writers leave these characters out.
+    plain.retain(is_valid_xml_char);
+    is_text_scene_break(&plain)
 }
 
 /// Returns `true` when the first visible text run of a list item starts with a bullet glyph
@@ -649,9 +703,11 @@ pub(crate) fn fnv1a_64_update(mut hash: u64, bytes: &[u8]) -> u64 {
 
 pub(crate) const FNV1A_64_OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
 
-/// Resolves whether exported horizontal text flows right-to-left (shared across EPUB and DOCX).
-/// Vertical-rl CJK books progress pages right-to-left (`page-progression-direction="rtl"`) while
-/// keeping inline text progression top-to-bottom (`dir="ltr"` unless `layout.text_direction` is RTL).
+/// Resolves whether exported horizontal text flows right-to-left (shared across EPUB, DOCX and
+/// Markdown). The side of the spine does not say so: a translated manga is bound on the right and
+/// reads left-to-right. Vertical-rl CJK books progress pages right-to-left
+/// (`page-progression-direction="rtl"`) while keeping inline text progression top-to-bottom
+/// (`dir="ltr"` unless `layout.text_direction` is RTL).
 pub(crate) fn is_export_horizontal_rtl(
     work: &Work,
     layout: &LayoutSpec,
@@ -660,10 +716,41 @@ pub(crate) fn is_export_horizontal_rtl(
     let is_vertical_rl = work.source_writing_mode == Some(SourceWritingMode::VerticalRl);
     work.source_writing_mode == Some(SourceWritingMode::HorizontalRtl)
         || layout.text_direction == TextDirection::Rtl
-        || (!is_vertical_rl
-            && (work.source_page_direction == Some(PageDirection::Rtl)
-                || layout.page_direction == PageDirection::Rtl
-                || lang.is_some_and(is_rtl_language)))
+        || (!is_vertical_rl && lang.is_some_and(is_rtl_language))
+}
+
+/// The side of the spine in an exported file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ExportBinding {
+    pub(crate) side: PageDirection,
+    /// Whether the way the text runs already puts the spine there: on the right for vertical-rl and
+    /// horizontal RTL text, else on the left. A file has to name any other side.
+    pub(crate) follows_text: bool,
+}
+
+/// Resolves the side of the spine (shared across EPUB, DOCX and Markdown): the one that the book
+/// prints with. Vertical-rl text whose source names no side is the exception. Quire prints it in
+/// horizontal lines and so starts it on the left, but the file keeps the vertical ones.
+pub(crate) fn export_binding(
+    work: &Work,
+    layout: &LayoutSpec,
+    is_horizontal_rtl: bool,
+) -> ExportBinding {
+    let is_vertical_rl = work.source_writing_mode == Some(SourceWritingMode::VerticalRl);
+    let text_side = if is_vertical_rl || is_horizontal_rtl {
+        PageDirection::Rtl
+    } else {
+        PageDirection::Ltr
+    };
+    let side = if is_vertical_rl && work.source_page_direction.is_none() {
+        text_side
+    } else {
+        layout.page_direction
+    };
+    ExportBinding {
+        side,
+        follows_text: side == text_side,
+    }
 }
 
 /// Charges `len` uncompressed bytes against a running export budget, aborting with
@@ -879,6 +966,7 @@ pub(crate) fn is_already_compressed_mime(mime: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::importer::postprocess::{collapse_title_ws, collapse_ws};
 
     #[test]
     fn bounded_zip_writer_enforces_byte_limit() {
@@ -888,6 +976,51 @@ mod tests {
             .write_stored("overflow.bin", &[1u8; 40])
             .expect_err("must reject bytes exceeding limit");
         assert!(matches!(err, SessionError::ProjectArchiveFull { .. }));
+    }
+
+    /// An importer sees the text that the XML writer wrote, after it collapses the spaces. Some
+    /// importers keep typographic spaces and some do not.
+    #[test]
+    fn a_paragraph_reads_back_as_a_scene_break_when_its_written_text_does() {
+        let mut only_short_once_collapsed = 0;
+        for glyph in ["*", "§", "❦", "—", "a"] {
+            for count in 0..=15 {
+                for gap in [
+                    "",
+                    " ",
+                    "  ",
+                    "\t \t",
+                    "\u{a0}",
+                    "\u{2009}\u{a0}",
+                    "\u{3000}",
+                    "\u{b}",
+                    "\0",
+                    "\u{feff}",
+                ] {
+                    let typed = vec![glyph; count].join(gap);
+                    let written = escape_xml_text(&typed);
+                    let is_break = is_text_scene_break(&collapse_ws(&written));
+                    let with_typed_spaces = is_text_scene_break(&collapse_title_ws(&written));
+                    assert_eq!(with_typed_spaces, is_break, "{typed:?}");
+                    only_short_once_collapsed += usize::from(is_break && typed.len() > 40);
+                    let text = Inline::Text(typed.clone());
+                    for inlines in [vec![text.clone()], vec![Inline::Emphasis(vec![text])]] {
+                        assert_eq!(reads_back_as_scene_break(&inlines), is_break, "{typed:?}");
+                    }
+                }
+            }
+        }
+        assert!(
+            only_short_once_collapsed > 20,
+            "{only_short_once_collapsed}"
+        );
+
+        // A note keeps the line in the book, on both sides.
+        let note = Inline::Footnote(vec![Inline::Text("*".into())]);
+        assert!(!reads_back_as_scene_break(&[
+            Inline::Text("* * *".into()),
+            note
+        ]));
     }
 
     #[test]
