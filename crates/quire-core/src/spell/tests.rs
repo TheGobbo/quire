@@ -1397,21 +1397,241 @@ fn canonical_key_idempotence_paired_caption_skip_af_budget_long_af_and_stem_disa
         .is_err()
     );
 
-    // 1 MiB of spaces inside a .dic entry must complete in strictly linear O(N) time (< 2s).
-    let space_dic = format!("1\nhello{}world\n", " ".repeat(512 * 1024));
+    // 12. Fast-path `word/ 1` alias fan-out + last `FLAG` directive override + sub-64KiB
+    //     quadratic whitespace DoS guard + `ice \tcream/àá` tab termination + untrimmed stems.
+    let mut space_after_slash_dic = String::from("4000\n");
+    for i in 0..4000 {
+        use std::fmt::Write as _;
+        let _ = writeln!(&mut space_after_slash_dic, "word{i}/ 2");
+    }
+    let sas_err = admit_and_parse_dictionary(
+        tab_bomb_aff.as_bytes(),
+        space_after_slash_dic.as_bytes(),
+        "space-after-slash-bomb",
+        "Space After Slash Bomb",
+        None,
+        None,
+        None,
+    )
+    .err()
+    .expect("fast-path `word/ 2` must still resolve AF alias 2 in budget check");
+    assert!(
+        sas_err.to_string().contains("flag memory budget"),
+        "{sas_err}"
+    );
+
+    let second_flag_aff = format!("SET UTF-8\nFLAG num\n{tab_bomb_aff}");
+    let sf_err = admit_and_parse_dictionary(
+        second_flag_aff.as_bytes(),
+        space_after_slash_dic.as_bytes(),
+        "second-flag-bomb",
+        "Second Flag Bomb",
+        None,
+        None,
+        None,
+    )
+    .err()
+    .expect("second FLAG UTF-8 directive overriding FLAG num must enable AF alias budgeting");
+    assert!(
+        sf_err.to_string().contains("flag memory budget"),
+        "{sf_err}"
+    );
+
+    // Sub-65,535-byte line with 65,000 internal spaces would trigger quadratic lookahead inside
+    // `spellbook` if not blocked first; must fail in well under 1 second.
+    let quad_dic = format!("1\nhello{}world\n", " ".repeat(65_000));
     let t0 = std::time::Instant::now();
-    let _ = admit_and_parse_dictionary(
+    let quad_err = admit_and_parse_dictionary(
         b"SET UTF-8\n",
-        space_dic.as_bytes(),
-        "spaces-linear",
-        "Spaces",
+        quad_dic.as_bytes(),
+        "quad-spaces",
+        "Quad Spaces",
         None,
         None,
         None,
+    )
+    .err()
+    .expect("sub-65535-byte quadratic internal whitespace run must be rejected");
+    assert!(
+        quad_err
+            .to_string()
+            .contains("excessive internal whitespace"),
+        "{quad_err}"
     );
     assert!(
-        t0.elapsed().as_secs_f64() < 2.0,
-        "dictionary space scanning must stay strictly linear O(N), took {:?}",
+        t0.elapsed().as_secs_f64() < 1.0,
+        "quadratic whitespace rejection must be O(N), took {:?}",
         t0.elapsed()
+    );
+
+    // Multi-line 4,000-space quadratic payload and alternating ASCII space + NBSP must also fail fast.
+    let mut multi_quad_dic = String::from("10\n");
+    for _ in 0..10 {
+        multi_quad_dic.push_str("hello");
+        multi_quad_dic.push_str(&" ".repeat(4_000));
+        multi_quad_dic.push_str("world\n");
+    }
+    assert!(
+        admit_and_parse_dictionary(
+            b"SET UTF-8\n",
+            multi_quad_dic.as_bytes(),
+            "multi-quad",
+            "Multi Quad",
+            None,
+            None,
+            None,
+        )
+        .is_err()
+    );
+    let alt_ws_dic = format!("1\nhello{}world\n", " \u{00A0}".repeat(15_000));
+    assert!(
+        admit_and_parse_dictionary(
+            b"SET UTF-8\n",
+            alt_ws_dic.as_bytes(),
+            "alt-ws",
+            "Alt WS",
+            None,
+            None,
+            None,
+        )
+        .is_err()
+    );
+
+    // Tab after space terminates the `.dic` entry in `spellbook`, so trailing Latin-1 bytes after
+    // `\t` are NOT flags and must NOT trigger false legacy `FLAG long` rejection.
+    let mut tab_after_space = b"1\nice \tcream/".to_vec();
+    tab_after_space.extend_from_slice(&[0xE0, 0xE1, b'\n']);
+    let (tas_dict, _) = admit_and_parse_dictionary(
+        b"SET ISO8859-1\nFLAG long\n",
+        &tab_after_space,
+        "tab-after-space",
+        "Tab After Space",
+        None,
+        None,
+        None,
+    )
+    .expect("space followed by tab terminates entry identically to spellbook");
+    assert!(tas_dict.check("ice "));
+
+    // Advertised stems differing only by trailing whitespace (`en` vs `en `) round-trip cleanly.
+    let mut ws_stem_zip = Vec::new();
+    {
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut ws_stem_zip));
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("en.aff", opts).unwrap();
+        zw.write_all(b"SET UTF-8\n").unwrap();
+        zw.start_file("en.dic", opts).unwrap();
+        zw.write_all(b"1\nalpha\n").unwrap();
+        zw.start_file("en .aff", opts).unwrap();
+        zw.write_all(b"SET UTF-8\n").unwrap();
+        zw.start_file("en .dic", opts).unwrap();
+        zw.write_all(b"1\nbeta\n").unwrap();
+        zw.finish().unwrap();
+    }
+    let (plain_en, _, ws_stems) = crate::spell::admit_and_parse_dictionary_archive(
+        &ws_stem_zip,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("en"),
+    )
+    .unwrap();
+    assert!(ws_stems.contains(&"en".to_string()) && ws_stems.contains(&"en ".to_string()));
+    assert!(plain_en.check("alpha") && !plain_en.check("beta"));
+    let (spaced_en, _, _) = crate::spell::admit_and_parse_dictionary_archive(
+        &ws_stem_zip,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("en "),
+    )
+    .unwrap();
+    assert!(spaced_en.check("beta") && !spaced_en.check("alpha"));
+
+    // 13. Explicit multi-node scope `[A, B]` where B is excluded and shares a caption override
+    //     with A MUST report `whole_word_replaceable == false`, while single-chapter `[A]` reports `true`.
+    let multi_scope_rep = edge_session
+        .review_words(&WordReviewOptions {
+            scope_node_ids: Some(vec![NodeId(1), NodeId(2)]),
+            ..Default::default()
+        })
+        .unwrap();
+    let multi_etext = multi_scope_rep
+        .groups
+        .iter()
+        .find(|g| g.key == "etext")
+        .expect("etext in Chapter A under explicit [A, B]");
+    assert!(
+        !multi_etext.whole_word_replaceable,
+        "explicit multi-node scope [A, B] containing excluded shared-caption Chapter B must report false"
+    );
+    let single_scope_rep = edge_session
+        .review_words(&WordReviewOptions {
+            scope_node_ids: Some(vec![NodeId(1)]),
+            ..Default::default()
+        })
+        .unwrap();
+    let single_etext = single_scope_rep
+        .groups
+        .iter()
+        .find(|g| g.key == "etext")
+        .expect("etext in Chapter A under single-chapter [A]");
+    assert!(
+        single_etext.whole_word_replaceable,
+        "single-chapter scope [A] splits shared caption safely without mutating excluded B"
+    );
+
+    // 14. 3,000 included chapters with distinct shared `ImageSpec` captions sharing one flagged
+    //     word must complete in strictly O(N) time (precomputed unreviewed caption set).
+    let mut big_tree = Vec::with_capacity(3_000);
+    let mut big_assets = std::collections::BTreeMap::new();
+    let mut big_overrides = std::collections::BTreeMap::new();
+    for i in 0..3_000usize {
+        let aid = AssetId(format!("img_{i}"));
+        big_assets.insert(aid.clone(), crate::model::Asset::new("image/png", vec![1]));
+        big_overrides.insert(
+            aid.clone(),
+            ImageSpec {
+                caption_override: Some("etext".into()),
+                ..Default::default()
+            },
+        );
+        big_tree.push(LiteraryNode {
+            id: NodeId((i + 1) as u32),
+            kind: NodeKind::Chapter,
+            title: format!("Chapter {}", i + 1),
+            blocks: vec![Block::Image {
+                asset_id: aid,
+                alt: String::new(),
+                caption: None,
+            }],
+            children: Vec::new(),
+        });
+    }
+    let mut big_work = Work {
+        tree: big_tree,
+        next_node_id: Some(3_001),
+        ..Default::default()
+    };
+    big_work.assets.items = big_assets;
+    let mut big_session = session_with_work(big_work);
+    big_session
+        .project_mut_preserving_work()
+        .unwrap()
+        .image_overrides = big_overrides;
+    let t_big = std::time::Instant::now();
+    let big_rep = big_session
+        .review_words(&WordReviewOptions::default())
+        .unwrap();
+    assert_eq!(big_rep.total_occurrences, 3_000);
+    assert!(big_rep.groups[0].whole_word_replaceable);
+    assert!(
+        t_big.elapsed().as_secs_f64() < 3.0,
+        "3,000-chapter shared-caption review must stay linear O(N), took {:?}",
+        t_big.elapsed()
     );
 }

@@ -481,6 +481,16 @@ pub const MAX_DICTIONARY_META_BYTES: usize = 64 * 1024;
 /// 16M `u16` flag slots (~32 MiB) keeps >6x headroom while blocking multi-gigabyte `AF` bombs.
 pub const MAX_DICTIONARY_EXPANDED_FLAGS: usize = 16_000_000;
 
+/// Maximum cumulative upstream whitespace-lookahead byte checks allowed across a `.dic` file
+/// before handing input to `spellbook`.
+///
+/// Calibration: `spellbook` scans forward to the next non-whitespace byte after every ASCII space
+/// inside a multi-word `.dic` entry; real starter dictionaries peak at 80-byte lines and single
+/// word spaces (under ~200 KiB of lookahead across 300k entries). Capping worst-case lookahead at
+/// 16 MiB keeps >80x headroom for legitimate multi-word dictionaries while rejecting quadratic
+/// internal-whitespace runs in strictly O(N) time before `spellbook` runs.
+pub const MAX_DICTIONARY_WHITESPACE_SCAN_BYTES: usize = 16 * 1024 * 1024;
+
 /// Maximum UTF-8 byte length kept for one Review Words token/URL lookup key.
 ///
 /// Calibration: real book words and printable URLs stay well under 256 bytes; capping long URLs

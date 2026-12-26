@@ -11,7 +11,7 @@ use crate::edit::{
     ActiveImageCaption, active_image_caption, counted_title, masked_paired_image_at, nodes_in_scope,
 };
 use crate::error::SessionError;
-use crate::model::{AssetId, Block, ImageSpec, Inline, LiteraryNode, NodeId, Work};
+use crate::model::{AssetId, Block, ImagePlacement, ImageSpec, Inline, LiteraryNode, NodeId, Work};
 use crate::policy::{
     MAX_COUNTED_TITLE_BYTES, MAX_WORD_OCCURRENCES_PAGE, MAX_WORD_REVIEW_GROUPS_PAGE,
     MAX_WORD_REVIEW_TOKEN_BYTES,
@@ -1152,100 +1152,89 @@ fn expected_node_match_counts(
     sum
 }
 
-/// Checks whether `asset_id` has an active shared-caption image placement inside any node of
-/// `work` that was NOT reviewed (e.g. an excluded chapter), meaning an unscoped `ReplaceText`
-/// editing that shared `caption_override` would silently mutate an unreviewed excluded placement.
-fn shared_caption_appears_outside_reviewed_nodes(
+/// Collects every `AssetId` that has an active shared `caption_override` placement inside a node
+/// that `ReplaceText` over `scope_node_ids` would touch, but that `review_words` did NOT review
+/// (for example, an excluded chapter inside an unscoped review, an explicit multi-node scope
+/// `[A, B]`, or a parent container `[Part I]`).
+///
+/// Computed once per `review_words` call in O(N) so `is_exact_whole_word_replaceable` checks each
+/// hit in O(1) without rescanning the tree.
+fn collect_unreviewed_shared_caption_assets(
     work: &Work,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    scope_node_ids: Option<&[NodeId]>,
     reviewed_node_ids: &HashSet<NodeId>,
-    asset_id: &AssetId,
-) -> bool {
+) -> HashSet<AssetId> {
+    let mut out = HashSet::new();
+    if !image_overrides
+        .values()
+        .any(|s| s.placement != ImagePlacement::Hidden && s.caption_override.is_some())
+    {
+        return out;
+    }
+    let editor_scope: Option<HashSet<NodeId>> = nodes_in_scope(work, scope_node_ids, false)
+        .ok()
+        .flatten()
+        .map(|ids| ids.into_iter().collect());
     let empty_handled: HashSet<AssetId> = HashSet::new();
+    let mut path = Vec::with_capacity(4);
+
     fn walk_blocks(
         node_id: NodeId,
         blocks: &[Block],
         path: &mut Vec<usize>,
         image_overrides: &BTreeMap<AssetId, ImageSpec>,
         empty_handled: &HashSet<AssetId>,
-        want: &AssetId,
-    ) -> bool {
+        out: &mut HashSet<AssetId>,
+    ) {
         for (i, block) in blocks.iter().enumerate() {
             match block {
                 Block::Image {
                     asset_id, caption, ..
-                } if asset_id == want => {
+                } => {
                     path.push(i);
                     let occ_key = ImageSpec::occurrence_key_path(node_id, path);
-                    let uses_shared = matches!(
+                    if matches!(
                         active_image_caption(
                             asset_id,
                             &occ_key,
                             caption.as_deref(),
                             image_overrides,
-                            empty_handled
+                            empty_handled,
                         ),
                         ActiveImageCaption::Override(_)
-                    );
-                    path.pop();
-                    if uses_shared {
-                        return true;
+                    ) {
+                        out.insert(asset_id.clone());
                     }
+                    path.pop();
                 }
                 Block::BlockQuote(inner) => {
                     path.push(i);
-                    let found =
-                        walk_blocks(node_id, inner, path, image_overrides, empty_handled, want);
+                    walk_blocks(node_id, inner, path, image_overrides, empty_handled, out);
                     path.pop();
-                    if found {
-                        return true;
-                    }
                 }
                 _ => {}
             }
         }
-        false
     }
-    fn walk_nodes(
-        nodes: &[LiteraryNode],
-        image_overrides: &BTreeMap<AssetId, ImageSpec>,
-        reviewed: &HashSet<NodeId>,
-        empty_handled: &HashSet<AssetId>,
-        want: &AssetId,
-    ) -> bool {
-        let mut path = Vec::with_capacity(4);
-        for node in nodes {
-            if !reviewed.contains(&node.id)
-                && walk_blocks(
-                    node.id,
-                    &node.blocks,
-                    &mut path,
-                    image_overrides,
-                    empty_handled,
-                    want,
-                )
-            {
-                return true;
-            }
-            if walk_nodes(
-                &node.children,
+
+    for node in work.reading_order_nodes() {
+        let in_editor_scope = editor_scope
+            .as_ref()
+            .is_none_or(|set| set.contains(&node.id));
+        if in_editor_scope && !reviewed_node_ids.contains(&node.id) {
+            path.clear();
+            walk_blocks(
+                node.id,
+                &node.blocks,
+                &mut path,
                 image_overrides,
-                reviewed,
-                empty_handled,
-                want,
-            ) {
-                return true;
-            }
+                &empty_handled,
+                &mut out,
+            );
         }
-        false
     }
-    walk_nodes(
-        &work.tree,
-        image_overrides,
-        reviewed_node_ids,
-        &empty_handled,
-        asset_id,
-    )
+    out
 }
 
 /// Verifies whether `ReplaceText` with `whole_word: true, case_sensitive: false, include_titles: true`
@@ -1258,7 +1247,7 @@ fn is_exact_whole_word_replaceable(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     scope_node_ids: Option<&[NodeId]>,
     node_refs: &[NodeRef<'_>],
-    reviewed_node_ids: &HashSet<NodeId>,
+    unreviewed_shared_caption_assets: &HashSet<AssetId>,
     segments: &[ScopedSegment],
     skipped_code_blocks: usize,
     group: &GroupAccum,
@@ -1292,16 +1281,11 @@ fn is_exact_whole_word_replaceable(
         {
             return false;
         }
-        // When an unscoped edit would modify a shared `caption_override` that also belongs to an
-        // excluded/unprinted chapter, refuse to certify whole-word replacement regardless of order.
-        if scope_node_ids.is_none()
-            && let Some(ref asset_id) = seg_entry.shared_caption_asset
-            && shared_caption_appears_outside_reviewed_nodes(
-                work,
-                image_overrides,
-                reviewed_node_ids,
-                asset_id,
-            )
+        // When `ReplaceText` over `scope_node_ids` would modify a shared `caption_override` that
+        // also belongs to an unreviewed/excluded chapter in editor scope, refuse to certify
+        // whole-word replacement in O(1).
+        if let Some(ref asset_id) = seg_entry.shared_caption_asset
+            && unreviewed_shared_caption_assets.contains(asset_id)
         {
             return false;
         }
@@ -1560,6 +1544,12 @@ pub fn review_words(
     // Snippets, Hunspell suggestions, and `whole_word_replaceable` editor checks run ONLY for
     // the visible paginated slice so large books stay linear and fast.
     let reviewed_node_ids: HashSet<NodeId> = node_refs.iter().map(|n| n.id).collect();
+    let unreviewed_shared_caption_assets = collect_unreviewed_shared_caption_assets(
+        work,
+        image_overrides,
+        dedup_scope.as_deref(),
+        &reviewed_node_ids,
+    );
     let page_groups = all_groups
         .into_iter()
         .skip(offset)
@@ -1583,7 +1573,7 @@ pub fn review_words(
                 image_overrides,
                 dedup_scope.as_deref(),
                 &node_refs,
-                &reviewed_node_ids,
+                &unreviewed_shared_caption_assets,
                 &segments,
                 skipped_code_blocks,
                 &g,

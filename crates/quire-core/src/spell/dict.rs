@@ -15,7 +15,7 @@ use crate::policy::{
     MAX_ACCEPTED_WORD_BYTES, MAX_DICTIONARY_AFF_BYTES, MAX_DICTIONARY_ARCHIVE_BYTES,
     MAX_DICTIONARY_ARCHIVE_ENTRIES, MAX_DICTIONARY_DIC_BYTES, MAX_DICTIONARY_EXPANDED_FLAGS,
     MAX_DICTIONARY_LICENSE_BYTES, MAX_DICTIONARY_META_BYTES, MAX_DICTIONARY_NAME_BYTES,
-    MAX_DICTIONARY_SOURCE_BYTES, MAX_WORD_REVIEW_TOKEN_BYTES,
+    MAX_DICTIONARY_SOURCE_BYTES, MAX_DICTIONARY_WHITESPACE_SCAN_BYTES, MAX_WORD_REVIEW_TOKEN_BYTES,
 };
 use crate::sha256::{Sha256Hasher, format_sha256_hex};
 
@@ -275,7 +275,23 @@ fn detect_declared_encoding(aff_raw: &[u8]) -> Option<String> {
     None
 }
 
-fn detect_declared_flag_mode(aff: &str) -> Option<String> {
+/// Parses one recognized `FLAG` mode token identically to `spellbook::aff::FlagType::from_str`.
+fn parse_flag_mode_token(mode: &str) -> Option<&'static str> {
+    if mode.eq_ignore_ascii_case("utf-8") {
+        Some("utf-8")
+    } else if mode.eq_ignore_ascii_case("long") {
+        Some("long")
+    } else if mode.eq_ignore_ascii_case("num") {
+        Some("num")
+    } else {
+        None
+    }
+}
+
+/// Returns the LAST recognized `FLAG` mode declared in `aff` (matching `spellbook`, which updates
+/// `cx.flag_type` on every `FLAG` directive).
+fn detect_declared_flag_mode(aff: &str) -> Option<&'static str> {
+    let mut last = None;
     for line in aff.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -284,11 +300,27 @@ fn detect_declared_flag_mode(aff: &str) -> Option<String> {
         let mut parts = trimmed.split_whitespace();
         if let (Some(cmd), Some(mode)) = (parts.next(), parts.next())
             && cmd.eq_ignore_ascii_case("FLAG")
+            && let Some(parsed) = parse_flag_mode_token(mode)
         {
-            return Some(mode.to_ascii_lowercase());
+            last = Some(parsed);
         }
     }
-    None
+    last
+}
+
+/// Returns `true` if ANY `FLAG long` directive appears in `aff`.
+fn aff_declares_long_flag(aff: &str) -> bool {
+    aff.lines().any(|line| {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return false;
+        }
+        let mut parts = trimmed.split_whitespace();
+        matches!(
+            (parts.next(), parts.next()),
+            (Some(cmd), Some(mode)) if cmd.eq_ignore_ascii_case("FLAG") && mode.eq_ignore_ascii_case("long")
+        )
+    })
 }
 
 /// Checks whether a legacy 8-bit `FLAG long` dictionary uses non-ASCII characters anywhere in
@@ -354,7 +386,7 @@ fn has_non_ascii_long_flags(aff: &str, dic: &str) -> bool {
         }
     }
     for line in dic.lines() {
-        if let Some(flags) = extract_dic_flag_str(line)
+        if let (Some(flags), _) = extract_dic_flag_str_and_ws_work(line)
             && !flags.is_ascii()
         {
             return true;
@@ -363,17 +395,41 @@ fn has_non_ascii_long_flags(aff: &str, dic: &str) -> bool {
     false
 }
 
-/// Extracts the raw flag slice from one `.dic` entry line in strictly O(N) time using the exact
-/// same rules as `spellbook-0.4.2`: trims outer whitespace first, supports multi-word entries
-/// (`ice cream/àá`, `two words/1`), escaped slashes (`\/`), tab termination, and morphological
-/// field boundaries (`<space><lowercase><lowercase>:`), ignoring a leading `/` at byte 0.
-fn extract_dic_flag_str(raw_line: &str) -> Option<&str> {
+/// Extracts the raw flag slice from one `.dic` entry line AND an exact O(N) upper bound on
+/// `spellbook-0.4.2`'s internal whitespace-lookahead byte work for that line.
+///
+/// Mirrors `spellbook-0.4.2/src/aff/parser.rs::parse_dic_line`:
+/// - trims outer whitespace and skips comment lines starting with `/` (length > 1);
+/// - fast path (`/` before any `\`, `' '`, or `'\t'`, with `idx != 0`): takes
+///   `split_whitespace().next()` after `'/'` so `word/ 1` resolves alias `1`;
+/// - slow path (contains `' '`, `\`, or leading `/`): terminates at `'\t'` (even after `' '`),
+///   stops at morphological tags (`<space><ws*><lowercase><lowercase>:`), and takes non-whitespace
+///   chars immediately after an unescaped `'/'`.
+fn extract_dic_flag_str_and_ws_work(raw_line: &str) -> (Option<&str>, usize) {
     let line = raw_line.trim();
-    if line.is_empty() {
-        return None;
+    if line.is_empty() || (line.starts_with('/') && line.len() > 1) {
+        return (None, 0);
     }
+    let Some(first_idx) = line.find(['/', '\\', ' ', '\t']) else {
+        return (None, 0);
+    };
+    let first_byte = line.as_bytes()[first_idx];
+    if first_byte == b'/' && first_idx != 0 {
+        let flagset = line[first_idx + 1..]
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        return ((!flagset.is_empty()).then_some(flagset), 0);
+    }
+    if first_byte == b'\t' {
+        return (None, 0);
+    }
+
+    let tail = &line[first_idx..];
+    let mut ws_scan_bytes: usize = 0;
+    let mut cached_ws_run_end: usize = 0;
     let mut escaped = false;
-    let mut iter = line.char_indices().peekable();
+    let mut iter = tail.char_indices().peekable();
     while let Some((idx, ch)) = iter.next() {
         match ch {
             '/' if escaped => {
@@ -381,25 +437,40 @@ fn extract_dic_flag_str(raw_line: &str) -> Option<&str> {
                 continue;
             }
             '/' if idx != 0 => {
-                let rest = &line[idx + 1..];
+                let rest = &tail[idx + 1..];
                 let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
                 let flags = &rest[..end];
-                return (!flags.is_empty()).then_some(flags);
+                return ((!flags.is_empty()).then_some(flags), ws_scan_bytes);
             }
-            '\t' => return None,
+            '\t' => return (None, ws_scan_bytes),
             ' ' => {
-                // Consume all consecutive whitespace in one O(N) pass before checking the next
-                // non-whitespace token for a morphological tag (`xx:`).
-                while iter.peek().is_some_and(|&(_, c)| c.is_whitespace()) {
+                // Consume ONLY consecutive ASCII spaces (`' '`) so a following `'\t'` still
+                // terminates the entry on the next iteration identically to `spellbook`.
+                let run_start = idx;
+                let mut ascii_spaces: usize = 1;
+                while iter.peek().is_some_and(|&(_, c)| c == ' ') {
                     iter.next();
+                    ascii_spaces += 1;
                 }
-                if let Some(&(next_pos, _)) = iter.peek() {
-                    let mut look = line[next_pos..].chars();
+                let after_spaces = iter.peek().map_or(tail.len(), |&(p, _)| p);
+                if run_start >= cached_ws_run_end {
+                    let rel = tail[after_spaces..]
+                        .find(|c: char| !c.is_whitespace())
+                        .unwrap_or(tail.len() - after_spaces);
+                    cached_ws_run_end = after_spaces + rel;
+                }
+                // Each `' '` inside this whitespace run scans at most up to `cached_ws_run_end`
+                // in `spellbook`'s `input[idx + 1..].find(|c| !c.is_whitespace())`.
+                ws_scan_bytes = ws_scan_bytes.saturating_add(
+                    ascii_spaces.saturating_mul(cached_ws_run_end.saturating_sub(run_start)),
+                );
+                if cached_ws_run_end < tail.len() {
+                    let mut look = tail[cached_ws_run_end..].chars();
                     if look.next().is_some_and(char::is_lowercase)
                         && look.next().is_some_and(char::is_lowercase)
                         && look.next() == Some(':')
                     {
-                        return None;
+                        return (None, ws_scan_bytes);
                     }
                 }
                 escaped = false;
@@ -409,7 +480,7 @@ fn extract_dic_flag_str(raw_line: &str) -> Option<&str> {
         }
         escaped = ch == '\\';
     }
-    None
+    (None, ws_scan_bytes)
 }
 
 fn count_raw_flags(flag_mode: Option<&str>, flags: &str) -> usize {
@@ -419,18 +490,33 @@ fn count_raw_flags(flag_mode: Option<&str>, flags: &str) -> usize {
     match flag_mode {
         Some("num") => flags.split(',').filter(|p| !p.is_empty()).count(),
         Some("long") => flags.len().div_ceil(2),
-        Some("utf-8") => flags.chars().count(),
+        Some("utf-8") => flags.encode_utf16().count(),
         _ => flags.len(),
     }
 }
 
+fn resolve_flag_len(flag_mode: Option<&str>, af_lens: &[usize], raw_flags: &str) -> usize {
+    if !af_lens.is_empty()
+        && flag_mode != Some("num")
+        && let Ok(idx) = raw_flags.parse::<u16>()
+        && let idx = usize::from(idx)
+        && idx >= 1
+        && idx <= af_lens.len()
+    {
+        return af_lens[idx - 1];
+    }
+    count_raw_flags(flag_mode, raw_flags)
+}
+
 /// Bounds total expanded flag storage (including `AF` flag-alias fan-out across `.dic` entries,
-/// multi-word stems, and `PFX`/`SFX` continuation flags) BEFORE calling `spellbook::Dictionary::new`,
-/// preventing multi-gigabyte memory amplification from small crafted dictionaries.
+/// multi-word stems, and `PFX`/`SFX` continuation flags) and cumulative `.dic` whitespace
+/// lookahead BEFORE calling `spellbook::Dictionary::new`, tracking sequential `FLAG` updates
+/// identically to `spellbook`.
 fn validate_hunspell_flag_budget(aff_utf8: &str, dic_utf8: &str) -> Result<(), SessionError> {
-    let flag_mode = detect_declared_flag_mode(aff_utf8);
+    let mut flag_mode: Option<&'static str> = None;
     let mut af_lens: Vec<usize> = Vec::new();
     let mut af_remaining: usize = 0;
+    let mut total_flags: usize = 0;
 
     for line in aff_utf8.lines() {
         let trimmed = line.trim();
@@ -441,50 +527,40 @@ fn validate_hunspell_flag_budget(aff_utf8: &str, dic_utf8: &str) -> Result<(), S
         let Some(cmd) = parts.next() else {
             continue;
         };
-        if cmd.eq_ignore_ascii_case("AF")
+        if cmd.eq_ignore_ascii_case("FLAG")
+            && let Some(mode) = parts.next()
+            && let Some(parsed) = parse_flag_mode_token(mode)
+        {
+            flag_mode = Some(parsed);
+        } else if cmd.eq_ignore_ascii_case("AF")
             && let Some(val) = parts.next()
         {
-            // Match `spellbook`: each `AF <N>` header starts another block appended onto `af_lens`.
+            // Match `spellbook`: each `AF <N>` header starts another block appended onto `af_lens`,
+            // parsed under the `flag_mode` active at that point in `.aff`.
             if af_remaining == 0 {
                 if let Ok(n) = val.parse::<usize>() {
                     af_remaining = n;
                     af_lens.reserve(n.min(4096));
                 }
             } else {
-                af_lens.push(count_raw_flags(flag_mode.as_deref(), val));
+                let len = count_raw_flags(flag_mode, val);
+                af_lens.push(len);
+                total_flags = total_flags.saturating_add(len);
+                if total_flags > MAX_DICTIONARY_EXPANDED_FLAGS {
+                    return Err(SessionError::InvalidInput(
+                        "Hunspell dictionary exceeds expanded flag memory budget".into(),
+                    ));
+                }
                 af_remaining -= 1;
             }
-        }
-    }
-
-    // Matches `spellbook::aff::parser::decode_flagset`: `FLAG num` bypasses `AF` alias lookup.
-    let uses_af_aliases = !af_lens.is_empty() && flag_mode.as_deref() != Some("num");
-    let resolve_len = |raw_flags: &str| -> usize {
-        if uses_af_aliases
-            && let Ok(idx) = raw_flags.parse::<usize>()
-            && idx >= 1
-            && idx <= af_lens.len()
-        {
-            return af_lens[idx - 1];
-        }
-        count_raw_flags(flag_mode.as_deref(), raw_flags)
-    };
-
-    let mut total_flags: usize = af_lens.iter().copied().sum();
-    for line in aff_utf8.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let Some(cmd) = parts.next() else {
-            continue;
-        };
-        if (cmd.eq_ignore_ascii_case("PFX") || cmd.eq_ignore_ascii_case("SFX"))
+        } else if (cmd.eq_ignore_ascii_case("PFX") || cmd.eq_ignore_ascii_case("SFX"))
             && let Some(add_tok) = parts.nth(2)
-            && let Some(slash) = find_unescaped_slash(add_tok)
+            && let Some((_, raw_flags)) = add_tok.split_once('/')
         {
-            total_flags = total_flags.saturating_add(resolve_len(&add_tok[slash + 1..]));
+            // Match `spellbook`: `split_word_and_flagset_naive` splits on first `/` and resolves
+            // against the `flag_mode` and `af_lens` active at this line.
+            total_flags =
+                total_flags.saturating_add(resolve_flag_len(flag_mode, &af_lens, raw_flags));
             if total_flags > MAX_DICTIONARY_EXPANDED_FLAGS {
                 return Err(SessionError::InvalidInput(
                     "Hunspell dictionary exceeds expanded flag memory budget".into(),
@@ -493,9 +569,26 @@ fn validate_hunspell_flag_budget(aff_utf8: &str, dic_utf8: &str) -> Result<(), S
         }
     }
 
-    for line in dic_utf8.lines() {
-        if let Some(flags) = extract_dic_flag_str(line) {
-            total_flags = total_flags.saturating_add(resolve_len(flags));
+    let mut total_ws_scan_bytes: usize = 0;
+    for raw_line in dic_utf8.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || (line.starts_with('/') && line.len() > 1) {
+            continue;
+        }
+        if line.len() > u16::MAX as usize {
+            return Err(SessionError::InvalidInput(
+                "Hunspell dictionary entry exceeds 65,535-byte limit".into(),
+            ));
+        }
+        let (flags_opt, ws_scan) = extract_dic_flag_str_and_ws_work(line);
+        total_ws_scan_bytes = total_ws_scan_bytes.saturating_add(ws_scan);
+        if total_ws_scan_bytes > MAX_DICTIONARY_WHITESPACE_SCAN_BYTES {
+            return Err(SessionError::InvalidInput(
+                "Hunspell dictionary contains excessive internal whitespace".into(),
+            ));
+        }
+        if let Some(flags) = flags_opt {
+            total_flags = total_flags.saturating_add(resolve_flag_len(flag_mode, &af_lens, flags));
             if total_flags > MAX_DICTIONARY_EXPANDED_FLAGS {
                 return Err(SessionError::InvalidInput(
                     "Hunspell dictionary exceeds expanded flag memory budget".into(),
@@ -639,7 +732,7 @@ pub fn decode_hunspell_pair(
         aff_norm
     } else {
         let flag_mode = detect_declared_flag_mode(&aff_norm);
-        if flag_mode.as_deref() == Some("long") && has_non_ascii_long_flags(&aff_norm, &dic_utf8) {
+        if aff_declares_long_flag(&aff_norm) && has_non_ascii_long_flags(&aff_norm, &dic_utf8) {
             return Err(SessionError::InvalidInput(
                 "dictionary uses non-ASCII FLAG long flags in a legacy encoding, which is not supported; convert the dictionary to UTF-8 or FLAG num".into(),
             ));
@@ -806,26 +899,34 @@ pub fn extract_dictionary_from_zip(
 
     let available_stems: Vec<String> = pairs.iter().map(|(s, _, _)| s.clone()).collect();
     let chosen = if let Some(want) = preferred_stem {
-        // Match against the exact advertised stems FIRST (without stripping `./` or `dictionaries/`)
-        // so `./en/index` and `dictionaries/en/index` always select their own pair unambiguously.
-        let want_exact = want.trim().replace('\\', "/").to_ascii_lowercase();
+        // Match against the exact advertised stems FIRST (without trimming whitespace or
+        // stripping `./` / `dictionaries/`) so stems like `en` and `en ` or `./en/index` and
+        // `dictionaries/en/index` always round-trip unambiguously.
+        let want_raw = want.replace('\\', "/").to_ascii_lowercase();
         let exact = pairs
             .iter()
-            .find(|(s, _, _)| s.to_ascii_lowercase() == want_exact)
+            .find(|(s, _, _)| s.to_ascii_lowercase() == want_raw)
             .cloned();
         let fallback = if exact.is_none() {
-            let want_trimmed = want_exact.trim_start_matches("./");
-            let want_stripped = if strip_dicts_prefix {
-                want_trimmed
-                    .strip_prefix("dictionaries/")
-                    .unwrap_or(want_trimmed)
-            } else {
-                want_trimmed
-            };
-            pairs
+            let want_trimmed = want_raw.trim();
+            let trimmed_match = pairs
                 .iter()
-                .find(|(s, _, _)| s.to_ascii_lowercase() == want_stripped)
-                .cloned()
+                .find(|(s, _, _)| s.to_ascii_lowercase() == want_trimmed)
+                .cloned();
+            trimmed_match.or_else(|| {
+                let want_no_dot = want_trimmed.trim_start_matches("./");
+                let want_stripped = if strip_dicts_prefix {
+                    want_no_dot
+                        .strip_prefix("dictionaries/")
+                        .unwrap_or(want_no_dot)
+                } else {
+                    want_no_dot
+                };
+                pairs
+                    .iter()
+                    .find(|(s, _, _)| s.to_ascii_lowercase() == want_stripped)
+                    .cloned()
+            })
         } else {
             None
         };

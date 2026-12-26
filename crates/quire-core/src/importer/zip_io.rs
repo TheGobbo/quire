@@ -142,13 +142,24 @@ fn locate_zip_central_directory<R: Read + Seek + ?Sized>(
                 let cd_offset_32 =
                     u32::from_le_bytes([tail[i + 16], tail[i + 17], tail[i + 18], tail[i + 19]]);
 
-                // Match `zip 9.8.2`: when a valid ZIP64 locator + EOCD64 record precedes the
-                // EOCD, take ALL central-directory fields together from EOCD64; otherwise require
-                // non-sentinel legacy single-disk fields.
+                // Match `zip 9.8.2` (`Zip32CentralDirectoryEnd::may_be_zip64` +
+                // `find_central_directory_end`): ONLY consult a preceding ZIP64 locator + EOCD64
+                // when at least one legacy EOCD field carries a ZIP64 sentinel (`u16::MAX` or
+                // `u32::MAX`). When a valid EOCD64 is found, take ALL central-directory fields
+                // together from EOCD64; otherwise require single-disk legacy fields.
+                let legacy_has_sentinel =
+                    entries_16 == u16::MAX || cd_size_32 == u32::MAX || cd_offset_32 == u32::MAX;
                 let mut z64_fields: Option<(u64, u64, u64)> = None;
-                if let Some(loc) = i.checked_sub(20)
+                if legacy_has_sentinel
+                    && let Some(loc) = i.checked_sub(20)
                     && tail.get(loc..loc + 4) == Some(b"PK\x06\x07")
                 {
+                    let loc_disk = u32::from_le_bytes([
+                        tail[loc + 4],
+                        tail[loc + 5],
+                        tail[loc + 6],
+                        tail[loc + 7],
+                    ]);
                     let z64_off = u64::from_le_bytes([
                         tail[loc + 8],
                         tail[loc + 9],
@@ -159,12 +170,23 @@ fn locate_zip_central_directory<R: Read + Seek + ?Sized>(
                         tail[loc + 14],
                         tail[loc + 15],
                     ]);
+                    let loc_total_disks = u32::from_le_bytes([
+                        tail[loc + 16],
+                        tail[loc + 17],
+                        tail[loc + 18],
+                        tail[loc + 19],
+                    ]);
+                    let loc_abs = tail_start + loc as u64;
                     let mut z64 = [0u8; 56];
-                    if z64_off.checked_add(56).is_some_and(|e| e <= file_len)
+                    if loc_total_disks <= 1
+                        && z64_off.checked_add(56).is_some_and(|e| e <= loc_abs)
                         && reader.seek(SeekFrom::Start(z64_off)).is_ok()
                         && reader.read_exact(&mut z64).is_ok()
                         && &z64[..4] == b"PK\x06\x06"
                     {
+                        let z64_record_size = u64::from_le_bytes([
+                            z64[4], z64[5], z64[6], z64[7], z64[8], z64[9], z64[10], z64[11],
+                        ]);
                         let z64_disk = u32::from_le_bytes([z64[16], z64[17], z64[18], z64[19]]);
                         let z64_disk_cd = u32::from_le_bytes([z64[20], z64[21], z64[22], z64[23]]);
                         let z64_entries_disk = u64::from_le_bytes([
@@ -179,20 +201,18 @@ fn locate_zip_central_directory<R: Read + Seek + ?Sized>(
                         let z64_cd_off = u64::from_le_bytes([
                             z64[48], z64[49], z64[50], z64[51], z64[52], z64[53], z64[54], z64[55],
                         ]);
-                        if z64_disk == 0 && z64_disk_cd == 0 && z64_entries_disk <= z64_entries {
+                        if z64_record_size.checked_add(12) == Some(loc_abs - z64_off)
+                            && z64_disk == 0
+                            && z64_disk_cd == loc_disk
+                            && z64_entries_disk == z64_entries
+                        {
                             z64_fields = Some((z64_entries, z64_cd_size, z64_cd_off));
                         }
                     }
                 }
-                let legacy_has_sentinel =
-                    entries_16 == u16::MAX || cd_size_32 == u32::MAX || cd_offset_32 == u32::MAX;
                 let parsed_eocd = if let Some(fields) = z64_fields {
                     Some(fields)
-                } else if !legacy_has_sentinel
-                    && disk_number == 0
-                    && disk_with_cd == 0
-                    && entries_on_disk == entries_16
-                {
+                } else if disk_number == 0 && disk_with_cd == 0 && entries_on_disk == entries_16 {
                     Some((
                         u64::from(entries_16),
                         u64::from(cd_size_32),
@@ -1824,6 +1844,18 @@ mod tests {
             sniff_zip_container(&raw),
             Ok(ZipContainerKind::Epub),
             "non-sentinel standard EOCD must ignore unrequested ZIP64 locator"
+        );
+
+        // With a ZIP64 sentinel (`entries_16 == u16::MAX`), the same valid ZIP64 locator + EOCD64
+        // MUST be consulted and enforce the declared entry count before opening ZipArchive.
+        let mut sentinel_raw = raw.clone();
+        let eocd_start = sentinel_raw.len() - eocd_tail.len();
+        sentinel_raw[eocd_start + 8..eocd_start + 10].copy_from_slice(&u16::MAX.to_le_bytes());
+        sentinel_raw[eocd_start + 10..eocd_start + 12].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert_eq!(
+            sniff_zip_container(&sentinel_raw),
+            Err(ZipSniffError::TooManyEntries(999_999)),
+            "sentinel EOCD must enforce ZIP64 central-directory entry count"
         );
     }
 
