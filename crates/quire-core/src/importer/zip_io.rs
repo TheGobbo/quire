@@ -21,8 +21,9 @@ use crate::policy::{MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES};
 pub use crate::policy::MAX_IMPORT_ZIP_ENTRIES;
 
 /// Maximum trailing window scanned for a ZIP End-of-Central-Directory (EOCD) record,
-/// matching `zip 9.8.2` (`22`-byte fixed EOCD header + `65,536`-byte lookback window).
-const MAX_EOCD_SCAN_BYTES: usize = 22 + 65_536;
+/// matching `zip 9.8.2`'s 64-bit `min_eocd_position` lookback (`size_of::<Zip32CentralDirectoryEnd>()`
+/// (32) + `size_of::<Magic>()` (4) + `65_536` = `65_572`, also covering `wasm32`'s `65_564`).
+const MAX_EOCD_SCAN_BYTES: usize = 36 + 65_536;
 
 /// Classification of a ZIP container derived strictly from central-directory headers
 /// (and an uncompressed stored `mimetype` entry when present) with zero payload decompression.
@@ -2111,34 +2112,63 @@ mod tests {
             "invalid EOCD64 after parsed PK\\x06\\x07 must skip cleanly without falling back to ZIP32"
         );
 
-        // Differential check 7 (non-abutting EOCD fallback cloak): valid 300-entry ZIP ending with
-        // EOCD1, followed by one 47-byte decoy CDFH, 1 padding byte, and non-abutting EOCD2
-        // declaring entries=2 (so `open_zip_archive` would fall back to EOCD1 on header failure).
-        // Preflight and sniffer MUST reject immediately as Malformed.
+        // Differential check 7 (non-abutting EOCD fallback cloak at 65,565 bytes back):
+        // valid 300-entry ZIP ending with EOCD1, followed by 65,472 zero bytes, a 48-byte CDFH
+        // carrying a truncated extra field `[0x01, 0x00]`, 1 padding byte, and non-abutting EOCD2
+        // declaring entries=1, cd_size=48. EOCD1 sits at `file_len - 65_565` (inside `zip 9.8.2`'s
+        // 65,572-byte 64-bit lookback). Preflight and sniffer MUST reject via `has_earlier_eocd_sig`.
         let mut cloak = big_bytes.clone();
+        cloak.extend(std::iter::repeat_n(0u8, 65_472));
         let decoy_cd_off = cloak.len() as u32;
-        let mut decoy_cdfh = [0u8; 47];
+        let mut decoy_cdfh = [0u8; 48];
         decoy_cdfh[0..4].copy_from_slice(b"PK\x01\x02");
-        decoy_cdfh[28..30].copy_from_slice(&1u16.to_le_bytes()); // name_len = 1
-        decoy_cdfh[46] = b'a';
+        decoy_cdfh[30..32].copy_from_slice(&2u16.to_le_bytes()); // extra_len = 2
+        decoy_cdfh[46..48].copy_from_slice(&[0x01, 0x00]); // truncated ZIP64 extra field
         cloak.extend_from_slice(&decoy_cdfh);
         cloak.push(0x00); // 1 padding byte makes EOCD2 non-abutting!
         let mut eocd2 = [0u8; 22];
         eocd2[0..4].copy_from_slice(b"PK\x05\x06");
-        eocd2[8..10].copy_from_slice(&2u16.to_le_bytes());
-        eocd2[10..12].copy_from_slice(&2u16.to_le_bytes());
+        eocd2[8..10].copy_from_slice(&1u16.to_le_bytes());
+        eocd2[10..12].copy_from_slice(&1u16.to_le_bytes());
         eocd2[12..16].copy_from_slice(&(decoy_cdfh.len() as u32).to_le_bytes());
         eocd2[16..20].copy_from_slice(&decoy_cd_off.to_le_bytes());
         cloak.extend_from_slice(&eocd2);
         assert_eq!(
             preflight_zip_entries(&cloak, 256),
             Err(ZipSniffError::Malformed),
-            "non-abutting decoy EOCD over an earlier EOCD must be rejected immediately"
+            "non-abutting decoy EOCD over an earlier EOCD within 65,572 B must be rejected"
         );
         assert_eq!(
             sniff_zip_container(&cloak),
             Err(ZipSniffError::Malformed),
-            "sniffer must reject non-abutting decoy EOCD over an earlier EOCD"
+            "sniffer must reject non-abutting decoy EOCD over an earlier EOCD within 65,572 B"
+        );
+
+        // Differential check 8 (`entry_count != declared_entries` on a single-EOCD archive):
+        // one 94-byte CDFH (`name_len = 48`) paired with an abutting EOCD declaring 2 entries.
+        let mut mismatch = b"PK\x03\x04".to_vec();
+        let mm_cd_off = mismatch.len() as u32;
+        let mut cdfh_94 = [0u8; 94];
+        cdfh_94[0..4].copy_from_slice(b"PK\x01\x02");
+        cdfh_94[28..30].copy_from_slice(&48u16.to_le_bytes()); // name_len = 48 -> 46 + 48 = 94
+        cdfh_94[46..94].fill(b'a');
+        mismatch.extend_from_slice(&cdfh_94);
+        let mut mm_eocd = [0u8; 22];
+        mm_eocd[0..4].copy_from_slice(b"PK\x05\x06");
+        mm_eocd[8..10].copy_from_slice(&2u16.to_le_bytes());
+        mm_eocd[10..12].copy_from_slice(&2u16.to_le_bytes());
+        mm_eocd[12..16].copy_from_slice(&94u32.to_le_bytes());
+        mm_eocd[16..20].copy_from_slice(&mm_cd_off.to_le_bytes());
+        mismatch.extend_from_slice(&mm_eocd);
+        assert_eq!(
+            preflight_zip_entries(&mismatch, 256),
+            Err(ZipSniffError::Malformed),
+            "CD with 1 physical entry when EOCD declares 2 must be rejected"
+        );
+        assert_eq!(
+            sniff_zip_container(&mismatch),
+            Err(ZipSniffError::Malformed),
+            "sniffer must reject CD with fewer entries than declared"
         );
     }
 
