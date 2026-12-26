@@ -57,11 +57,11 @@ impl QuireSession {
             .and_then(|v| work.language_for(&v.layout))
             .or_else(|| work.effective_language())
             .map(str::to_string);
-        let printed_node_ids: std::collections::BTreeSet<NodeId> = project
-            .volumes
-            .iter()
-            .flat_map(|v| v.node_ids.iter().copied())
-            .collect();
+        let mut printed_node_ids: std::collections::BTreeSet<NodeId> =
+            project.included_leaf_set(work).into_iter().collect();
+        for v in &project.volumes {
+            printed_node_ids.extend(v.node_ids.iter().copied());
+        }
         review_words(
             work,
             &project.image_overrides,
@@ -91,11 +91,11 @@ impl QuireSession {
             return Err(SessionError::UnsupportedForPdf("list_word_occurrences"));
         }
         let work = project.work().ok_or(SessionError::NoProject)?;
-        let printed_node_ids: std::collections::BTreeSet<NodeId> = project
-            .volumes
-            .iter()
-            .flat_map(|v| v.node_ids.iter().copied())
-            .collect();
+        let mut printed_node_ids: std::collections::BTreeSet<NodeId> =
+            project.included_leaf_set(work).into_iter().collect();
+        for v in &project.volumes {
+            printed_node_ids.extend(v.node_ids.iter().copied());
+        }
         list_word_occurrences(
             work,
             &project.image_overrides,

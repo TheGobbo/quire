@@ -1290,4 +1290,128 @@ fn canonical_key_idempotence_paired_caption_skip_af_budget_long_af_and_stem_disa
         })
         .unwrap();
     assert_eq!(rep_scope.total_groups, edge_rep.total_groups);
+
+    // 9. Reversed shared-caption order (Chapter A included, Chapter B excluded) STILL reports
+    //    `whole_word_replaceable == false` for unscoped review!
+    edge_session
+        .execute(CoreCommand::SetNodesExcluded(
+            crate::command::SetNodesExcludedArgs {
+                node_ids: vec![NodeId(1)],
+                excluded: false,
+                expected_state_version: None,
+            },
+        ))
+        .unwrap();
+    edge_session
+        .execute(CoreCommand::SetNodesExcluded(
+            crate::command::SetNodesExcludedArgs {
+                node_ids: vec![NodeId(2)],
+                excluded: true,
+                expected_state_version: None,
+            },
+        ))
+        .unwrap();
+    let rev_rep = edge_session
+        .review_words(&WordReviewOptions::default())
+        .unwrap();
+    let rev_etext = rev_rep
+        .groups
+        .iter()
+        .find(|g| g.key == "etext")
+        .expect("etext in Chapter A");
+    assert!(
+        !rev_etext.whole_word_replaceable,
+        "shared caption present in excluded Chapter B must make unscoped whole_word_replaceable false"
+    );
+
+    // 10. Empty container Part in `volumes[0].node_ids = [1]` expands to printed child Chapter 2!
+    let mut part_work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Part,
+            title: "Part I".into(),
+            blocks: Vec::new(),
+            children: vec![LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![para("Found pgdp inside a child chapter.")],
+                children: Vec::new(),
+            }],
+        }],
+        ..Default::default()
+    };
+    part_work.next_node_id = Some(3);
+    let mut part_proj = Project::from_work(part_work);
+    part_proj.volumes[0].node_ids = vec![NodeId(1)];
+    let part_archive = crate::archive::export_project_archive(&part_proj).unwrap();
+    let mut part_session = QuireSession::new();
+    part_session.load_project_archive(&part_archive).unwrap();
+    let part_rep = part_session
+        .review_words(&WordReviewOptions::default())
+        .unwrap();
+    assert!(
+        part_rep.groups.iter().any(|g| g.key == "pgdp"),
+        "unscoped review must expand empty container node IDs into printed descendants: {:?}",
+        part_rep.groups
+    );
+
+    // 11. Leading tab indentation on multi-word `AF` alias bomb + second `AF` block + 1 MiB spaces O(N)!
+    let mut tab_bomb_aff = String::from("SET UTF-8\nFLAG UTF-8\nAF 1\nAF A\nAF 1\nAF ");
+    for i in 0u32..4096 {
+        tab_bomb_aff.push(char::from_u32(0x4E00 + i).unwrap());
+    }
+    tab_bomb_aff.push('\n');
+    let mut tab_bomb_dic = String::from("4000\n");
+    for i in 0..4000 {
+        use std::fmt::Write as _;
+        let _ = writeln!(&mut tab_bomb_dic, "\ttwo words{i}/2");
+    }
+    assert!(
+        admit_and_parse_dictionary(
+            tab_bomb_aff.as_bytes(),
+            tab_bomb_dic.as_bytes(),
+            "tab-af-bomb",
+            "Tab AF Bomb",
+            None,
+            None,
+            None,
+        )
+        .is_err(),
+        "leading-tab entries referencing second AF table must be caught by flag budget"
+    );
+
+    // Leading tab on legacy Latin-1 `FLAG long` multi-word entry must also be rejected!
+    let mut tab_multi = b"1\n\tice cream/".to_vec();
+    tab_multi.extend_from_slice(&[0xE0, 0xE1, b'\n']);
+    assert!(
+        admit_and_parse_dictionary(
+            b"SET ISO8859-1\nFLAG long\n",
+            &tab_multi,
+            "tab-multi-long",
+            "Tab Multi Long",
+            None,
+            None,
+            None,
+        )
+        .is_err()
+    );
+
+    // 1 MiB of spaces inside a .dic entry must complete in strictly linear O(N) time (< 2s).
+    let space_dic = format!("1\nhello{}world\n", " ".repeat(512 * 1024));
+    let t0 = std::time::Instant::now();
+    let _ = admit_and_parse_dictionary(
+        b"SET UTF-8\n",
+        space_dic.as_bytes(),
+        "spaces-linear",
+        "Spaces",
+        None,
+        None,
+        None,
+    );
+    assert!(
+        t0.elapsed().as_secs_f64() < 2.0,
+        "dictionary space scanning must stay strictly linear O(N), took {:?}",
+        t0.elapsed()
+    );
 }

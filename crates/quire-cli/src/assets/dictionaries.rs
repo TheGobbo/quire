@@ -13,6 +13,7 @@ use quire_core::policy::{
 use quire_core::spell::{
     DictionaryInfo, LoadedDictionary, admit_and_parse_dictionary,
     admit_and_parse_dictionary_archive, reload_normalized_dictionary, validate_dictionary_id,
+    verify_dictionary_digest,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,14 +47,34 @@ fn sha_stem(sha256: &str) -> Result<&str, SessionError> {
     Ok(&sha256[..16])
 }
 
-fn is_safe_owned_filename(name: &str, ext: &str) -> bool {
+fn is_safe_owned_filename(name: &str, expected_sha_stem: &str, ext: &str) -> bool {
+    let prefix = format!("quire-{expected_sha_stem}-");
     !name.is_empty()
         && name.len() <= 64
-        && name.starts_with("quire-")
+        && name.starts_with(&prefix)
         && name.ends_with(ext)
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+}
+
+/// Cryptographically verifies that `(aff_path, dic_path)` still hold the exact Quire-committed
+/// bytes recorded in `stored.info.sha256` before any destructive unlink, guaranteeing corrupt or
+/// tampered metadata can never cause Quire to delete a user's unrelated file.
+fn verify_owned_pair_bytes(dir: &Path, stored: &StoredDictMeta) -> bool {
+    let aff_path = dir.join(&stored.aff_file);
+    let dic_path = dir.join(&stored.dic_file);
+    let Ok(aff_bytes) = read_bounded_file(&aff_path, MAX_DICTIONARY_AFF_BYTES, "dictionary .aff")
+    else {
+        return false;
+    };
+    let Ok(dic_bytes) = read_bounded_file(&dic_path, MAX_DICTIONARY_DIC_BYTES, "dictionary .dic")
+    else {
+        return false;
+    };
+    aff_bytes.len() == stored.info.aff_bytes
+        && dic_bytes.len() == stored.info.dic_bytes
+        && verify_dictionary_digest(&stored.info.sha256, &aff_bytes, &dic_bytes)
 }
 
 fn read_bounded_file(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, SessionError> {
@@ -203,8 +224,9 @@ impl DictionaryStore {
                 "stored dictionary metadata id does not match directory".into(),
             ));
         }
-        if !is_safe_owned_filename(&stored.aff_file, ".aff")
-            || !is_safe_owned_filename(&stored.dic_file, ".dic")
+        let expected_stem = sha_stem(&stored.info.sha256)?;
+        if !is_safe_owned_filename(&stored.aff_file, expected_stem, ".aff")
+            || !is_safe_owned_filename(&stored.dic_file, expected_stem, ".dic")
         {
             return Err(SessionError::InvalidInput(
                 "corrupt dictionary metadata filenames".into(),
@@ -353,6 +375,11 @@ impl DictionaryStore {
                         "directory '{canonical}' already exists and is not a Quire dictionary"
                     ))
                 })?;
+                if !verify_owned_pair_bytes(&dir, &prev) {
+                    return Err(SessionError::InvalidInput(format!(
+                        "directory '{canonical}' has corrupted dictionary files; refusing to overwrite or delete unverified files"
+                    )));
+                }
                 Some((dir.join(&prev.aff_file), dir.join(&prev.dic_file)))
             }
         } else {
@@ -474,21 +501,25 @@ impl DictionaryStore {
                 "refusing to delete directory '{canonical}' without valid Quire dictionary metadata"
             ))
         })?;
+        let pair_verified = verify_owned_pair_bytes(&dir, &stored);
         let aff_path = dir.join(&stored.aff_file);
         let dic_path = dir.join(&stored.dic_file);
         let meta_path = dir.join("meta.json");
 
-        // Unpublish `meta.json` first, then unlink ONLY the exact owned generation files.
+        // Unpublish `meta.json` first, then unlink owned generation files ONLY when their content
+        // digest matched `meta.json` (never deleting an unrelated file named by corrupt metadata).
         if is_regular_non_symlink_file(&meta_path) {
             fs::remove_file(&meta_path).map_err(|e| {
                 SessionError::InvalidInput(format!("failed to remove dictionary metadata: {e}"))
             })?;
         }
-        if is_regular_non_symlink_file(&aff_path) {
-            let _ = fs::remove_file(&aff_path);
-        }
-        if is_regular_non_symlink_file(&dic_path) {
-            let _ = fs::remove_file(&dic_path);
+        if pair_verified {
+            if is_regular_non_symlink_file(&aff_path) {
+                let _ = fs::remove_file(&aff_path);
+            }
+            if is_regular_non_symlink_file(&dic_path) {
+                let _ = fs::remove_file(&dic_path);
+            }
         }
         let _ = fs::remove_dir(&dir);
         Ok(true)
@@ -596,7 +627,8 @@ mod tests {
             "reinstalling A must never overwrite an unowned file at A's previous path"
         );
 
-        // Tampering with the active owned .dic file fails integrity check on reload.
+        // Tampering with the active owned .dic file fails integrity check on reload,
+        // refuses reinstall without deleting the tampered file, and preserves it!
         let meta_active: StoredDictMeta =
             serde_json::from_slice(&fs::read(existing.join("meta.json")).unwrap()).unwrap();
         let active_dic = existing.join(&meta_active.dic_file);
@@ -606,6 +638,21 @@ mod tests {
             store.load("en-us").is_err(),
             "tampered dic must fail reload"
         );
+        assert!(
+            store
+                .install_pair(
+                    "en-US",
+                    "Overwrite",
+                    None,
+                    None,
+                    None,
+                    b"SET UTF-8\n",
+                    b"1\nhi\n"
+                )
+                .is_err(),
+            "reinstall must refuse when existing stored files fail digest ownership verification"
+        );
+        assert_eq!(fs::read(&active_dic).unwrap(), b"1\ntampered\n");
         fs::write(&active_dic, orig_dic).unwrap();
 
         // Remove unlinks only owned files and leaves restored personal copy untouched.

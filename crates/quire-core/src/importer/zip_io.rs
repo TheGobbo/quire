@@ -141,63 +141,68 @@ fn locate_zip_central_directory<R: Read + Seek + ?Sized>(
                     u32::from_le_bytes([tail[i + 12], tail[i + 13], tail[i + 14], tail[i + 15]]);
                 let cd_offset_32 =
                     u32::from_le_bytes([tail[i + 16], tail[i + 17], tail[i + 18], tail[i + 19]]);
-                let mut total_entries = u64::from(entries_16);
-                let mut cd_size = u64::from(cd_size_32);
-                let mut cd_offset = u64::from(cd_offset_32);
-                let entries_z64 = entries_16 == u16::MAX;
-                let size_z64 = cd_size_32 == u32::MAX;
-                let off_z64 = cd_offset_32 == u32::MAX;
-                let mut ok = if entries_z64 || size_z64 || off_z64 {
-                    false
-                } else {
-                    // Match `zip` reader's single-disk validation so trailing fake EOCD records
-                    // inside archive comments with non-zero disk fields are skipped by both.
-                    disk_number == 0 && disk_with_cd == 0 && entries_on_disk == entries_16
-                };
-                if entries_z64 || size_z64 || off_z64 {
-                    ok = false;
-                    if let Some(loc) = i.checked_sub(20)
-                        && tail.get(loc..loc + 4) == Some(b"PK\x06\x07")
+
+                // Match `zip 9.8.2`: when a valid ZIP64 locator + EOCD64 record precedes the
+                // EOCD, take ALL central-directory fields together from EOCD64; otherwise require
+                // non-sentinel legacy single-disk fields.
+                let mut z64_fields: Option<(u64, u64, u64)> = None;
+                if let Some(loc) = i.checked_sub(20)
+                    && tail.get(loc..loc + 4) == Some(b"PK\x06\x07")
+                {
+                    let z64_off = u64::from_le_bytes([
+                        tail[loc + 8],
+                        tail[loc + 9],
+                        tail[loc + 10],
+                        tail[loc + 11],
+                        tail[loc + 12],
+                        tail[loc + 13],
+                        tail[loc + 14],
+                        tail[loc + 15],
+                    ]);
+                    let mut z64 = [0u8; 56];
+                    if z64_off.checked_add(56).is_some_and(|e| e <= file_len)
+                        && reader.seek(SeekFrom::Start(z64_off)).is_ok()
+                        && reader.read_exact(&mut z64).is_ok()
+                        && &z64[..4] == b"PK\x06\x06"
                     {
-                        let z64_off = u64::from_le_bytes([
-                            tail[loc + 8],
-                            tail[loc + 9],
-                            tail[loc + 10],
-                            tail[loc + 11],
-                            tail[loc + 12],
-                            tail[loc + 13],
-                            tail[loc + 14],
-                            tail[loc + 15],
+                        let z64_disk = u32::from_le_bytes([z64[16], z64[17], z64[18], z64[19]]);
+                        let z64_disk_cd = u32::from_le_bytes([z64[20], z64[21], z64[22], z64[23]]);
+                        let z64_entries_disk = u64::from_le_bytes([
+                            z64[24], z64[25], z64[26], z64[27], z64[28], z64[29], z64[30], z64[31],
                         ]);
-                        let mut z64 = [0u8; 56];
-                        if z64_off.checked_add(56).is_some_and(|e| e <= file_len)
-                            && reader.seek(SeekFrom::Start(z64_off)).is_ok()
-                            && reader.read_exact(&mut z64).is_ok()
-                            && &z64[..4] == b"PK\x06\x06"
-                        {
-                            if entries_z64 {
-                                total_entries = u64::from_le_bytes([
-                                    z64[32], z64[33], z64[34], z64[35], z64[36], z64[37], z64[38],
-                                    z64[39],
-                                ]);
-                            }
-                            if size_z64 {
-                                cd_size = u64::from_le_bytes([
-                                    z64[40], z64[41], z64[42], z64[43], z64[44], z64[45], z64[46],
-                                    z64[47],
-                                ]);
-                            }
-                            if off_z64 {
-                                cd_offset = u64::from_le_bytes([
-                                    z64[48], z64[49], z64[50], z64[51], z64[52], z64[53], z64[54],
-                                    z64[55],
-                                ]);
-                            }
-                            ok = true;
+                        let z64_entries = u64::from_le_bytes([
+                            z64[32], z64[33], z64[34], z64[35], z64[36], z64[37], z64[38], z64[39],
+                        ]);
+                        let z64_cd_size = u64::from_le_bytes([
+                            z64[40], z64[41], z64[42], z64[43], z64[44], z64[45], z64[46], z64[47],
+                        ]);
+                        let z64_cd_off = u64::from_le_bytes([
+                            z64[48], z64[49], z64[50], z64[51], z64[52], z64[53], z64[54], z64[55],
+                        ]);
+                        if z64_disk == 0 && z64_disk_cd == 0 && z64_entries_disk <= z64_entries {
+                            z64_fields = Some((z64_entries, z64_cd_size, z64_cd_off));
                         }
                     }
                 }
-                if ok {
+                let legacy_has_sentinel =
+                    entries_16 == u16::MAX || cd_size_32 == u32::MAX || cd_offset_32 == u32::MAX;
+                let parsed_eocd = if let Some(fields) = z64_fields {
+                    Some(fields)
+                } else if !legacy_has_sentinel
+                    && disk_number == 0
+                    && disk_with_cd == 0
+                    && entries_on_disk == entries_16
+                {
+                    Some((
+                        u64::from(entries_16),
+                        u64::from(cd_size_32),
+                        u64::from(cd_offset_32),
+                    ))
+                } else {
+                    None
+                };
+
+                if let Some((total_entries, cd_size, cd_offset)) = parsed_eocd {
                     if total_entries > max_entries as u64 {
                         return Err(ZipSniffError::TooManyEntries(total_entries));
                     }

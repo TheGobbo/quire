@@ -454,6 +454,7 @@ struct ScopedSegment {
     node_idx: usize,
     block_index: Option<usize>,
     text: String,
+    shared_caption_asset: Option<AssetId>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -468,12 +469,13 @@ fn collect_block_prose(
     out: &mut Vec<ScopedSegment>,
     skipped_code_blocks: &mut usize,
 ) {
-    let mut push_seg = |text: String| {
+    let mut push_seg = |text: String, shared_caption_asset: Option<AssetId>| {
         if !text.trim().is_empty() {
             out.push(ScopedSegment {
                 node_idx,
                 block_index: Some(top_block_index),
                 text,
+                shared_caption_asset,
             });
         }
     };
@@ -482,9 +484,9 @@ fn collect_block_prose(
             let mut text = String::new();
             let mut notes = Vec::new();
             extract_prose_from_inlines(content, &mut text, &mut notes);
-            push_seg(text);
+            push_seg(text, None);
             for note in notes {
-                push_seg(note);
+                push_seg(note, None);
             }
         }
         Block::BlockQuote(inner) => {
@@ -512,9 +514,9 @@ fn collect_block_prose(
                 let mut text = String::new();
                 let mut notes = Vec::new();
                 extract_prose_from_inlines(item, &mut text, &mut notes);
-                push_seg(text);
+                push_seg(text, None);
                 for note in notes {
-                    push_seg(note);
+                    push_seg(note, None);
                 }
             }
         }
@@ -523,9 +525,9 @@ fn collect_block_prose(
                 let mut text = String::new();
                 let mut notes = Vec::new();
                 extract_prose_from_inlines(cell, &mut text, &mut notes);
-                push_seg(text);
+                push_seg(text, None);
                 for note in notes {
-                    push_seg(note);
+                    push_seg(note, None);
                 }
             }
         }
@@ -542,11 +544,11 @@ fn collect_block_prose(
             );
             match active {
                 ActiveImageCaption::OccurrenceOverride(text) | ActiveImageCaption::Source(text) => {
-                    push_seg(text.to_string());
+                    push_seg(text.to_string(), None);
                 }
                 ActiveImageCaption::Override(text) => {
                     handled_overrides.insert(asset_id.clone());
-                    push_seg(text.to_string());
+                    push_seg(text.to_string(), Some(asset_id.clone()));
                 }
                 ActiveImageCaption::Hidden | ActiveImageCaption::None => {}
             }
@@ -584,6 +586,7 @@ fn collect_scoped_segments<'a>(
                 node_idx,
                 block_index: None,
                 text: node.title.clone(),
+                shared_caption_asset: None,
             });
         }
         for (bidx, block) in node.blocks.iter().enumerate() {
@@ -1149,15 +1152,113 @@ fn expected_node_match_counts(
     sum
 }
 
+/// Checks whether `asset_id` has an active shared-caption image placement inside any node of
+/// `work` that was NOT reviewed (e.g. an excluded chapter), meaning an unscoped `ReplaceText`
+/// editing that shared `caption_override` would silently mutate an unreviewed excluded placement.
+fn shared_caption_appears_outside_reviewed_nodes(
+    work: &Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    reviewed_node_ids: &HashSet<NodeId>,
+    asset_id: &AssetId,
+) -> bool {
+    let empty_handled: HashSet<AssetId> = HashSet::new();
+    fn walk_blocks(
+        node_id: NodeId,
+        blocks: &[Block],
+        path: &mut Vec<usize>,
+        image_overrides: &BTreeMap<AssetId, ImageSpec>,
+        empty_handled: &HashSet<AssetId>,
+        want: &AssetId,
+    ) -> bool {
+        for (i, block) in blocks.iter().enumerate() {
+            match block {
+                Block::Image {
+                    asset_id, caption, ..
+                } if asset_id == want => {
+                    path.push(i);
+                    let occ_key = ImageSpec::occurrence_key_path(node_id, path);
+                    let uses_shared = matches!(
+                        active_image_caption(
+                            asset_id,
+                            &occ_key,
+                            caption.as_deref(),
+                            image_overrides,
+                            empty_handled
+                        ),
+                        ActiveImageCaption::Override(_)
+                    );
+                    path.pop();
+                    if uses_shared {
+                        return true;
+                    }
+                }
+                Block::BlockQuote(inner) => {
+                    path.push(i);
+                    let found =
+                        walk_blocks(node_id, inner, path, image_overrides, empty_handled, want);
+                    path.pop();
+                    if found {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+    fn walk_nodes(
+        nodes: &[LiteraryNode],
+        image_overrides: &BTreeMap<AssetId, ImageSpec>,
+        reviewed: &HashSet<NodeId>,
+        empty_handled: &HashSet<AssetId>,
+        want: &AssetId,
+    ) -> bool {
+        let mut path = Vec::with_capacity(4);
+        for node in nodes {
+            if !reviewed.contains(&node.id)
+                && walk_blocks(
+                    node.id,
+                    &node.blocks,
+                    &mut path,
+                    image_overrides,
+                    empty_handled,
+                    want,
+                )
+            {
+                return true;
+            }
+            if walk_nodes(
+                &node.children,
+                image_overrides,
+                reviewed,
+                empty_handled,
+                want,
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+    walk_nodes(
+        &work.tree,
+        image_overrides,
+        reviewed_node_ids,
+        &empty_handled,
+        asset_id,
+    )
+}
+
 /// Verifies whether `ReplaceText` with `whole_word: true, case_sensitive: false, include_titles: true`
 /// over the caller's exact `scope_node_ids` matches this group's exact occurrences (same total,
-/// same chapters/nodes, zero preformatted matches) and nothing else.
+/// same chapters/nodes, zero preformatted matches, zero unreviewed shared-caption placements)
+/// and nothing else.
 #[allow(clippy::too_many_arguments)]
 fn is_exact_whole_word_replaceable(
     work: &Work,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     scope_node_ids: Option<&[NodeId]>,
     node_refs: &[NodeRef<'_>],
+    reviewed_node_ids: &HashSet<NodeId>,
     segments: &[ScopedSegment],
     skipped_code_blocks: usize,
     group: &GroupAccum,
@@ -1188,6 +1289,19 @@ fn is_exact_whole_word_replaceable(
             .chars()
             .flat_map(editor_search_lowercase)
             .eq(display_folded.iter().copied())
+        {
+            return false;
+        }
+        // When an unscoped edit would modify a shared `caption_override` that also belongs to an
+        // excluded/unprinted chapter, refuse to certify whole-word replacement regardless of order.
+        if scope_node_ids.is_none()
+            && let Some(ref asset_id) = seg_entry.shared_caption_asset
+            && shared_caption_appears_outside_reviewed_nodes(
+                work,
+                image_overrides,
+                reviewed_node_ids,
+                asset_id,
+            )
         {
             return false;
         }
@@ -1445,6 +1559,7 @@ pub fn review_words(
 
     // Snippets, Hunspell suggestions, and `whole_word_replaceable` editor checks run ONLY for
     // the visible paginated slice so large books stay linear and fast.
+    let reviewed_node_ids: HashSet<NodeId> = node_refs.iter().map(|n| n.id).collect();
     let page_groups = all_groups
         .into_iter()
         .skip(offset)
@@ -1468,6 +1583,7 @@ pub fn review_words(
                 image_overrides,
                 dedup_scope.as_deref(),
                 &node_refs,
+                &reviewed_node_ids,
                 &segments,
                 skipped_code_blocks,
                 &g,

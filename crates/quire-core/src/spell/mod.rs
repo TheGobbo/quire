@@ -15,7 +15,7 @@ pub use dict::{
     admit_and_parse_dictionary, admit_and_parse_dictionary_archive, canonical_bounded_key,
     canonical_word_key, decode_hunspell_pair, extract_dictionary_from_zip,
     infer_language_tag_from_stem, normalize_accepted_word, reload_normalized_dictionary,
-    validate_dictionary_id,
+    validate_dictionary_id, verify_dictionary_digest,
 };
 pub use review::{
     WordOccurrenceItem, WordOccurrencesReport, WordReviewCategory, WordReviewGroup,

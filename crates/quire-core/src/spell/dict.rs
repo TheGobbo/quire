@@ -363,13 +363,18 @@ fn has_non_ascii_long_flags(aff: &str, dic: &str) -> bool {
     false
 }
 
-/// Extracts the raw flag slice from one `.dic` entry line using the exact same rules as
-/// `spellbook-0.4.2`'s dictionary parser: supports multi-word entries containing spaces
+/// Extracts the raw flag slice from one `.dic` entry line in strictly O(N) time using the exact
+/// same rules as `spellbook-0.4.2`: trims outer whitespace first, supports multi-word entries
 /// (`ice cream/àá`, `two words/1`), escaped slashes (`\/`), tab termination, and morphological
 /// field boundaries (`<space><lowercase><lowercase>:`), ignoring a leading `/` at byte 0.
-fn extract_dic_flag_str(line: &str) -> Option<&str> {
+fn extract_dic_flag_str(raw_line: &str) -> Option<&str> {
+    let line = raw_line.trim();
+    if line.is_empty() {
+        return None;
+    }
     let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
+    let mut iter = line.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
         match ch {
             '/' if escaped => {
                 escaped = false;
@@ -383,18 +388,22 @@ fn extract_dic_flag_str(line: &str) -> Option<&str> {
             }
             '\t' => return None,
             ' ' => {
-                let separates_morph = line[idx + 1..]
-                    .find(|c: char| !c.is_whitespace())
-                    .map(|rel| idx + 1 + rel)
-                    .is_some_and(|pos| {
-                        let mut it = line[pos..].chars();
-                        it.next().is_some_and(char::is_lowercase)
-                            && it.next().is_some_and(char::is_lowercase)
-                            && it.next() == Some(':')
-                    });
-                if separates_morph {
-                    return None;
+                // Consume all consecutive whitespace in one O(N) pass before checking the next
+                // non-whitespace token for a morphological tag (`xx:`).
+                while iter.peek().is_some_and(|&(_, c)| c.is_whitespace()) {
+                    iter.next();
                 }
+                if let Some(&(next_pos, _)) = iter.peek() {
+                    let mut look = line[next_pos..].chars();
+                    if look.next().is_some_and(char::is_lowercase)
+                        && look.next().is_some_and(char::is_lowercase)
+                        && look.next() == Some(':')
+                    {
+                        return None;
+                    }
+                }
+                escaped = false;
+                continue;
             }
             _ => {}
         }
@@ -435,12 +444,13 @@ fn validate_hunspell_flag_budget(aff_utf8: &str, dic_utf8: &str) -> Result<(), S
         if cmd.eq_ignore_ascii_case("AF")
             && let Some(val) = parts.next()
         {
-            if af_remaining == 0 && af_lens.is_empty() {
+            // Match `spellbook`: each `AF <N>` header starts another block appended onto `af_lens`.
+            if af_remaining == 0 {
                 if let Ok(n) = val.parse::<usize>() {
                     af_remaining = n;
                     af_lens.reserve(n.min(4096));
                 }
-            } else if af_remaining > 0 {
+            } else {
                 af_lens.push(count_raw_flags(flag_mode.as_deref(), val));
                 af_remaining -= 1;
             }
@@ -796,26 +806,26 @@ pub fn extract_dictionary_from_zip(
 
     let available_stems: Vec<String> = pairs.iter().map(|(s, _, _)| s.clone()).collect();
     let chosen = if let Some(want) = preferred_stem {
-        let want_norm = want
-            .trim()
-            .replace('\\', "/")
-            .trim_start_matches("./")
-            .to_ascii_lowercase();
-        // Match against the exact advertised stems FIRST so nested stems such as
-        // `dictionaries/en/index` are never double-stripped onto `en/index`.
+        // Match against the exact advertised stems FIRST (without stripping `./` or `dictionaries/`)
+        // so `./en/index` and `dictionaries/en/index` always select their own pair unambiguously.
+        let want_exact = want.trim().replace('\\', "/").to_ascii_lowercase();
         let exact = pairs
             .iter()
-            .find(|(s, _, _)| s.to_ascii_lowercase() == want_norm)
+            .find(|(s, _, _)| s.to_ascii_lowercase() == want_exact)
             .cloned();
-        let fallback = if exact.is_none() && strip_dicts_prefix {
-            want_norm
-                .strip_prefix("dictionaries/")
-                .and_then(|stripped| {
-                    pairs
-                        .iter()
-                        .find(|(s, _, _)| s.to_ascii_lowercase() == stripped)
-                        .cloned()
-                })
+        let fallback = if exact.is_none() {
+            let want_trimmed = want_exact.trim_start_matches("./");
+            let want_stripped = if strip_dicts_prefix {
+                want_trimmed
+                    .strip_prefix("dictionaries/")
+                    .unwrap_or(want_trimmed)
+            } else {
+                want_trimmed
+            };
+            pairs
+                .iter()
+                .find(|(s, _, _)| s.to_ascii_lowercase() == want_stripped)
+                .cloned()
         } else {
             None
         };
@@ -996,6 +1006,16 @@ pub fn admit_and_parse_dictionary(
     Ok((loaded, files))
 }
 
+/// Verifies that normalized UTF-8 `.aff` and `.dic` bytes match `expected_sha256` using the
+/// single core content-digest formula.
+pub fn verify_dictionary_digest(expected_sha256: &str, aff_utf8: &[u8], dic_utf8: &[u8]) -> bool {
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(aff_utf8);
+    hasher.update(&[0]);
+    hasher.update(dic_utf8);
+    format_sha256_hex(&hasher.finalize()) == expected_sha256
+}
+
 /// Reloads and verifies an already-normalized dictionary from Local Library or IndexedDB while
 /// preserving its stored `DictionaryInfo` (including original declared `encoding` such as
 /// `ISO8859-1`) so warm session cache equality holds identically across runtimes.
@@ -1036,12 +1056,7 @@ pub fn reload_normalized_dictionary(
     let dic_str = std::str::from_utf8(dic_utf8)
         .map_err(|_| SessionError::InvalidInput("stored .dic is not valid UTF-8".into()))?;
 
-    let mut hasher = Sha256Hasher::new();
-    hasher.update(aff_utf8);
-    hasher.update(&[0]);
-    hasher.update(dic_utf8);
-    let actual_sha = format_sha256_hex(&hasher.finalize());
-    if actual_sha != info.sha256 {
+    if !verify_dictionary_digest(&info.sha256, aff_utf8, dic_utf8) {
         return Err(SessionError::InvalidInput(format!(
             "stored dictionary '{}' failed integrity check",
             info.id
