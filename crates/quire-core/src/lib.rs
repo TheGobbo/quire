@@ -16,6 +16,7 @@ pub mod policy;
 pub mod replace_plan;
 pub mod session;
 pub mod sha256;
+pub mod spell;
 pub mod structure;
 mod svg_images;
 #[cfg(any(test, feature = "testkit"))]

@@ -212,9 +212,13 @@ multi-alternative writeup (or this list grows past ~15 entries), graduate it to
   both Browser WASM and Local Native runs locally (`make e2e`), not in PR CI. *Revisit when:*
   CI runner budget covers dual-runtime browser + WASM builds without slowing PR feedback.
 - **`DA-07` Mechanism, not bundled content packs (`L1` vs `L8`):** Quire ships only a minimal
-  open-source book font set and zero curated ornament or extra font packs so
-  `quire_wasm_bg.wasm` stays safely below the `24.50 MiB` budget (`25 MiB` Cloudflare Pages
-  limit). *Revisit when:* WASM asset loading moves to optional on-demand fetches.
+  open-source book font set and zero curated ornament, extra font, or spellcheck dictionary packs
+  inside `quire_wasm_bg.wasm` or the native executable so `quire_wasm_bg.wasm` stays safely below
+  the `24.50 MiB` budget (`25 MiB` Cloudflare Pages limit). Optional Hunspell starter dictionaries
+  are hosted separately as on-demand static files under `/dictionaries/` (never precached on visit,
+  excluded from native embedding, verified by SHA-256 on explicit user click, and cached locally
+  for offline use alongside user-uploaded `.aff`/`.dic`/`.oxt` dictionaries in Library).
+  *Revisit when:* WASM font loading also moves to optional on-demand fetches.
 - **`DA-08` Loopback-only local server (`L2`, `L5`):** `quire serve` binds only canonical loopback
   addresses (`127.0.0.1` / `::1`) with no built-in LAN listener or bearer-token auth layer. Remote
   access goes through an encrypted SSH tunnel (`ssh -L 7420:127.0.0.1:7420 user@host`) or a USB

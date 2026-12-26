@@ -613,6 +613,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "foldhash"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
 name = "font-types"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1516,6 +1522,7 @@ dependencies = [
  "base64",
  "comemo",
  "data-url",
+ "encoding_rs",
  "flate2",
  "hypher",
  "image",
@@ -1529,6 +1536,7 @@ dependencies = [
  "serde",
  "serde_json",
  "skrifa",
+ "spellbook",
  "thiserror",
  "ts-rs",
  "ttf-parser",
@@ -1537,6 +1545,7 @@ dependencies = [
  "typst-pdf",
  "typst-svg",
  "unicode-normalization",
+ "unicode-segmentation",
  "zip",
 ]
 
@@ -2015,6 +2024,16 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+
+[[package]]
+name = "spellbook"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
+dependencies = [
+ "foldhash",
+ "hashbrown",
+]
 
 [[package]]
 name = "stable_deref_trait"

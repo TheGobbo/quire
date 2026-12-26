@@ -102,6 +102,8 @@ struct ExportManifest<'a> {
     excluded_node_ids: &'a BTreeSet<NodeId>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     excluded_chapter_anchors: &'a BTreeMap<NodeId, NodeId>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    accepted_words: &'a BTreeSet<String>,
 }
 
 /// Count with the same serializer as export. A single writer type keeps the
@@ -189,6 +191,7 @@ impl<'a> ExportManifest<'a> {
             image_overrides: &project.image_overrides,
             excluded_node_ids: &exclusions.ids,
             excluded_chapter_anchors: &exclusions.anchors,
+            accepted_words: &project.accepted_words,
         }
     }
 }
@@ -375,6 +378,8 @@ struct ImportManifest {
     excluded_node_ids: BTreeSet<NodeId>,
     #[serde(default)]
     excluded_chapter_anchors: BTreeMap<NodeId, NodeId>,
+    #[serde(default)]
+    accepted_words: BTreeSet<String>,
     /// Written by releases up to 2026.12.20 to restore a merged chapter's kind on a later
     /// split. Undo now restores exact kinds, so the stored value is read and discarded.
     #[serde(default, rename = "merged_heading_kinds")]
@@ -826,6 +831,21 @@ pub(crate) fn import_project_archive_from_reader<R: Read + Seek>(
         }
     };
 
+    if manifest.accepted_words.len() > crate::policy::MAX_ACCEPTED_WORDS {
+        return Err(SpecError::Settings(format!(
+            "accepted_words exceeds maximum of {} entries (got {})",
+            crate::policy::MAX_ACCEPTED_WORDS,
+            manifest.accepted_words.len()
+        ))
+        .into());
+    }
+    let mut accepted_words = BTreeSet::new();
+    for raw in manifest.accepted_words {
+        let normalized = crate::spell::normalize_accepted_word(&raw)
+            .map_err(|err| SpecError::Settings(format!("invalid accepted_words entry: {err}")))?;
+        accepted_words.insert(normalized);
+    }
+
     let mut project = Project {
         version: manifest.version,
         source,
@@ -833,6 +853,7 @@ pub(crate) fn import_project_archive_from_reader<R: Read + Seek>(
         custom_assets: manifest.custom_assets,
         custom_fonts: manifest.custom_fonts,
         image_overrides: manifest.image_overrides,
+        accepted_words,
     };
     for spec in project.image_overrides.values() {
         if spec.occurrence_caption_overrides.len() > crate::model::MAX_OCCURRENCE_CAPTION_OVERRIDES

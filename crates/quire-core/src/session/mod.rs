@@ -13,6 +13,7 @@ pub mod layout_ops;
 mod nudge;
 pub mod patches;
 pub mod replace_source;
+pub mod spell_ops;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -54,6 +55,7 @@ pub use patches::{
     SplitChapterFact, SplitLiteraryResult, StructureReport, TocPatch, TrimPresetFit,
     TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
 };
+pub use spell_ops::AcceptedWordsReport;
 
 pub const MAX_READ_CHAPTER_BLOCKS: usize = 200;
 use crate::policy::MAX_UNDO_DEPTH;
@@ -143,6 +145,7 @@ pub(super) struct ProjectSnapshot {
     pub(super) work_meta: Option<WorkMetadataSnapshot>,
     pub(super) asset_delta: AssetDeltaSnapshot,
     pub(super) replaced_asset_ids_delta: Vec<ReplacedAssetMetaDelta>,
+    pub(super) accepted_words: Option<BTreeSet<String>>,
 }
 
 impl ProjectSnapshot {
@@ -418,6 +421,8 @@ pub struct QuireSession {
     redo_stack: VecDeque<HistoryEntry>,
     max_undo_asset_bytes: usize,
     archive_total_limit_bytes: usize,
+    /// At most one parsed Hunspell dictionary cached in session memory for Review Words.
+    active_dictionary: Option<crate::spell::LoadedDictionary>,
     traces: TraceBuffer,
 }
 
@@ -484,6 +489,7 @@ impl QuireSession {
             redo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             max_undo_asset_bytes: MAX_UNDO_ASSET_BYTES,
             archive_total_limit_bytes: crate::policy::runtime_max_archive_total_bytes(),
+            active_dictionary: None,
             traces: TraceBuffer::default(),
         }
     }
@@ -1677,6 +1683,7 @@ impl QuireSession {
             work_meta: None,
             asset_delta: AssetDeltaSnapshot::default(),
             replaced_asset_ids_delta: Vec::new(),
+            accepted_words: None,
         })
     }
 
@@ -1699,6 +1706,7 @@ impl QuireSession {
             work_meta: None,
             asset_delta: AssetDeltaSnapshot::default(),
             replaced_asset_ids_delta: Vec::new(),
+            accepted_words: None,
         })
     }
 
@@ -1747,6 +1755,7 @@ impl QuireSession {
                     work_meta: None,
                     asset_delta: AssetDeltaSnapshot::default(),
                     replaced_asset_ids_delta: Vec::new(),
+                    accepted_words: None,
                 });
             }
         }
@@ -1768,6 +1777,7 @@ impl QuireSession {
             work_meta: None,
             asset_delta: AssetDeltaSnapshot::default(),
             replaced_asset_ids_delta: Vec::new(),
+            accepted_words: None,
         })
     }
 
@@ -2092,6 +2102,9 @@ impl QuireSession {
         }
         let inverse_volumes = std::mem::replace(&mut project.volumes, snap.volumes);
         let inverse_images = std::mem::replace(&mut project.image_overrides, snap.image_overrides);
+        let inverse_accepted_words = snap
+            .accepted_words
+            .map(|prev| std::mem::replace(&mut project.accepted_words, prev));
         Ok((
             action.clone(),
             ProjectSnapshot {
@@ -2103,6 +2116,7 @@ impl QuireSession {
                 work_meta: inverse_work_meta,
                 asset_delta: inverse_delta,
                 replaced_asset_ids_delta: inverse_replaced_delta,
+                accepted_words: inverse_accepted_words,
             },
         ))
     }
@@ -3389,6 +3403,7 @@ mod tests {
                 ..AssetDeltaSnapshot::default()
             },
             replaced_asset_ids_delta: Vec::new(),
+            accepted_words: None,
         });
         assert!(!dropped_push);
         assert_eq!(session_budget.total_history_asset_bytes(), 0);

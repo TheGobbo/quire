@@ -34,7 +34,7 @@ pub use imposition::{
 pub(crate) use language::typst_lang;
 pub use language::{
     BookLanguage, is_cjk_traditionally_vertical_language, is_rtl_language, names_no_language,
-    primary_lang_subtag,
+    normalize_language_tag, primary_lang_subtag,
 };
 pub use layout::{
     AccentTargets, AccentTargetsPatch, AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart,
@@ -393,6 +393,8 @@ pub struct Project {
     /// system/default fonts).
     pub custom_fonts: AssetStore,
     pub image_overrides: BTreeMap<AssetId, ImageSpec>,
+    /// Book-specific accepted spellings dismissed during Review Words (persisted in `.quire`).
+    pub accepted_words: BTreeSet<String>,
 }
 
 /// Parses an archive's CalVer version (`YYYY.MM.DD` or `YYYY.MM.DD.N`) into comparable parts,
@@ -489,6 +491,7 @@ impl Project {
             custom_assets: AssetStore::default(),
             custom_fonts: AssetStore::default(),
             image_overrides: BTreeMap::new(),
+            accepted_words: BTreeSet::new(),
         }
     }
 

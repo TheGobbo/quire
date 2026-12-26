@@ -2848,6 +2848,7 @@ impl QuireSession {
                 work_meta: None,
                 asset_delta: super::AssetDeltaSnapshot::default(),
                 replaced_asset_ids_delta: Vec::new(),
+                accepted_words: None,
             };
             self.invalidate_compiled_all();
             let _ = self.push_snapshot(snap);

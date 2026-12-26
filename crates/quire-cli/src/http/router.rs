@@ -11,8 +11,9 @@ use serde::Serialize;
 use serde_json::json;
 
 use quire_core::command::{
-    CoreCommand, CoreOutput, EditTextCommand, OrganizeLiteraryCommand, PreviewImpositionArgs,
-    ReplaceTextArgs, SmartTypographyArgs, SplitAtArgs, execute_preview_imposition,
+    AcceptWordsArgs, CoreCommand, CoreOutput, EditTextCommand, ListWordOccurrencesArgs,
+    OrganizeLiteraryCommand, PreviewImpositionArgs, ReplaceTextArgs, SmartTypographyArgs,
+    SplitAtArgs, execute_preview_imposition,
 };
 use quire_core::error::{ErrorCode, ErrorReason, SessionError};
 use quire_core::library_rules::{
@@ -352,7 +353,7 @@ fn read_request_body(
         if len > 0
             && matches!(
                 (method, path),
-                ("GET" | "HEAD", _) | ("DELETE", "/mcp" | "/api/theme.css")
+                ("GET" | "HEAD", _) | ("DELETE", "/mcp" | "/api/theme.css" | "/api/dictionaries")
             )
         {
             return Err(Rejection::new(
@@ -519,6 +520,12 @@ fn answer_request(
                 CoreCommand::EditText(EditTextCommand::SmartTypography(args))
             })
         }
+        ("GET" | "POST" | "DELETE", "/api/dictionaries") => handle_dictionaries(&mut ex, &body),
+        ("POST", "/api/review-words") => handle_review_words(&mut ex, &body),
+        ("POST", "/api/word-occurrences") => handle_word_occurrences(&mut ex, &body),
+        ("POST", "/api/accept-words") => handle_accept_words(&mut ex, &body, true),
+        ("POST", "/api/remove-accepted-words") => handle_accept_words(&mut ex, &body, false),
+        ("POST", "/api/accepted-words") => handle_list_accepted_words(&mut ex),
         ("POST", "/api/close") => handle_close(&mut ex),
         ("POST", "/api/shutdown") => {
             state.shutdown.store(true, Ordering::SeqCst);
@@ -982,6 +989,236 @@ where
         ..ex.opts()
     };
     ex.json(&payload, opts)
+}
+
+fn handle_dictionaries(ex: &mut Exchange<'_>, body: &[u8]) -> Answer {
+    let store = ex.state.host.dictionaries();
+    match ex.method {
+        "GET" => {
+            let list = store.list().map_err(|e| Rejection::from(&e))?;
+            ex.json(&json!({ "dictionaries": list }), ex.opts())
+        }
+        "DELETE" => {
+            let id = ex
+                .query_param("id")
+                .ok_or_else(|| Rejection::invalid_input("missing required 'id' query parameter"))?;
+            let removed = store.remove(&id).map_err(|e| Rejection::from(&e))?;
+            if removed
+                && let Some(sid) = ex.session_id
+                && let Ok((srv, _guard)) = acquire_session(ex.state, sid)
+            {
+                let _ = with_session(ex.state, sid, &srv, |server| {
+                    if server
+                        .session
+                        .active_dictionary_info()
+                        .is_some_and(|d| d.id == id)
+                    {
+                        server.session.clear_active_dictionary();
+                    }
+                });
+            }
+            ex.json(&json!({ "removed": removed, "id": id }), ex.opts())
+        }
+        "POST" => {
+            let is_zip = ex.query_param("format").as_deref() == Some("zip");
+            if is_zip {
+                let id_ov = ex.query_param("id");
+                let name_ov = ex.query_param("name");
+                let lang_ov = ex.query_param("language");
+                let source = ex.query_param("source");
+                let license_ov = ex.query_param("license");
+                let stem = ex.query_param("stem");
+                let (info, loaded, available_stems) = store
+                    .install_archive(
+                        id_ov.as_deref(),
+                        name_ov.as_deref(),
+                        lang_ov.as_deref(),
+                        source,
+                        license_ov,
+                        stem.as_deref(),
+                        body,
+                    )
+                    .map_err(|e| Rejection::from(&e))?;
+                if let Some(sid) = ex.session_id
+                    && let Ok((srv, _guard)) = acquire_session(ex.state, sid)
+                {
+                    let _ = with_session(ex.state, sid, &srv, |server| {
+                        server.session.set_active_dictionary(loaded);
+                    });
+                }
+                ex.json(
+                    &json!({ "dictionary": info, "available_stems": available_stems }),
+                    ex.opts(),
+                )
+            } else {
+                use base64::Engine as _;
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct DictPairUpload {
+                    id: String,
+                    name: String,
+                    #[serde(default)]
+                    language: Option<String>,
+                    #[serde(default)]
+                    source: Option<String>,
+                    #[serde(default)]
+                    license: Option<String>,
+                    aff_b64: String,
+                    dic_b64: String,
+                }
+                let req: DictPairUpload = parse_body(body)?;
+                let aff_raw = base64::engine::general_purpose::STANDARD
+                    .decode(req.aff_b64.trim())
+                    .map_err(|e| Rejection::invalid_input(&format!("invalid aff_b64: {e}")))?;
+                let dic_raw = base64::engine::general_purpose::STANDARD
+                    .decode(req.dic_b64.trim())
+                    .map_err(|e| Rejection::invalid_input(&format!("invalid dic_b64: {e}")))?;
+                let (info, loaded) = store
+                    .install_pair(
+                        &req.id,
+                        &req.name,
+                        req.language.as_deref(),
+                        req.source,
+                        req.license,
+                        &aff_raw,
+                        &dic_raw,
+                    )
+                    .map_err(|e| Rejection::from(&e))?;
+                if let Some(sid) = ex.session_id
+                    && let Ok((srv, _guard)) = acquire_session(ex.state, sid)
+                {
+                    let _ = with_session(ex.state, sid, &srv, |server| {
+                        server.session.set_active_dictionary(loaded);
+                    });
+                }
+                ex.json(&json!({ "dictionary": info }), ex.opts())
+            }
+        }
+        _ => Err(Rejection::plain("405 Method Not Allowed", "Method Not Allowed").into()),
+    }
+}
+
+fn ensure_session_dictionary(
+    store: &crate::assets::DictionaryStore,
+    session: &mut quire_core::session::QuireSession,
+    dictionary_id: Option<&str>,
+) -> Result<(), quire_core::error::SessionError> {
+    match dictionary_id.map(str::trim).filter(|s| !s.is_empty()) {
+        None => {
+            session.clear_active_dictionary();
+            Ok(())
+        }
+        Some(id) => {
+            let disk_meta = store.read_meta(id)?;
+            if let Some(active) = session.active_dictionary_info()
+                && active.id == id
+                && disk_meta
+                    .as_ref()
+                    .is_some_and(|m| m.sha256 == active.sha256)
+            {
+                return Ok(());
+            }
+            let loaded = store.load(id)?;
+            session.set_active_dictionary(loaded);
+            Ok(())
+        }
+    }
+}
+
+fn handle_review_words(ex: &mut Exchange<'_>, body: &[u8]) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ReviewWordsHttpArgs {
+        #[serde(default)]
+        dictionary_id: Option<String>,
+        #[serde(flatten)]
+        options: quire_core::spell::WordReviewOptions,
+    }
+    let req: ReviewWordsHttpArgs = parse_body(body)?;
+    let (sid, srv, _slot_guard) = ex.require_session_slot()?;
+    let store = ex.state.host.dictionaries();
+    let result = with_session(ex.state, sid, &srv, |server| {
+        ensure_session_dictionary(store, &mut server.session, req.dictionary_id.as_deref())?;
+        server
+            .execute(CoreCommand::ReviewWords(req.options))
+            .map(|out| to_payload("word review", &out))
+    })?;
+    let payload = result.map_err(|err| Rejection::from(&err))??;
+    ex.json(
+        &payload,
+        ResponseOptions {
+            session_id: Some(sid),
+            ..ex.opts()
+        },
+    )
+}
+
+fn handle_word_occurrences(ex: &mut Exchange<'_>, body: &[u8]) -> Answer {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct WordOccurrencesHttpArgs {
+        #[serde(default)]
+        dictionary_id: Option<String>,
+        #[serde(flatten)]
+        args: ListWordOccurrencesArgs,
+    }
+    let req: WordOccurrencesHttpArgs = parse_body(body)?;
+    let (sid, srv, _slot_guard) = ex.require_session_slot()?;
+    let store = ex.state.host.dictionaries();
+    let result = with_session(ex.state, sid, &srv, |server| {
+        ensure_session_dictionary(store, &mut server.session, req.dictionary_id.as_deref())?;
+        server
+            .execute(CoreCommand::ListWordOccurrences(req.args))
+            .map(|out| to_payload("word occurrences", &out))
+    })?;
+    let payload = result.map_err(|err| Rejection::from(&err))??;
+    ex.json(
+        &payload,
+        ResponseOptions {
+            session_id: Some(sid),
+            ..ex.opts()
+        },
+    )
+}
+
+fn handle_accept_words(ex: &mut Exchange<'_>, body: &[u8], add: bool) -> Answer {
+    let args: AcceptWordsArgs = parse_body(body)?;
+    let (sid, srv, _slot_guard) = ex.require_session_slot()?;
+    let cmd = if add {
+        CoreCommand::AcceptWords(args)
+    } else {
+        CoreCommand::RemoveAcceptedWords(args)
+    };
+    let result = with_session(ex.state, sid, &srv, |server| {
+        server
+            .execute(cmd)
+            .map(|out| to_payload("accepted words", &out))
+    })?;
+    let payload = result.map_err(|err| Rejection::from(&err))??;
+    ex.json(
+        &payload,
+        ResponseOptions {
+            session_id: Some(sid),
+            ..ex.opts()
+        },
+    )
+}
+
+fn handle_list_accepted_words(ex: &mut Exchange<'_>) -> Answer {
+    let (sid, srv, _slot_guard) = ex.require_session_slot()?;
+    let result = with_session(ex.state, sid, &srv, |server| {
+        server
+            .execute(CoreCommand::ListAcceptedWords)
+            .map(|out| to_payload("accepted words", &out))
+    })?;
+    let payload = result.map_err(|err| Rejection::from(&err))??;
+    ex.json(
+        &payload,
+        ResponseOptions {
+            session_id: Some(sid),
+            ..ex.opts()
+        },
+    )
 }
 
 fn handle_close(ex: &mut Exchange<'_>) -> Answer {

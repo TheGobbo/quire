@@ -36,6 +36,9 @@ allow = [
 exceptions = [
     # Build tool only, through Typst's stack growth (psm); nothing of it ships.
     { crate = "ar_archive_writer", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    # Pure-Rust no_std Hunspell engine for Review Words (WASM + native). MPL-2.0 allows
+    # static linking into an MIT binary with source attribution; files remain unmodified.
+    { crate = "spellbook", allow = ["MPL-2.0"] },
 ]
 
 [sources]

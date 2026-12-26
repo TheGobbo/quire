@@ -1,3 +1,4 @@
+pub(crate) mod dictionaries;
 mod font_install;
 mod history;
 mod quarantine;
@@ -29,6 +30,7 @@ use quire_core::typeset::{
     font_bytes_digest, font_family_names,
 };
 
+pub use self::dictionaries::DictionaryStore;
 use self::history::AssetLibraryState;
 use self::quarantine::FontQuarantineStore;
 

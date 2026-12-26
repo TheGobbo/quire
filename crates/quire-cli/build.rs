@@ -132,6 +132,7 @@ pub(crate) fn native_asset(rel_slash: &str) -> NativeAsset {
 fn should_skip_native_embed(rel_slash: &str) -> bool {
     (rel_slash.starts_with("assets/quire_wasm_bg") && rel_slash.ends_with(".wasm"))
         || rel_slash.starts_with("screenshots/")
+        || rel_slash.starts_with("dictionaries/")
         || rel_slash.contains("quire.worker")
         || rel_slash.ends_with("/index.html")
         || WEB_ONLY_FILES.contains(&rel_slash)

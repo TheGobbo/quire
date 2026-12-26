@@ -12,7 +12,7 @@ use quire_core::typeset::FontAdmissionErrorCode;
 #[cfg(test)]
 use quire_core::typeset::FontRegistry;
 
-use crate::assets::{AssetLibrary, ThemeCssStore};
+use crate::assets::{AssetLibrary, DictionaryStore, ThemeCssStore};
 use crate::bookshelf::BookshelfStore;
 
 static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -46,6 +46,10 @@ impl AppPaths {
         self.data_root.join("assets")
     }
 
+    pub fn dictionaries_dir(&self) -> PathBuf {
+        self.data_root.join("dictionaries")
+    }
+
     pub fn theme_css_path(&self) -> PathBuf {
         self.data_root.join("theme.css")
     }
@@ -61,6 +65,7 @@ impl AppPaths {
 pub struct HostServices {
     bookshelf: BookshelfStore,
     assets: AssetLibrary,
+    dictionaries: DictionaryStore,
     theme_css: ThemeCssStore,
 }
 
@@ -76,6 +81,7 @@ impl HostServices {
                 paths.assets_dir(),
                 paths.font_quarantine_path(),
             ),
+            dictionaries: DictionaryStore::new(paths.dictionaries_dir()),
             theme_css: ThemeCssStore::new(paths.theme_css_path()),
         }
     }
@@ -95,6 +101,7 @@ impl HostServices {
                 system_fonts,
                 paths.font_quarantine_path(),
             ),
+            dictionaries: DictionaryStore::new(paths.dictionaries_dir()),
             theme_css: ThemeCssStore::new(paths.theme_css_path()),
         }
     }
@@ -105,6 +112,10 @@ impl HostServices {
 
     pub fn assets(&self) -> &AssetLibrary {
         &self.assets
+    }
+
+    pub fn dictionaries(&self) -> &DictionaryStore {
+        &self.dictionaries
     }
 
     pub fn theme_css(&self) -> &ThemeCssStore {

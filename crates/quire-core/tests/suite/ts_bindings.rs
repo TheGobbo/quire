@@ -399,6 +399,18 @@ fn render_core_ts() -> String {
     export_decl::<ReplaceTextArgs>(&cfg, &mut out);
     export_decl::<SmartTypographyArgs>(&cfg, &mut out);
     export_decl::<EditTextCommand>(&cfg, &mut out);
+    export_decl::<quire_core::spell::DictionaryInfo>(&cfg, &mut out);
+    export_decl::<quire_core::spell::WordReviewCategory>(&cfg, &mut out);
+    export_decl::<quire_core::spell::WordReviewReason>(&cfg, &mut out);
+    export_decl::<quire_core::spell::WordReviewOptions>(&cfg, &mut out);
+    export_decl::<quire_core::spell::WordReviewSample>(&cfg, &mut out);
+    export_decl::<quire_core::spell::WordReviewGroup>(&cfg, &mut out);
+    export_decl::<quire_core::spell::WordReviewReport>(&cfg, &mut out);
+    export_decl::<quire_core::spell::WordOccurrenceItem>(&cfg, &mut out);
+    export_decl::<quire_core::spell::WordOccurrencesReport>(&cfg, &mut out);
+    export_decl::<quire_core::command::ListWordOccurrencesArgs>(&cfg, &mut out);
+    export_decl::<quire_core::command::AcceptWordsArgs>(&cfg, &mut out);
+    export_decl::<quire_core::session::AcceptedWordsReport>(&cfg, &mut out);
     export_decl::<InspectImagesArgs>(&cfg, &mut out);
     export_decl::<ConfigureImageArgs>(&cfg, &mut out);
     export_decl::<quire_core::command::SetImageDpiCapsArgs>(&cfg, &mut out);

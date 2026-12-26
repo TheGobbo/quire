@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "dictionaries": [
+    {
+      "id": "en-US",
+      "name": "English (US)",
+      "language": "en-US",
+      "file": "en-US.zip",
+      "bytes": 198355,
+      "sha256": "270bc80f5bbe84c8071c3939e4ef5b3c9365ce67f96ee82613cb0ecd4cc10030",
+      "source": "SCOWL (wooorm/dictionaries)",
+      "license": "MIT / BSD",
+      "licenseUrl": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/en"
+    },
+    {
+      "id": "en-GB",
+      "name": "English (UK)",
+      "language": "en-GB",
+      "file": "en-GB.zip",
+      "bytes": 198366,
+      "sha256": "ae6282af5209d5f64eaaec0d9cebc444d3a456cd059390f8fa7b9a4d096a1c21",
+      "source": "SCOWL (wooorm/dictionaries)",
+      "license": "MIT / BSD",
+      "licenseUrl": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/en-GB"
+    },
+    {
+      "id": "pt-BR",
+      "name": "Português (Brasil)",
+      "language": "pt-BR",
+      "file": "pt-BR.zip",
+      "bytes": 1379123,
+      "sha256": "cdc4d824d6952a1d571580ed5baf9c1321ba2c3830a51cb9922165339631d61f",
+      "source": "VERO / LibreOffice (wooorm/dictionaries)",
+      "license": "LGPL-3.0 / MPL-1.1",
+      "licenseUrl": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/pt"
+    },
+    {
+      "id": "es",
+      "name": "Español",
+      "language": "es",
+      "file": "es.zip",
+      "bytes": 233145,
+      "sha256": "238da7a99545d8db88d88185724bd6faf0a09c54961956d7a816bb01debe59ca",
+      "source": "LibreOffice Spanish (wooorm/dictionaries)",
+      "license": "GPL-3.0 / LGPL-3.0 / MPL-1.1",
+      "licenseUrl": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/es"
+    },
+    {
+      "id": "fr",
+      "name": "Français",
+      "language": "fr",
+      "file": "fr.zip",
+      "bytes": 339000,
+      "sha256": "ace5b265e9a6a96ee2a2e491396faa0939ec8280a7640186ee3c33641b41f732",
+      "source": "Grammalecte / Dicollecte (wooorm/dictionaries)",
+      "license": "MPL-2.0",
+      "licenseUrl": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/fr"
+    },
+    {
+      "id": "de-DE",
+      "name": "Deutsch",
+      "language": "de-DE",
+      "file": "de-DE.zip",
+      "bytes": 337537,
+      "sha256": "d3224b695c44a307c2bfd0ac5b15f339db3c901bc85941776e909b54ad4f283a",
+      "source": "igerman98 (wooorm/dictionaries)",
+      "license": "GPL-2.0 / GPL-3.0",
+      "licenseUrl": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/de"
+    }
+  ]
+}

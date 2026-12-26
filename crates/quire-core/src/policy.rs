@@ -436,6 +436,47 @@ pub const MAX_CODE_LANGUAGE_CHARS: usize = 64;
 /// Nights 1,938, web-novel author notes 226 to 244).
 pub const VERSE_MAX_MEDIAN_LINE_COLUMNS: usize = 60;
 
+/// Maximum raw `.aff` file size accepted for a Hunspell spellcheck dictionary.
+///
+/// Calibration: VERO `pt-BR` `.aff` is ~800 KiB and LibreOffice Hungarian `.aff` is ~650 KiB;
+/// 8 MiB keeps ~10x headroom while bounding affix-table parsing in Browser WASM.
+pub const MAX_DICTIONARY_AFF_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum raw `.dic` file size accepted for a Hunspell spellcheck dictionary.
+///
+/// Calibration: VERO `pt-BR` `.dic` is 5.3 MiB, LibreOffice `de_DE_frami` is 4.2 MiB, and
+/// Hungarian is 3.5 MiB; 16 MiB keeps ~3x headroom while bounding dictionary memory in WASM.
+pub const MAX_DICTIONARY_DIC_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum compressed `.oxt` or `.zip` dictionary archive accepted on upload.
+///
+/// Calibration: large compressed Hunspell packs (VERO `pt-BR`, LibreOffice multi-variant English
+/// `.oxt`) stay under ~3 MiB; 16 MiB gives >5x headroom while bounding upload memory.
+pub const MAX_DICTIONARY_ARCHIVE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum entries inspected inside a `.oxt` or `.zip` dictionary archive.
+///
+/// Calibration: LibreOffice `.oxt` extensions hold ~5–40 files; 256 prevents archive bombs.
+pub const MAX_DICTIONARY_ARCHIVE_ENTRIES: usize = 256;
+
+/// Maximum license/README text kept alongside an installed dictionary for attribution.
+pub const MAX_DICTIONARY_LICENSE_BYTES: usize = 32 * 1024;
+
+/// Maximum book-specific accepted spellings persisted in a `.quire` archive.
+///
+/// Calibration: long fantasy series glossaries reach a few hundred distinct names and coinages;
+/// 10,000 keeps >20x headroom while bounding `project.json` size.
+pub const MAX_ACCEPTED_WORDS: usize = 10_000;
+
+/// Maximum UTF-8 bytes of one accepted spelling entry.
+pub const MAX_ACCEPTED_WORD_BYTES: usize = 128;
+
+/// Maximum grouped word entries returned in one paginated Review Words response.
+pub const MAX_WORD_REVIEW_GROUPS_PAGE: usize = 200;
+
+/// Maximum occurrence snippets returned in one paginated word-occurrences response.
+pub const MAX_WORD_OCCURRENCES_PAGE: usize = 100;
+
 /// Truncates `title` to `MAX_TITLE_CHARS` characters, ending in `…`.
 ///
 /// Returns the truncated title and the original character count, or `None` when the title

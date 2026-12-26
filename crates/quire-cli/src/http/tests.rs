@@ -4381,3 +4381,350 @@ fn http_structured_errors_skip_file_output_bookshelf_download_and_font_name() {
 
     let _ = fs::remove_dir_all(&tmp_root);
 }
+
+#[test]
+fn dictionaries_and_review_words_http_round_trip() {
+    use base64::Engine as _;
+    use quire_core::model::{Block, Inline};
+    use std::io::Cursor;
+
+    let (tmp_root, host) = temp_host("dicts-review");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+    let (sid, srv) = state.create_session().unwrap();
+
+    // Load a manuscript with scan artifacts, source markers, repeated proper name, and a typo.
+    let work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![Block::Paragraph {
+                content: vec![Inline::Text(
+                    "Cthulhu met Cthulhu in this etext about l0ve and para- graph with a typoo."
+                        .into(),
+                )],
+                align: None,
+            }],
+            children: Vec::new(),
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let archive = export_project_archive(&Project::from_work(work)).unwrap();
+    srv.lock()
+        .unwrap()
+        .session
+        .load_project_archive(&archive)
+        .unwrap();
+
+    // 1. GET /api/dictionaries starts empty.
+    let list0 = send_raw_http(
+        &state,
+        "GET /api/dictionaries HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+    );
+    assert!(list0.starts_with("HTTP/1.1 200 OK\r\n"), "{list0}");
+    let list0_json: serde_json::Value =
+        serde_json::from_str(list0.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(list0_json["dictionaries"].as_array().unwrap().len(), 0);
+
+    // 2. Review Words works with zero dictionary for scan & source artifacts.
+    let art_body = serde_json::json!({
+        "include_artifacts": true,
+        "include_source_markers": true,
+        "include_unknown_words": true
+    })
+    .to_string();
+    let art_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/review-words HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{art_body}",
+            art_body.len()
+        ),
+    );
+    assert!(art_resp.starts_with("HTTP/1.1 200 OK\r\n"), "{art_resp}");
+    let art_json: serde_json::Value =
+        serde_json::from_str(art_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert!(art_json.get("dictionary_id").is_none_or(|v| v.is_null()));
+    let art_words: Vec<&str> = art_json["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|g| g["word"].as_str())
+        .collect();
+    assert!(
+        art_words.contains(&"etext"),
+        "expected etext in {art_words:?}"
+    );
+    assert!(
+        art_words.contains(&"l0ve"),
+        "expected l0ve in {art_words:?}"
+    );
+    assert!(
+        art_words.iter().any(|w| w.contains("para-")),
+        "expected broken hyphen in {art_words:?}"
+    );
+    assert!(
+        !art_words.contains(&"Cthulhu"),
+        "without dictionary, unknown words must not fire: {art_words:?}"
+    );
+
+    // 3. Path traversal dictionary ID is rejected with 400 invalid_input.
+    let bad_pair = serde_json::json!({
+        "id": "../escape",
+        "name": "Evil",
+        "aff_b64": base64::engine::general_purpose::STANDARD.encode("SET UTF-8\n"),
+        "dic_b64": base64::engine::general_purpose::STANDARD.encode("1\nhello\n"),
+    })
+    .to_string();
+    let bad_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/dictionaries HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{bad_pair}",
+            bad_pair.len()
+        ),
+    );
+    assert!(
+        bad_resp.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "{bad_resp}"
+    );
+    assert!(bad_resp.contains("\"code\":\"invalid_input\""));
+
+    // 4. POST /api/dictionaries installs a legacy ISO8859-1 .aff+.dic pair.
+    let aff_latin1 = b"SET ISO8859-1\nTRY esianrtolcdugmphbyfvkw\n";
+    let mut dic_latin1 = Vec::new();
+    dic_latin1.extend_from_slice(
+        b"11\nmet\nin\nthis\nabout\nand\nwith\na\ntypo\ncaf\xe9\nchapter\nparagraph\n",
+    );
+    let pair_body = serde_json::json!({
+        "id": "en-test",
+        "name": "English (Test)",
+        "language": "en-US",
+        "source": "custom",
+        "aff_b64": base64::engine::general_purpose::STANDARD.encode(aff_latin1),
+        "dic_b64": base64::engine::general_purpose::STANDARD.encode(&dic_latin1),
+    })
+    .to_string();
+    let install_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/dictionaries HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{pair_body}",
+            pair_body.len()
+        ),
+    );
+    assert!(
+        install_resp.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{install_resp}"
+    );
+    let install_json: serde_json::Value =
+        serde_json::from_str(install_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(install_json["dictionary"]["id"], "en-test");
+    assert_eq!(install_json["dictionary"]["language"], "en-US");
+
+    // 5. POST /api/dictionaries?format=zip installs an .oxt/.zip archive (ignoring hyph_*.dic).
+    let mut zip_buf = Vec::new();
+    {
+        let mut zw = zip::ZipWriter::new(Cursor::new(&mut zip_buf));
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("dictionaries/hyph_de_DE.dic", opts).unwrap();
+        zw.write_all(b"UTF-8\n.ab1\n").unwrap();
+        zw.start_file("dictionaries/de_DE.aff", opts).unwrap();
+        zw.write_all(b"SET UTF-8\n").unwrap();
+        zw.start_file("dictionaries/de_DE.dic", opts).unwrap();
+        zw.write_all(b"2\nBuch\nWelt\n").unwrap();
+        zw.start_file("LICENSE", opts).unwrap();
+        zw.write_all(b"MIT License\n").unwrap();
+        zw.finish().unwrap();
+    }
+    let mut zip_req = format!(
+        "POST /api/dictionaries?format=zip&source=custom HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/zip\r\nContent-Length: {}\r\n\r\n",
+        zip_buf.len()
+    )
+    .into_bytes();
+    zip_req.extend_from_slice(&zip_buf);
+    let zip_resp = String::from_utf8(send_raw_http_bytes(&state, &zip_req)).unwrap();
+    assert!(zip_resp.starts_with("HTTP/1.1 200 OK\r\n"), "{zip_resp}");
+    let zip_json: serde_json::Value =
+        serde_json::from_str(zip_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(zip_json["dictionary"]["id"], "de-DE");
+    assert_eq!(zip_json["dictionary"]["license"], "MIT License");
+
+    // 6. Review Words with en-test groups Cthulhu (2 occurrences) and suggests "typo" for "typoo".
+    let rev_body = serde_json::json!({
+        "dictionary_id": "en-test",
+        "include_artifacts": true,
+        "include_source_markers": true,
+        "include_unknown_words": true
+    })
+    .to_string();
+    let rev_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/review-words HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{rev_body}",
+            rev_body.len()
+        ),
+    );
+    assert!(rev_resp.starts_with("HTTP/1.1 200 OK\r\n"), "{rev_resp}");
+    let rev_json: serde_json::Value =
+        serde_json::from_str(rev_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(rev_json["dictionary_id"], "en-test");
+    let groups = rev_json["groups"].as_array().unwrap();
+    let cthulhu = groups
+        .iter()
+        .find(|g| g["word"] == "Cthulhu")
+        .expect("Cthulhu group");
+    assert_eq!(cthulhu["count"], 2);
+    let typoo = groups
+        .iter()
+        .find(|g| g["word"] == "typoo")
+        .expect("typoo group");
+    assert!(
+        typoo["suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == "typo"),
+        "expected 'typo' suggestion for 'typoo': {typoo}"
+    );
+
+    // 7. POST /api/word-occurrences returns both occurrences of Cthulhu.
+    let occ_body = serde_json::json!({
+        "dictionary_id": "en-test",
+        "key": cthulhu["key"],
+        "reason": cthulhu["reason"],
+    })
+    .to_string();
+    let occ_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/word-occurrences HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{occ_body}",
+            occ_body.len()
+        ),
+    );
+    assert!(occ_resp.starts_with("HTTP/1.1 200 OK\r\n"), "{occ_resp}");
+    let occ_json: serde_json::Value =
+        serde_json::from_str(occ_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(occ_json["total"], 2);
+
+    // 8. Accept Cthulhu -> disappears from Review Words, listed by /api/accepted-words,
+    //    restored by /api/remove-accepted-words.
+    let accept_body = serde_json::json!({ "words": ["Cthulhu"] }).to_string();
+    let accept_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/accept-words HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{accept_body}",
+            accept_body.len()
+        ),
+    );
+    assert!(
+        accept_resp.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{accept_resp}"
+    );
+    let accept_json: serde_json::Value =
+        serde_json::from_str(accept_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(accept_json["words"], serde_json::json!(["Cthulhu"]));
+
+    let rev_after = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/review-words HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{rev_body}",
+            rev_body.len()
+        ),
+    );
+    let rev_after_json: serde_json::Value =
+        serde_json::from_str(rev_after.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert!(
+        !rev_after_json["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["word"] == "Cthulhu"),
+        "accepted word must not appear in review groups"
+    );
+
+    let list_acc = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/accepted-words HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+        ),
+    );
+    assert!(list_acc.starts_with("HTTP/1.1 200 OK\r\n"), "{list_acc}");
+    let list_acc_json: serde_json::Value =
+        serde_json::from_str(list_acc.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(list_acc_json["words"], serde_json::json!(["Cthulhu"]));
+
+    let rm_acc = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/remove-accepted-words HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{accept_body}",
+            accept_body.len()
+        ),
+    );
+    assert!(rm_acc.starts_with("HTTP/1.1 200 OK\r\n"), "{rm_acc}");
+    let rm_acc_json: serde_json::Value =
+        serde_json::from_str(rm_acc.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(rm_acc_json["words"], serde_json::json!([]));
+
+    // 9. DELETE /api/dictionaries rejects body with 413, removes en-test, and clears session cache.
+    let del_with_body = send_raw_http(
+        &state,
+        "DELETE /api/dictionaries?id=en-test HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 2\r\n\r\n{}",
+    );
+    assert!(
+        del_with_body.starts_with("HTTP/1.1 413 Payload Too Large\r\n"),
+        "{del_with_body}"
+    );
+    let del_ok = send_raw_http(
+        &state,
+        &format!(
+            "DELETE /api/dictionaries?id=en-test HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+        ),
+    );
+    assert!(del_ok.starts_with("HTTP/1.1 200 OK\r\n"), "{del_ok}");
+    let del_json: serde_json::Value =
+        serde_json::from_str(del_ok.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(del_json["removed"], true);
+
+    let missing_dict = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/review-words HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{rev_body}",
+            rev_body.len()
+        ),
+    );
+    assert!(
+        missing_dict.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "{missing_dict}"
+    );
+    assert!(missing_dict.contains("\"code\":\"asset_not_found\""));
+
+    // 10. PDF source projects reject Review Words with unsupported_for_pdf.
+    let pdf =
+        quire_core::impose::generate_calibration_sheet_pdf(&ImpositionSpec::default()).unwrap();
+    srv.lock()
+        .unwrap()
+        .session
+        .import_pdf(Some("scan.pdf"), pdf)
+        .unwrap();
+    let pdf_rev = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/review-words HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{art_body}",
+            art_body.len()
+        ),
+    );
+    assert!(
+        pdf_rev.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "{pdf_rev}"
+    );
+    assert!(pdf_rev.contains("\"code\":\"unsupported_for_pdf\""));
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}

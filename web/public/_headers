@@ -71,3 +71,11 @@
 /release.json
   Cache-Control: no-cache
   Access-Control-Allow-Origin: *
+
+/dictionaries/manifest.json
+  Cache-Control: no-cache
+  Access-Control-Allow-Origin: *
+
+/dictionaries/*
+  Cache-Control: public, max-age=604800
+  Access-Control-Allow-Origin: *

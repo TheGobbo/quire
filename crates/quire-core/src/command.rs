@@ -27,9 +27,13 @@ use crate::impose::{
 };
 use crate::model::{AssetId, ImageSpec, ImageSpecPatch, NodeId, NodeKind};
 use crate::session::{
-    ApplyReplaceManuscriptArgs, ImpositionPatch, LiteraryMergeReport, NudgeReport, QuireSession,
-    RedoReport, SplitLiteraryResult, StructureReport, TypographyPatch, TypographyPreviewReport,
-    UndoReport, VolumeSettingsView,
+    AcceptedWordsReport, ApplyReplaceManuscriptArgs, ImpositionPatch, LiteraryMergeReport,
+    NudgeReport, QuireSession, RedoReport, SplitLiteraryResult, StructureReport, TypographyPatch,
+    TypographyPreviewReport, UndoReport, VolumeSettingsView,
+};
+use crate::spell::{
+    WordOccurrencesReport, WordReviewOptions, WordReviewReason, WordReviewReport,
+    review::default_word_occurrences_limit,
 };
 use crate::structure::{
     ChapterBreakReport, FindChapterBreaksArgs, PhysicalSplitSpec, SplitPoint, SplitPreviewReport,
@@ -295,6 +299,30 @@ pub struct SmartTypographyArgs {
     pub scope_node_ids: Option<Vec<NodeId>>,
     pub options: SmartTypographyOptions,
     pub dry_run: bool,
+    pub expected_state_version: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct ListWordOccurrencesArgs {
+    #[serde(default)]
+    pub scope_node_ids: Option<Vec<NodeId>>,
+    pub key: String,
+    pub reason: WordReviewReason,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub offset: usize,
+    #[serde(default = "default_word_occurrences_limit")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct AcceptWordsArgs {
+    pub words: Vec<String>,
     pub expected_state_version: Option<u64>,
 }
 
@@ -647,6 +675,11 @@ pub enum CoreCommand {
     JoinParagraph(JoinParagraphArgs),
     MoveFigure(MoveFigureArgs),
     EditText(EditTextCommand),
+    ReviewWords(WordReviewOptions),
+    ListWordOccurrences(ListWordOccurrencesArgs),
+    AcceptWords(AcceptWordsArgs),
+    RemoveAcceptedWords(AcceptWordsArgs),
+    ListAcceptedWords,
     Undo,
     Redo,
     UndoAt(u64),
@@ -738,6 +771,9 @@ pub enum CoreOutput {
     },
     TextReplaced(ReplaceReport),
     SmartTypography(TypographyCleanReport),
+    WordsReviewed(Box<WordReviewReport>),
+    WordOccurrences(Box<WordOccurrencesReport>),
+    AcceptedWords(AcceptedWordsReport),
     Undone(UndoReport),
     Redone(RedoReport),
     Images(Vec<ImageDiagnostic>),
@@ -1273,6 +1309,27 @@ impl QuireSession {
                     self.clear_traces();
                 }
                 Ok(CoreOutput::Traces(bundle))
+            }
+            CoreCommand::ReviewWords(args) => Ok(CoreOutput::WordsReviewed(Box::new(
+                self.review_words(&args)?,
+            ))),
+            CoreCommand::ListWordOccurrences(args) => Ok(CoreOutput::WordOccurrences(Box::new(
+                self.list_word_occurrences(
+                    args.scope_node_ids.as_deref(),
+                    &args.key,
+                    args.reason,
+                    args.offset,
+                    args.limit,
+                )?,
+            ))),
+            CoreCommand::AcceptWords(args) => Ok(CoreOutput::AcceptedWords(
+                self.accept_words(&args.words, args.expected_state_version)?,
+            )),
+            CoreCommand::RemoveAcceptedWords(args) => Ok(CoreOutput::AcceptedWords(
+                self.remove_accepted_words(&args.words, args.expected_state_version)?,
+            )),
+            CoreCommand::ListAcceptedWords => {
+                Ok(CoreOutput::AcceptedWords(self.list_accepted_words()?))
             }
             CoreCommand::CloseProject => {
                 self.close_project();

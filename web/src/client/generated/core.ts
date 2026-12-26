@@ -2656,6 +2656,30 @@ export type SmartTypographyArgs = { scope_node_ids?: Array<NodeId>, options: Sma
 
 export type EditTextCommand = { "edit_block": { node_id: NodeId, block_index: number, new_text?: string, format?: TextFormat, align?: BlockAlignPatch, expected_state_version?: number, } } | { "delete_blocks": { node_id: NodeId, block_indices: Array<number>, expected_state_version?: number, } } | { "replace": ReplaceTextArgs } | { "smart_typography": SmartTypographyArgs };
 
+export type DictionaryInfo = { id: string, name: string, language?: string | null, encoding: string, aff_bytes: number, dic_bytes: number, sha256: string, source?: string | null, license?: string | null, };
+
+export type WordReviewCategory = "artifact" | "unknown_word";
+
+export type WordReviewReason = "mixed_digit" | "broken_hyphen" | "source_marker" | "unknown_word";
+
+export type WordReviewOptions = { scope_node_ids?: Array<NodeId>, include_artifacts?: boolean, include_source_markers?: boolean, include_unknown_words?: boolean, offset?: number, limit?: number, filter?: string, };
+
+export type WordReviewSample = { node_id: NodeId, chapter_title: string, block_index?: number | null, before: string, matched: string, after: string, };
+
+export type WordReviewGroup = { key: string, word: string, category: WordReviewCategory, reason: WordReviewReason, count: number, suggestions: Array<string>, sample: WordReviewSample, whole_word_replaceable: boolean, };
+
+export type WordReviewReport = { state_version: number, book_language?: string | null, dictionary_id?: string | null, dictionary_name?: string | null, dictionary_language?: string | null, total_words_scanned: number, total_groups: number, total_occurrences: number, artifact_groups: number, unknown_groups: number, accepted_count: number, skipped_code_blocks: number, groups: Array<WordReviewGroup>, offset: number, limit: number, has_more: boolean, };
+
+export type WordOccurrenceItem = { node_id: NodeId, chapter_title: string, block_index?: number | null, before: string, matched: string, after: string, };
+
+export type WordOccurrencesReport = { state_version: number, key: string, reason: WordReviewReason, total: number, offset: number, limit: number, has_more: boolean, items: Array<WordOccurrenceItem>, };
+
+export type ListWordOccurrencesArgs = { scope_node_ids?: Array<NodeId>, key: string, reason: WordReviewReason, offset?: number, limit?: number, };
+
+export type AcceptWordsArgs = { words: Array<string>, expected_state_version?: number, };
+
+export type AcceptedWordsReport = { state_version: number, words: Array<string>, total: number, };
+
 export type InspectImagesArgs = { volume_id: number, };
 
 export type ConfigureImageArgs = { asset_id: AssetId, spec: ImageSpecPatch, };
@@ -2741,5 +2765,5 @@ export type GetTracesArgs = {
  */
 clear: boolean, };
 
-export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "find_chapter_breaks": FindChapterBreaksArgs } | { "set_physical_splits": PhysicalSplitsCommand } | { "set_nodes_excluded": SetNodesExcludedArgs } | { "read_chapter": ReadChapterArgs } | { "split_paragraph": SplitParagraphArgs } | { "join_paragraph": JoinParagraphArgs } | { "move_figure": MoveFigureArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "undo_at": number } | { "redo_at": number } | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "set_image_dpi_caps": SetImageDpiCapsArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "inspect_preset": InspectPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "reset_settings": ResetSettingsArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_session_limits": SetSessionLimitsArgs } | { "get_traces": GetTracesArgs } | "close_project";
+export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "find_chapter_breaks": FindChapterBreaksArgs } | { "set_physical_splits": PhysicalSplitsCommand } | { "set_nodes_excluded": SetNodesExcludedArgs } | { "read_chapter": ReadChapterArgs } | { "split_paragraph": SplitParagraphArgs } | { "join_paragraph": JoinParagraphArgs } | { "move_figure": MoveFigureArgs } | { "edit_text": EditTextCommand } | { "review_words": WordReviewOptions } | { "list_word_occurrences": ListWordOccurrencesArgs } | { "accept_words": AcceptWordsArgs } | { "remove_accepted_words": AcceptWordsArgs } | "list_accepted_words" | "undo" | "redo" | { "undo_at": number } | { "redo_at": number } | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "set_image_dpi_caps": SetImageDpiCapsArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "inspect_preset": InspectPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "reset_settings": ResetSettingsArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_session_limits": SetSessionLimitsArgs } | { "get_traces": GetTracesArgs } | "close_project";
 

@@ -8106,6 +8106,11 @@ fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
         CoreCommand::JoinParagraph(_) => "join_paragraph",
         CoreCommand::MoveFigure(_) => "move_figure",
         CoreCommand::EditText(_) => "edit_text",
+        CoreCommand::ReviewWords(_) => "review_words",
+        CoreCommand::ListWordOccurrences(_) => "list_word_occurrences",
+        CoreCommand::AcceptWords(_) => "accept_words",
+        CoreCommand::RemoveAcceptedWords(_) => "remove_accepted_words",
+        CoreCommand::ListAcceptedWords => "list_accepted_words",
         CoreCommand::Undo => "undo",
         CoreCommand::Redo => "redo",
         CoreCommand::UndoAt(_) => "undo_at",
@@ -8173,6 +8178,11 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"edit_text":{"replace":{"scope_node_ids":[1],"find":"a","replace":"b","options":{"case_sensitive":true,"include_titles":false,"whole_word":true},"dry_run":true,"expected_state_version":2}}}"#,
         r#"{"edit_text":{"replace":{"find":"(a)","replace":"$1","options":{"case_sensitive":true,"include_titles":false,"regex":true},"dry_run":true}}}"#,
         r#"{"edit_text":{"smart_typography":{"options":{"rules":["dashes"]},"dry_run":true}}}"#,
+        r#"{"review_words":{"include_artifacts":true,"include_source_markers":true,"include_unknown_words":true,"offset":0,"limit":50}}"#,
+        r#"{"list_word_occurrences":{"key":"etext","reason":"source_marker","offset":0,"limit":25}}"#,
+        r#"{"accept_words":{"words":["Cthulhu"],"expected_state_version":1}}"#,
+        r#"{"remove_accepted_words":{"words":["Cthulhu"],"expected_state_version":2}}"#,
+        r#""list_accepted_words""#,
         r#""undo""#,
         r#""redo""#,
         r#"{"undo_at":4}"#,
@@ -8220,7 +8230,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
     );
     assert_eq!(
         seen.len(),
-        36,
+        41,
         "every JSON command variant has a wire sample"
     );
 

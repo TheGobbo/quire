@@ -216,6 +216,7 @@ impl QuireSession {
                     restore_custom_assets: Vec::new(),
                 },
                 replaced_asset_ids_delta: Vec::new(),
+                accepted_words: None,
             };
 
             let mut pending = self.begin_edit(Some(snapshot))?;

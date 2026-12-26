@@ -25,4 +25,14 @@ fn every_file_the_native_binary_skips_by_name_is_a_file_the_web_build_ships() {
             "build.rs embeds {file}"
         );
     }
+    assert_eq!(
+        native_asset("dictionaries/manifest.json"),
+        NativeAsset::Skip,
+        "build.rs must leave on-demand dictionaries out of the native binary"
+    );
+    assert_eq!(
+        native_asset("dictionaries/en-US.zip"),
+        NativeAsset::Skip,
+        "build.rs must leave on-demand dictionary archives out of the native binary"
+    );
 }

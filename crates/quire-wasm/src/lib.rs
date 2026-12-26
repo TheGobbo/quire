@@ -71,6 +71,14 @@ export function create_export_result(report_json, bytes) {
   const report = JSON.parse(report_json);
   return { ...report, bytes: bytes.slice() };
 }
+export function create_dictionary_result(info_json, aff_utf8, dic_utf8, available_stems_json) {
+  return {
+    info: JSON.parse(info_json),
+    aff_utf8: aff_utf8.slice(),
+    dic_utf8: dic_utf8.slice(),
+    available_stems: available_stems_json ? JSON.parse(available_stems_json) : [],
+  };
+}
 ")]
 extern "C" {
     fn record_last_panic(msg: &str);
@@ -82,6 +90,12 @@ extern "C" {
     ) -> JsValue;
     fn push_font_zip_entry(result: &JsValue, filename: &str, bytes: &[u8], replaced: Option<&str>);
     fn create_export_result(report_json: &str, bytes: &[u8]) -> JsValue;
+    fn create_dictionary_result(
+        info_json: &str,
+        aff_utf8: &[u8],
+        dic_utf8: &[u8],
+        available_stems_json: &str,
+    ) -> JsValue;
 }
 
 fn export_result(report: &impl serde::Serialize, bytes: &[u8]) -> Result<JsValue, JsValue> {
@@ -1152,6 +1166,110 @@ impl WasmQuireSession {
             .load_project_archive(archive_bytes)
             .map_err(session_err)?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Validates, normalizes to UTF-8, parses, and activates a raw Hunspell `.aff` + `.dic` pair.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_dictionary_pair(
+        &mut self,
+        id: &str,
+        name: &str,
+        language: Option<String>,
+        source: Option<String>,
+        license: Option<String>,
+        aff_bytes: &[u8],
+        dic_bytes: &[u8],
+    ) -> Result<JsValue, JsValue> {
+        let (loaded, files) = quire_core::spell::admit_and_parse_dictionary(
+            aff_bytes,
+            dic_bytes,
+            id,
+            name,
+            language.as_deref(),
+            source,
+            license,
+        )
+        .map_err(session_err)?;
+        let info_json =
+            serde_json::to_string(&files.info).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.inner.set_active_dictionary(loaded);
+        Ok(create_dictionary_result(
+            &info_json,
+            &files.aff_utf8,
+            &files.dic_utf8,
+            "",
+        ))
+    }
+
+    /// Extracts, validates, normalizes to UTF-8, parses, and activates a `.oxt` or `.zip` dictionary pack.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_dictionary_archive(
+        &mut self,
+        id_override: Option<String>,
+        name_override: Option<String>,
+        language_override: Option<String>,
+        source: Option<String>,
+        license_override: Option<String>,
+        preferred_stem: Option<String>,
+        zip_bytes: &[u8],
+    ) -> Result<JsValue, JsValue> {
+        let (loaded, files, available_stems) =
+            quire_core::spell::admit_and_parse_dictionary_archive(
+                zip_bytes,
+                id_override.as_deref(),
+                name_override.as_deref(),
+                language_override.as_deref(),
+                source,
+                license_override,
+                preferred_stem.as_deref(),
+            )
+            .map_err(session_err)?;
+        let info_json =
+            serde_json::to_string(&files.info).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let stems_json =
+            serde_json::to_string(&available_stems).unwrap_or_else(|_| "[]".to_string());
+        self.inner.set_active_dictionary(loaded);
+        Ok(create_dictionary_result(
+            &info_json,
+            &files.aff_utf8,
+            &files.dic_utf8,
+            &stems_json,
+        ))
+    }
+
+    /// Activates an already-normalized dictionary from Browser IndexedDB (skipping re-parse if already active).
+    pub fn load_active_dictionary(
+        &mut self,
+        info_json: &str,
+        aff_utf8: &[u8],
+        dic_utf8: &[u8],
+    ) -> Result<String, JsValue> {
+        let info: quire_core::spell::DictionaryInfo = parse_json(info_json)?;
+        if let Some(active) = self.inner.active_dictionary_info()
+            && active.id == info.id
+            && active.sha256 == info.sha256
+        {
+            return serde_json::to_string(active).map_err(|e| JsValue::from_str(&e.to_string()));
+        }
+        let (loaded, _) = quire_core::spell::admit_and_parse_dictionary(
+            aff_utf8,
+            dic_utf8,
+            &info.id,
+            &info.name,
+            info.language.as_deref(),
+            info.source,
+            info.license,
+        )
+        .map_err(session_err)?;
+        let active_json =
+            serde_json::to_string(&loaded.info).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.inner.set_active_dictionary(loaded);
+        Ok(active_json)
+    }
+
+    /// Drops the active cached dictionary from the WASM session.
+    pub fn clear_active_dictionary(&mut self) {
+        self.inner.clear_active_dictionary();
     }
 }
 
