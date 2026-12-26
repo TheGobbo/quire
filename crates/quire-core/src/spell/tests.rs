@@ -1437,6 +1437,79 @@ fn canonical_key_idempotence_paired_caption_skip_af_budget_long_af_and_stem_disa
         "{sf_err}"
     );
 
+    // Lowercase `flag num` is ignored by `spellbook`'s exact-case AFF_PARSERS, so Quire MUST NOT
+    // switch accounting to numeric mode and undercount the preceding FLAG UTF-8 AF bomb!
+    let lower_flag_aff = format!("{tab_bomb_aff}flag num\n");
+    let lf_err = admit_and_parse_dictionary(
+        lower_flag_aff.as_bytes(),
+        space_after_slash_dic.as_bytes(),
+        "lower-flag-bomb",
+        "Lower Flag Bomb",
+        None,
+        None,
+        None,
+    )
+    .err()
+    .expect("lowercase `flag num` must be ignored identically to spellbook");
+    assert!(
+        lf_err.to_string().contains("flag memory budget"),
+        "{lf_err}"
+    );
+
+    // `#` comment lines in `.dic` (even > 65,535 bytes or filled with spaces) are skipped by
+    // `spellbook` and MUST NOT consume entry-length or whitespace budgets.
+    let huge_comment_dic = format!(
+        "1\n#{}\n# {}\nhello\n",
+        "a".repeat(70_000),
+        " ".repeat(70_000)
+    );
+    let (comment_dict, _) = admit_and_parse_dictionary(
+        b"SET UTF-8\n",
+        huge_comment_dic.as_bytes(),
+        "comment-dic",
+        "Comment Dic",
+        None,
+        None,
+        None,
+    )
+    .expect("oversized `#` comment lines in .dic must be skipped identically to spellbook");
+    assert!(comment_dict.check("hello"));
+
+    // Sequential legacy mode: Latin-1 `FLAG UTF-8` + `AF é` + later `FLAG long` + `cat/1` is valid
+    // because `AF é` was decoded under `FLAG UTF-8`, while `SFX AB 0 s\/àá .` under `FLAG long`
+    // splits at the first `/` in `spellbook` and MUST be rejected.
+    let mut seq_legacy_aff = b"SET ISO8859-1\nFLAG UTF-8\nAF 1\nAF ".to_vec();
+    seq_legacy_aff.push(0xE9); // 'é' in ISO-8859-1, parsed under FLAG UTF-8
+    seq_legacy_aff.extend_from_slice(b"\nFLAG long\n");
+    let (seq_dict, _) = admit_and_parse_dictionary(
+        &seq_legacy_aff,
+        b"1\ncat/1\n",
+        "seq-legacy",
+        "Seq Legacy",
+        None,
+        None,
+        None,
+    )
+    .expect("AF defined under FLAG UTF-8 before switching to FLAG long must succeed");
+    assert!(seq_dict.check("cat"));
+
+    let mut escaped_sfx_aff = b"SET ISO8859-1\nFLAG long\nSFX AB Y 1\nSFX AB 0 s\\/".to_vec();
+    escaped_sfx_aff.extend_from_slice(&[0xE0, 0xE1]);
+    escaped_sfx_aff.extend_from_slice(b" .\n");
+    assert!(
+        admit_and_parse_dictionary(
+            &escaped_sfx_aff,
+            b"1\nwalk/AB\n",
+            "escaped-sfx-long",
+            "Escaped SFX Long",
+            None,
+            None,
+            None,
+        )
+        .is_err(),
+        "SFX continuation with `\\/` splits at first `/` in spellbook and must fail legacy FLAG long check"
+    );
+
     // Sub-65,535-byte line with 65,000 internal spaces would trigger quadratic lookahead inside
     // `spellbook` if not blocked first; must fail in well under 1 second.
     let quad_dic = format!("1\nhello{}world\n", " ".repeat(65_000));

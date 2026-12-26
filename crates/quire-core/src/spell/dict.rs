@@ -275,124 +275,24 @@ fn detect_declared_encoding(aff_raw: &[u8]) -> Option<String> {
     None
 }
 
-/// Parses one recognized `FLAG` mode token identically to `spellbook::aff::FlagType::from_str`.
+/// Iterates over lines identically to `spellbook-0.4.2`'s `Lines::new` / `advance_line`:
+/// strips a leading UTF-8 BOM and skips every `#` comment line (ignoring leading whitespace).
+fn spellbook_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+}
+
+/// Parses one recognized `FLAG` mode token identically to `spellbook::aff::FlagType::from_str`
+/// (exact case: `"UTF-8"`, `"long"`, or `"num"`).
 fn parse_flag_mode_token(mode: &str) -> Option<&'static str> {
-    if mode.eq_ignore_ascii_case("utf-8") {
-        Some("utf-8")
-    } else if mode.eq_ignore_ascii_case("long") {
-        Some("long")
-    } else if mode.eq_ignore_ascii_case("num") {
-        Some("num")
-    } else {
-        None
+    match mode {
+        "UTF-8" => Some("utf-8"),
+        "long" => Some("long"),
+        "num" => Some("num"),
+        _ => None,
     }
-}
-
-/// Returns the LAST recognized `FLAG` mode declared in `aff` (matching `spellbook`, which updates
-/// `cx.flag_type` on every `FLAG` directive).
-fn detect_declared_flag_mode(aff: &str) -> Option<&'static str> {
-    let mut last = None;
-    for line in aff.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        if let (Some(cmd), Some(mode)) = (parts.next(), parts.next())
-            && cmd.eq_ignore_ascii_case("FLAG")
-            && let Some(parsed) = parse_flag_mode_token(mode)
-        {
-            last = Some(parsed);
-        }
-    }
-    last
-}
-
-/// Returns `true` if ANY `FLAG long` directive appears in `aff`.
-fn aff_declares_long_flag(aff: &str) -> bool {
-    aff.lines().any(|line| {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            return false;
-        }
-        let mut parts = trimmed.split_whitespace();
-        matches!(
-            (parts.next(), parts.next()),
-            (Some(cmd), Some(mode)) if cmd.eq_ignore_ascii_case("FLAG") && mode.eq_ignore_ascii_case("long")
-        )
-    })
-}
-
-/// Checks whether a legacy 8-bit `FLAG long` dictionary uses non-ASCII characters anywhere in
-/// flag positions (`spellbook`'s exhaustive `AFF_PARSERS` flag directives, `AF` aliases,
-/// `PFX`/`SFX` header & continuation `/flags`, `COMPOUNDRULE`, `CHECKCOMPOUNDPATTERN`, and `.dic`
-/// `/flags`), which `spellbook`'s UTF-8 `FlagType::Long` parser would mis-split across multi-byte leads.
-fn has_non_ascii_long_flags(aff: &str, dic: &str) -> bool {
-    const SINGLE_FLAG_DIRECTIVES: &[&str] = &[
-        "FORBIDDENWORD",
-        "CIRCUMFIX",
-        "KEEPCASE",
-        "NEEDAFFIX",
-        "NOSUGGEST",
-        "SUBSTANDARD",
-        "WARN",
-        "COMPOUNDFLAG",
-        "COMPOUNDBEGIN",
-        "COMPOUNDMIDDLE",
-        "COMPOUNDEND",
-        "ONLYINCOMPOUND",
-        "COMPOUNDPERMITFLAG",
-        "COMPOUNDFORBIDFLAG",
-        "COMPOUNDROOT",
-        "FORCEUCASE",
-    ];
-    for line in aff.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let Some(cmd) = parts.next() else {
-            continue;
-        };
-        if SINGLE_FLAG_DIRECTIVES
-            .iter()
-            .any(|d| cmd.eq_ignore_ascii_case(d))
-            || cmd.eq_ignore_ascii_case("AF")
-            || cmd.eq_ignore_ascii_case("COMPOUNDRULE")
-        {
-            if parts.next().is_some_and(|tok| !tok.is_ascii()) {
-                return true;
-            }
-        } else if cmd.eq_ignore_ascii_case("PFX") || cmd.eq_ignore_ascii_case("SFX") {
-            if parts.next().is_some_and(|tok| !tok.is_ascii()) {
-                return true;
-            }
-            let _strip_or_cross = parts.next();
-            if let Some(add_tok) = parts.next()
-                && let Some(slash) = find_unescaped_slash(add_tok)
-                && !add_tok[slash + 1..].is_ascii()
-            {
-                return true;
-            }
-        } else if cmd.eq_ignore_ascii_case("CHECKCOMPOUNDPATTERN") {
-            for tok in parts.take(2) {
-                if let Some(slash) = find_unescaped_slash(tok)
-                    && !tok[slash + 1..].is_ascii()
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    for line in dic.lines() {
-        if let (Some(flags), _) = extract_dic_flag_str_and_ws_work(line)
-            && !flags.is_ascii()
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// Extracts the raw flag slice from one `.dic` entry line AND an exact O(N) upper bound on
@@ -508,111 +408,190 @@ fn resolve_flag_len(flag_mode: Option<&str>, af_lens: &[usize], raw_flags: &str)
     count_raw_flags(flag_mode, raw_flags)
 }
 
-/// Bounds total expanded flag storage (including `AF` flag-alias fan-out across `.dic` entries,
-/// multi-word stems, and `PFX`/`SFX` continuation flags) and cumulative `.dic` whitespace
-/// lookahead BEFORE calling `spellbook::Dictionary::new`, tracking sequential `FLAG` updates
-/// identically to `spellbook`.
-fn validate_hunspell_flag_budget(aff_utf8: &str, dic_utf8: &str) -> Result<(), SessionError> {
+/// Single-pass sequential `.aff` + `.dic` analyzer matching `spellbook-0.4.2`'s exact uppercase
+/// `AFF_PARSERS`, `#` comment skipping, sequential `FLAG` mode updates, `split_once('/')` affix
+/// continuations, `AF` alias tables, and `.dic` line rules.
+///
+/// Serves as the single source of truth for BOTH legacy non-ASCII `FLAG long` validation (in
+/// `decode_hunspell_pair`) AND expanded flag / whitespace resource budgets (before
+/// `spellbook::Dictionary::new`). Returns whether any recognized `FLAG` directive was declared.
+fn analyze_hunspell_pair(
+    aff_utf8: &str,
+    dic_utf8: &str,
+    check_legacy_non_ascii_long: bool,
+    enforce_budgets: bool,
+) -> Result<bool, SessionError> {
+    const SINGLE_FLAG_DIRECTIVES: &[&str] = &[
+        "FORBIDDENWORD",
+        "CIRCUMFIX",
+        "KEEPCASE",
+        "NEEDAFFIX",
+        "NOSUGGEST",
+        "SUBSTANDARD",
+        "WARN",
+        "COMPOUNDFLAG",
+        "COMPOUNDBEGIN",
+        "COMPOUNDMIDDLE",
+        "COMPOUNDEND",
+        "ONLYINCOMPOUND",
+        "COMPOUNDPERMITFLAG",
+        "COMPOUNDFORBIDFLAG",
+        "COMPOUNDROOT",
+        "FORCEUCASE",
+    ];
+    const LEGACY_LONG_ERR: &str = "dictionary uses non-ASCII FLAG long flags in a legacy encoding, which is not supported; convert the dictionary to UTF-8 or FLAG num";
+
     let mut flag_mode: Option<&'static str> = None;
+    let mut any_flag_declared = false;
     let mut af_lens: Vec<usize> = Vec::new();
     let mut af_remaining: usize = 0;
     let mut total_flags: usize = 0;
 
-    for line in aff_utf8.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
+    for line in spellbook_lines(aff_utf8) {
+        let mut parts = line.split_whitespace();
         let Some(cmd) = parts.next() else {
             continue;
         };
-        if cmd.eq_ignore_ascii_case("FLAG")
-            && let Some(mode) = parts.next()
-            && let Some(parsed) = parse_flag_mode_token(mode)
-        {
-            flag_mode = Some(parsed);
-        } else if cmd.eq_ignore_ascii_case("AF")
-            && let Some(val) = parts.next()
-        {
-            // Match `spellbook`: each `AF <N>` header starts another block appended onto `af_lens`,
-            // parsed under the `flag_mode` active at that point in `.aff`.
-            if af_remaining == 0 {
-                if let Ok(n) = val.parse::<usize>() {
-                    af_remaining = n;
-                    af_lens.reserve(n.min(4096));
+        let in_legacy_long = check_legacy_non_ascii_long && flag_mode == Some("long");
+        match cmd {
+            "FLAG" => {
+                if let Some(mode) = parts.next()
+                    && let Some(parsed) = parse_flag_mode_token(mode)
+                {
+                    flag_mode = Some(parsed);
+                    any_flag_declared = true;
                 }
-            } else {
-                let len = count_raw_flags(flag_mode, val);
-                af_lens.push(len);
-                total_flags = total_flags.saturating_add(len);
-                if total_flags > MAX_DICTIONARY_EXPANDED_FLAGS {
-                    return Err(SessionError::InvalidInput(
-                        "Hunspell dictionary exceeds expanded flag memory budget".into(),
-                    ));
+            }
+            "AF" => {
+                if let Some(val) = parts.next() {
+                    // Match `spellbook::aff::parser::parse_flag_aliases`: each `AF <N>` header
+                    // starts a table appended onto `af_lens`, parsed under the `flag_mode` active
+                    // at that line.
+                    if af_remaining == 0 {
+                        if let Ok(n) = val.parse::<usize>() {
+                            af_remaining = n;
+                            if enforce_budgets {
+                                af_lens.reserve(n.min(4096));
+                            }
+                        }
+                    } else {
+                        if in_legacy_long && !val.is_ascii() {
+                            return Err(SessionError::InvalidInput(LEGACY_LONG_ERR.into()));
+                        }
+                        if enforce_budgets {
+                            let len = count_raw_flags(flag_mode, val);
+                            af_lens.push(len);
+                            total_flags = total_flags.saturating_add(len);
+                            if total_flags > MAX_DICTIONARY_EXPANDED_FLAGS {
+                                return Err(SessionError::InvalidInput(
+                                    "Hunspell dictionary exceeds expanded flag memory budget"
+                                        .into(),
+                                ));
+                            }
+                        }
+                        af_remaining -= 1;
+                    }
                 }
-                af_remaining -= 1;
             }
-        } else if (cmd.eq_ignore_ascii_case("PFX") || cmd.eq_ignore_ascii_case("SFX"))
-            && let Some(add_tok) = parts.nth(2)
-            && let Some((_, raw_flags)) = add_tok.split_once('/')
-        {
-            // Match `spellbook`: `split_word_and_flagset_naive` splits on first `/` and resolves
-            // against the `flag_mode` and `af_lens` active at this line.
-            total_flags =
-                total_flags.saturating_add(resolve_flag_len(flag_mode, &af_lens, raw_flags));
-            if total_flags > MAX_DICTIONARY_EXPANDED_FLAGS {
-                return Err(SessionError::InvalidInput(
-                    "Hunspell dictionary exceeds expanded flag memory budget".into(),
-                ));
+            "PFX" | "SFX" => {
+                let flag_tok = parts.next();
+                if in_legacy_long && flag_tok.is_some_and(|tok| !tok.is_ascii()) {
+                    return Err(SessionError::InvalidInput(LEGACY_LONG_ERR.into()));
+                }
+                let _strip_or_cross = parts.next();
+                if let Some(add_tok) = parts.next()
+                    && let Some((_, raw_flags)) = add_tok.split_once('/')
+                {
+                    // Match `spellbook`: `split_word_and_flagset_naive` splits on the first `/`
+                    // without backslash escaping and resolves under the current `flag_mode`.
+                    if in_legacy_long && !raw_flags.is_ascii() {
+                        return Err(SessionError::InvalidInput(LEGACY_LONG_ERR.into()));
+                    }
+                    if enforce_budgets {
+                        total_flags = total_flags
+                            .saturating_add(resolve_flag_len(flag_mode, &af_lens, raw_flags));
+                        if total_flags > MAX_DICTIONARY_EXPANDED_FLAGS {
+                            return Err(SessionError::InvalidInput(
+                                "Hunspell dictionary exceeds expanded flag memory budget".into(),
+                            ));
+                        }
+                    }
+                }
             }
+            "COMPOUNDRULE" => {
+                if in_legacy_long && parts.next().is_some_and(|tok| !tok.is_ascii()) {
+                    return Err(SessionError::InvalidInput(LEGACY_LONG_ERR.into()));
+                }
+            }
+            "CHECKCOMPOUNDPATTERN" => {
+                if in_legacy_long {
+                    for tok in parts.take(2) {
+                        if let Some((_, raw_flags)) = tok.split_once('/')
+                            && !raw_flags.is_ascii()
+                        {
+                            return Err(SessionError::InvalidInput(LEGACY_LONG_ERR.into()));
+                        }
+                    }
+                }
+            }
+            _ if in_legacy_long
+                && SINGLE_FLAG_DIRECTIVES.contains(&cmd)
+                && parts.next().is_some_and(|tok| !tok.is_ascii()) =>
+            {
+                return Err(SessionError::InvalidInput(LEGACY_LONG_ERR.into()));
+            }
+            _ => {}
         }
     }
 
+    let dic_in_legacy_long = check_legacy_non_ascii_long && flag_mode == Some("long");
+    if !enforce_budgets && !dic_in_legacy_long {
+        return Ok(any_flag_declared);
+    }
+
+    // Match `spellbook-0.4.2`: skip leading `#` comments and the first non-comment row-count line,
+    // then ignore `#` comments, empty lines, and `/...` comment lines on all entry lines.
     let mut total_ws_scan_bytes: usize = 0;
-    for raw_line in dic_utf8.lines() {
+    for raw_line in spellbook_lines(dic_utf8).skip(1) {
         let line = raw_line.trim();
         if line.is_empty() || (line.starts_with('/') && line.len() > 1) {
             continue;
         }
-        if line.len() > u16::MAX as usize {
+        if enforce_budgets && line.len() > u16::MAX as usize {
             return Err(SessionError::InvalidInput(
                 "Hunspell dictionary entry exceeds 65,535-byte limit".into(),
             ));
         }
         let (flags_opt, ws_scan) = extract_dic_flag_str_and_ws_work(line);
-        total_ws_scan_bytes = total_ws_scan_bytes.saturating_add(ws_scan);
-        if total_ws_scan_bytes > MAX_DICTIONARY_WHITESPACE_SCAN_BYTES {
-            return Err(SessionError::InvalidInput(
-                "Hunspell dictionary contains excessive internal whitespace".into(),
-            ));
-        }
-        if let Some(flags) = flags_opt {
-            total_flags = total_flags.saturating_add(resolve_flag_len(flag_mode, &af_lens, flags));
-            if total_flags > MAX_DICTIONARY_EXPANDED_FLAGS {
+        if enforce_budgets {
+            total_ws_scan_bytes = total_ws_scan_bytes.saturating_add(ws_scan);
+            if total_ws_scan_bytes > MAX_DICTIONARY_WHITESPACE_SCAN_BYTES {
                 return Err(SessionError::InvalidInput(
-                    "Hunspell dictionary exceeds expanded flag memory budget".into(),
+                    "Hunspell dictionary contains excessive internal whitespace".into(),
                 ));
             }
         }
+        if let Some(flags) = flags_opt {
+            if dic_in_legacy_long && !flags.is_ascii() {
+                return Err(SessionError::InvalidInput(LEGACY_LONG_ERR.into()));
+            }
+            if enforce_budgets {
+                total_flags =
+                    total_flags.saturating_add(resolve_flag_len(flag_mode, &af_lens, flags));
+                if total_flags > MAX_DICTIONARY_EXPANDED_FLAGS {
+                    return Err(SessionError::InvalidInput(
+                        "Hunspell dictionary exceeds expanded flag memory budget".into(),
+                    ));
+                }
+            }
+        }
     }
-    Ok(())
+    Ok(any_flag_declared)
 }
 
-fn find_unescaped_slash(s: &str) -> Option<usize> {
-    let mut escaped = false;
-    for (idx, ch) in s.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-        } else if ch == '/' {
-            return Some(idx);
-        }
-    }
-    None
+fn validate_hunspell_flag_budget(aff_utf8: &str, dic_utf8: &str) -> Result<(), SessionError> {
+    let _ = analyze_hunspell_pair(aff_utf8, dic_utf8, false, true)?;
+    Ok(())
 }
 
 /// Rewrites a non-UTF-8 `SET <encoding>` directive line to `SET UTF-8` after transcoding so
@@ -731,16 +710,11 @@ pub fn decode_hunspell_pair(
     let aff_utf8 = if encoding == encoding_rs::UTF_8 {
         aff_norm
     } else {
-        let flag_mode = detect_declared_flag_mode(&aff_norm);
-        if aff_declares_long_flag(&aff_norm) && has_non_ascii_long_flags(&aff_norm, &dic_utf8) {
-            return Err(SessionError::InvalidInput(
-                "dictionary uses non-ASCII FLAG long flags in a legacy encoding, which is not supported; convert the dictionary to UTF-8 or FLAG num".into(),
-            ));
-        }
+        let any_flag_declared = analyze_hunspell_pair(&aff_norm, &dic_utf8, true, false)?;
         // Single-byte legacy dictionaries without an explicit FLAG directive used 1 byte = 1 flag.
         // After transcoding to UTF-8, `FLAG UTF-8` preserves a 1-to-1 flag per Unicode scalar so
         // distinct non-ASCII single-byte flags never collapse onto the same UTF-8 leading byte.
-        let inject_utf8_flags = flag_mode.is_none();
+        let inject_utf8_flags = !any_flag_declared;
         rewrite_set_utf8(&aff_norm, inject_utf8_flags)
     };
 
