@@ -128,6 +128,60 @@ export function paletteCommands({
       beacon: t('palette.cmd.direction.beacon'),
       keywords: 'rtl ltr right to left manga arabic hebrew binding direction imposition',
     }),
+    inBookOptions('select-book-language', {
+      id: 'book-language',
+      label: t('bookOpt.language'),
+      hint: t('bookOpt.languageHint'),
+      keywords: 'book language hyphenation spelling locale bcp-47 english portuguese spanish french german',
+    }),
+    inBookOptions('select-heading-style', {
+      id: 'heading-style',
+      label: t('typeset.headingStyle'),
+      hint: t('bookOpt.headingHint'),
+      keywords: 'chapter heading style centered left ornamental alignment title ornament',
+    }),
+    inBookOptions('select-heading-font', {
+      id: 'heading-font',
+      label: t('bookOpt.headingFont'),
+      hint: t('bookOpt.headingFontHint'),
+      keywords: 'chapter heading font display typeface title divider contents',
+    }),
+    inBookOptions('select-chapter-label-mode', {
+      id: 'chapter-label',
+      label: t('bookOpt.groupLabel'),
+      hint: t('bookOpt.labelHint'),
+      keywords: 'chapter label number numbering roman numeral prefix word',
+    }),
+    inBookOptions('accent-custom-picker', {
+      id: 'accent-ink',
+      label: t('bookOpt.sectionAccent'),
+      hint: t('bookOpt.inkCustomPick'),
+      keywords: 'accent color colour ink rubric crimson headings drop cap rules running head swatch',
+    }),
+    inBookOptions('select-lead-in', {
+      id: 'lead-in',
+      label: t('bookOpt.groupLeadIn'),
+      hint: t('bookOpt.leadInHint'),
+      keywords: 'opening lead in first line words small caps uppercase bold chapter start',
+    }),
+    inBookOptions('select-code-font', {
+      id: 'monospace-font',
+      label: t('bookOpt.monospaceFont'),
+      hint: t('bookOpt.monospaceFontHint'),
+      keywords: 'monospace code font preformatted block typewriter fixed width',
+    }),
+    inBookOptions('switch-title-page', {
+      id: 'title-page',
+      label: t('typeset.titlePage'),
+      hint: t('bookOpt.titlePageHint'),
+      keywords: 'include title page front matter cover book pages',
+    }),
+    inBookOptions('switch-end-page', {
+      id: 'end-page',
+      label: t('bookOpt.endPageLabel'),
+      hint: t('bookOpt.endPageHint'),
+      keywords: 'include end of book page closing recto colophon back matter',
+    }),
     inBookOptions('select-page-number-position', {
       id: 'pageNumbers',
       label: t('palette.cmd.pageNumbers.label'),
@@ -501,7 +555,7 @@ export function paletteCommands({
       label: t('palette.cmd.calibration.label'),
       hint: t('palette.cmd.calibration.hint'),
       group: gPrint,
-      keywords: 'calibration sheet printer test alignment ruler fold center centering print position image shift',
+      keywords: 'calibration sheet printer test alignment ruler fold center centering print position image shift printer checked true',
       run: () => void studio().downloadCalibrationSheet(),
     },
     {
@@ -761,7 +815,7 @@ export function paletteCommands({
       label: t('palette.cmd.settings.label'),
       hint: t('palette.cmd.settings.hint'),
       group: gSettings,
-      keywords: 'settings diagnostics bug report mcp updates version language',
+      keywords: 'settings diagnostics bug report mcp updates version interface language locale ui theme palette accent low memory compile limit timeout custom css',
       run: () => studio().setSettingsOpen(true),
     },
   ];

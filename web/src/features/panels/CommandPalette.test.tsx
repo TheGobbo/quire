@@ -97,4 +97,33 @@ describe('the command palette', () => {
     });
     expect(store.getState().spotlight?.selector).toBe(`[data-testid="${testId}"]`);
   });
+
+  it('indexes Book Options controls including Book language, Accent Ink, headings, lead-in, and monospace font', async () => {
+    const { store } = await mountPalette();
+    for (const [query, expectedLabel, expectedTestId] of [
+      ['book language', /^Language/, 'select-book-language'],
+      ['accent ink', /^Accent Ink/, 'accent-custom-picker'],
+      ['heading style', /^Heading/, 'select-heading-style'],
+      ['heading font', /^Heading font/, 'select-heading-font'],
+      ['chapter numbering', /^Label line/, 'select-chapter-label-mode'],
+      ['lead-in', /^Lead-in/, 'select-lead-in'],
+      ['monospace font', /^Monospace font/, 'select-code-font'],
+      ['end-of-book', /^End-of-Book page/, 'switch-end-page'],
+    ] as const) {
+      await act(async () => {
+        store.getState().setCommandPaletteOpen(true);
+      });
+      const input = document.querySelector<HTMLInputElement>('[data-testid="command-palette-input"]')!;
+      await act(async () => {
+        const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setValue.call(input, query);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const active = input.getAttribute('aria-activedescendant');
+      const shown = active ? document.getElementById(active)?.textContent ?? null : null;
+      expect(shown, query).toMatch(expectedLabel);
+      act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+      expect(store.getState().spotlight?.selector, query).toBe(`[data-testid="${expectedTestId}"]`);
+    }
+  });
 });
