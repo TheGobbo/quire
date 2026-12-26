@@ -423,6 +423,8 @@ pub struct QuireSession {
     archive_total_limit_bytes: usize,
     /// At most one parsed Hunspell dictionary cached in session memory for Review Words.
     active_dictionary: Option<crate::spell::LoadedDictionary>,
+    /// Bounded Review Words scan & dictionary-check cache (evicted on project/dictionary changes).
+    word_review_cache: std::sync::Mutex<crate::spell::review::WordReviewCache>,
     traces: TraceBuffer,
 }
 
@@ -445,6 +447,9 @@ impl Drop for QuireSession {
         self.nudge_cache = None;
         self.chapter_preview_cache = None;
         self.leaf_estimate_cache = None;
+        if let Ok(mut cache) = self.word_review_cache.lock() {
+            cache.clear_all();
+        }
         if had_state {
             evict_typst_cache();
         }
@@ -490,6 +495,9 @@ impl QuireSession {
             max_undo_asset_bytes: MAX_UNDO_ASSET_BYTES,
             archive_total_limit_bytes: crate::policy::runtime_max_archive_total_bytes(),
             active_dictionary: None,
+            word_review_cache: std::sync::Mutex::new(
+                crate::spell::review::WordReviewCache::default(),
+            ),
             traces: TraceBuffer::default(),
         }
     }
@@ -836,6 +844,9 @@ impl QuireSession {
         self.prepared_asset_cache.clear();
         if let Ok(mut guard) = self.archive_font_bytes_cache.lock() {
             *guard = None;
+        }
+        if let Ok(mut guard) = self.word_review_cache.lock() {
+            guard.clear_all();
         }
         self.bump_work_gen();
         self.staged_asset_batch = None;
@@ -1567,6 +1578,9 @@ impl QuireSession {
         self.prepared_asset_cache.clear();
         if let Ok(mut guard) = self.archive_font_bytes_cache.lock() {
             *guard = None;
+        }
+        if let Ok(mut guard) = self.word_review_cache.lock() {
+            guard.clear_snapshot();
         }
         self.bump_work_gen();
         self.staged_asset_batch = None;

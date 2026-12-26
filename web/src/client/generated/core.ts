@@ -2664,7 +2664,7 @@ export type WordReviewReason = "mixed_digit" | "broken_hyphen" | "source_marker"
 
 export type SegmentScanOptions = { include_artifacts: boolean, include_source_markers: boolean, include_unknown_words: boolean, };
 
-export type WordReviewOptions = { scope_node_ids?: Array<NodeId>, include_artifacts?: boolean, include_source_markers?: boolean, include_unknown_words?: boolean, offset?: number, limit?: number, filter?: string, };
+export type WordReviewOptions = { scope_node_ids?: Array<NodeId>, include_artifacts?: boolean, include_source_markers?: boolean, include_unknown_words?: boolean, offset?: number, limit?: number, filter?: string, defer_group_details?: boolean, };
 
 export type WordReviewSample = { node_id: NodeId, chapter_title: string, block_index?: number | null, before: string, matched: string, after: string, };
 
@@ -2672,9 +2672,9 @@ export type WordReviewGroup = { key: string, word: string, category: WordReviewC
 
 export type WordReviewReport = { state_version: number, book_language?: string | null, dictionary_id?: string | null, dictionary_name?: string | null, dictionary_language?: string | null, total_words_scanned: number, total_groups: number, total_occurrences: number, artifact_groups: number, unknown_groups: number, accepted_count: number, skipped_code_blocks: number, groups: Array<WordReviewGroup>, offset: number, limit: number, has_more: boolean, };
 
-export type WordOccurrenceItem = { node_id: NodeId, chapter_title: string, block_index?: number | null, before: string, matched: string, after: string, };
+export type WordOccurrenceItem = { node_id: NodeId, chapter_title: string, block_index?: number | null, change_ordinal?: number | null, before: string, matched: string, after: string, };
 
-export type WordOccurrencesReport = { state_version: number, key: string, reason: WordReviewReason, total: number, offset: number, limit: number, has_more: boolean, items: Array<WordOccurrenceItem>, };
+export type WordOccurrencesReport = { state_version: number, key: string, word: string, reason: WordReviewReason, suggestions: Array<string>, whole_word_replaceable: boolean, acceptable: boolean, total: number, offset: number, limit: number, has_more: boolean, items: Array<WordOccurrenceItem>, };
 
 export type ListWordOccurrencesArgs = { scope_node_ids?: Array<NodeId>, key: string, reason: WordReviewReason, include_artifacts?: boolean, include_source_markers?: boolean, include_unknown_words?: boolean, offset?: number, limit?: number, };
 

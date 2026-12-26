@@ -1746,3 +1746,399 @@ fn canonical_key_idempotence_paired_caption_skip_af_budget_long_af_and_stem_disa
         t_big.elapsed()
     );
 }
+
+#[test]
+fn broken_hyphen_inline_ordinals_footnote_reading_order_and_cache_parity() {
+    use crate::edit::{ChangeOccurrence, ReplaceOptions, SampleWindow};
+    use crate::model::{AssetId, Block, ImageSpec, Inline};
+    use crate::spell::review::SegmentScanOptions;
+
+    let (dict, _) = admit_and_parse_dictionary(
+        MINI_EN_AFF.as_bytes(),
+        MINI_EN_DIC.as_bytes(),
+        "en-us",
+        "English",
+        Some("en-US"),
+        None,
+        None,
+    )
+    .unwrap();
+
+    // Chapter 1:
+    // - Clean broken hyphen (`para- graph`) -> `whole_word_replaceable == true` + inline fixable.
+    // - Paragraph with inline footnote + nested footnote sharing the same typo `typoo`
+    //   so reading order is: [0] host "First typoo", [1] outer note "note typoo",
+    //   [2] nested note "inner typoo", [3] host "tail typoo".
+    // - Shared caption image placed here first (so Chapter 2's blockquote skips its duplicate).
+    // Chapter 2:
+    // - BlockQuote starting with duplicate shared-caption image followed by prose `ghoste`,
+    //   verifying `seg_slot` snippet extraction stays invariant across handled_overrides.
+    // - Broken hyphen collision (`sub-para- graph` alongside `para- graph`) tested separately.
+    let mut work = sample_work(vec![
+        (
+            "Chapter One",
+            vec![
+                para("A clean para- graph waits here."),
+                Block::Paragraph {
+                    content: vec![
+                        Inline::Text("First typoo before".into()),
+                        Inline::Footnote(vec![
+                            Inline::Text("note typoo ".into()),
+                            Inline::Footnote(vec![Inline::Text("inner typoo".into())]),
+                            Inline::Text(" end".into()),
+                        ]),
+                        Inline::Text(" tail typoo done.".into()),
+                    ],
+                    align: None,
+                },
+                Block::Image {
+                    asset_id: AssetId("shared".into()),
+                    alt: String::new(),
+                    caption: None,
+                },
+            ],
+        ),
+        (
+            "Chapter Two",
+            vec![Block::BlockQuote(vec![
+                Block::Image {
+                    asset_id: AssetId("shared".into()),
+                    alt: String::new(),
+                    caption: None,
+                },
+                para("Only ghoste sits after the duplicate image."),
+            ])],
+        ),
+    ]);
+    work.assets.items.insert(
+        AssetId("shared".into()),
+        crate::model::Asset::new("image/png", vec![1, 2, 3]),
+    );
+
+    let mut session = session_with_work(work);
+    session.set_active_dictionary(dict);
+    session
+        .project_mut_preserving_work()
+        .unwrap()
+        .image_overrides
+        .insert(
+            AssetId("shared".into()),
+            ImageSpec {
+                caption_override: Some("Shared caption".into()),
+                ..Default::default()
+            },
+        );
+
+    // 1. Deferred group list keeps BrokenHyphen auto-suggestion (`paragraph`), omits eager Hunspell
+    //    suggestions and eager `whole_word_replaceable`.
+    let deferred = session
+        .review_words(&WordReviewOptions {
+            defer_group_details: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let bh = deferred
+        .groups
+        .iter()
+        .find(|g| g.reason == WordReviewReason::BrokenHyphen)
+        .expect("broken hyphen group");
+    assert_eq!(bh.word, "para- graph");
+    assert_eq!(bh.suggestions, vec!["paragraph"]);
+    assert!(!bh.whole_word_replaceable);
+
+    let typoo_deferred = deferred
+        .groups
+        .iter()
+        .find(|g| g.key == "typoo")
+        .expect("typoo deferred");
+    assert!(typoo_deferred.suggestions.is_empty());
+    assert!(!typoo_deferred.whole_word_replaceable);
+
+    // 2. `list_word_occurrences` hits the session snapshot cache and resolves authoritative
+    //    `suggestions`, `whole_word_replaceable`, and reading-order `change_ordinal`.
+    let scan_opts = SegmentScanOptions {
+        include_artifacts: true,
+        include_source_markers: true,
+        include_unknown_words: true,
+    };
+    let bh_occ = session
+        .list_word_occurrences(None, &bh.key, bh.reason, scan_opts, 0, 25)
+        .unwrap();
+    assert_eq!(bh_occ.word, "para- graph");
+    assert_eq!(bh_occ.suggestions, vec!["paragraph"]);
+    assert!(bh_occ.whole_word_replaceable);
+    assert!(bh_occ.acceptable);
+    assert_eq!(bh_occ.items.len(), 1);
+    assert_eq!(bh_occ.items[0].change_ordinal, Some(0));
+
+    let typoo_occ = session
+        .list_word_occurrences(
+            None,
+            "typoo",
+            WordReviewReason::UnknownWord,
+            scan_opts,
+            0,
+            25,
+        )
+        .unwrap();
+    assert!(typoo_occ.whole_word_replaceable);
+    assert_eq!(typoo_occ.total, 4);
+    // Verify true reading order across host + outer footnote + nested footnote + trailing host!
+    assert_eq!(
+        typoo_occ
+            .items
+            .iter()
+            .map(|i| i.change_ordinal)
+            .collect::<Vec<_>>(),
+        vec![Some(0), Some(1), Some(2), Some(3)]
+    );
+    assert!(typoo_occ.items[0].before.contains("First "));
+    assert!(typoo_occ.items[1].before.contains("note "));
+    assert!(typoo_occ.items[2].before.contains("inner "));
+    assert!(typoo_occ.items[3].before.contains("tail "));
+
+    // 3. Verify BlockQuote snippet extraction after skipped duplicate shared image (`ghoste`)
+    //    matches both from cold scan and from warm cache!
+    let ghoste_occ = session
+        .list_word_occurrences(
+            None,
+            "ghoste",
+            WordReviewReason::UnknownWord,
+            scan_opts,
+            0,
+            25,
+        )
+        .unwrap();
+    assert_eq!(ghoste_occ.items.len(), 1);
+    assert!(
+        ghoste_occ.items[0].before.contains("Only ")
+            && ghoste_occ.items[0].after.contains(" sits after"),
+        "blockquote slot shifted: {:?}",
+        ghoste_occ.items[0]
+    );
+
+    // 4. Scope permutation `[2, 1]` vs `[1, 2]` returns identical cached reports.
+    let perm_a = session
+        .review_words(&WordReviewOptions {
+            scope_node_ids: Some(vec![NodeId(2), NodeId(1)]),
+            ..Default::default()
+        })
+        .unwrap();
+    let perm_b = session
+        .review_words(&WordReviewOptions {
+            scope_node_ids: Some(vec![NodeId(1), NodeId(2)]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(perm_a, perm_b);
+
+    // 5. Replacing ONLY occurrence #2 (nested footnote `inner typoo`) via its returned
+    //    `ChangeOccurrence` replaces ONLY that nested footnote occurrence and leaves #0, #1, #3 intact!
+    let target = &typoo_occ.items[2];
+    let occ = ChangeOccurrence {
+        node_id: target.node_id,
+        block_index: target.block_index,
+        ordinal: target.change_ordinal.expect("change_ordinal"),
+    };
+    let rep = session
+        .replace_text_with_version(
+            None,
+            &typoo_occ.word,
+            "typo",
+            &ReplaceOptions {
+                case_sensitive: false,
+                whole_word: true,
+                regex: false,
+                include_titles: true,
+                samples: SampleWindow {
+                    limit: 0,
+                    ..Default::default()
+                },
+                caption_placements: false,
+                own_only: false,
+                skip: None,
+                only: Some(vec![occ]),
+            },
+            false,
+            Some(typoo_occ.state_version),
+        )
+        .unwrap();
+    assert_eq!(rep.replacements, 1);
+
+    // After edit (new state_version), cache invalidates automatically and remaining 3 occurrences
+    // are `First`, `note`, and `tail` (nested `inner` is gone!).
+    let after_typoo = session
+        .list_word_occurrences(
+            None,
+            "typoo",
+            WordReviewReason::UnknownWord,
+            scan_opts,
+            0,
+            25,
+        )
+        .unwrap();
+    assert_eq!(after_typoo.total, 3);
+    assert!(after_typoo.items[0].before.contains("First "));
+    assert!(after_typoo.items[1].before.contains("note "));
+    assert!(after_typoo.items[2].before.contains("tail "));
+
+    // 6. Replace the BrokenHyphen `para- graph` -> `paragraph` via its `change_ordinal`!
+    let bh_after = session
+        .list_word_occurrences(
+            None,
+            "para- graph",
+            WordReviewReason::BrokenHyphen,
+            scan_opts,
+            0,
+            25,
+        )
+        .unwrap();
+    let bh_occ_item = &bh_after.items[0];
+    let bh_rep = session
+        .replace_text_with_version(
+            None,
+            &bh_after.word,
+            &bh_after.suggestions[0],
+            &ReplaceOptions {
+                case_sensitive: false,
+                whole_word: true,
+                regex: false,
+                include_titles: true,
+                samples: SampleWindow {
+                    limit: 0,
+                    ..Default::default()
+                },
+                caption_placements: false,
+                own_only: false,
+                skip: None,
+                only: Some(vec![ChangeOccurrence {
+                    node_id: bh_occ_item.node_id,
+                    block_index: bh_occ_item.block_index,
+                    ordinal: bh_occ_item.change_ordinal.unwrap(),
+                }]),
+            },
+            false,
+            Some(bh_after.state_version),
+        )
+        .unwrap();
+    assert_eq!(bh_rep.replacements, 1);
+    let post_fix = session.review_words(&WordReviewOptions::default()).unwrap();
+    assert!(
+        !post_fix
+            .groups
+            .iter()
+            .any(|g| g.reason == WordReviewReason::BrokenHyphen),
+        "para- graph should be gone after inline replacement"
+    );
+
+    // 7. Negative guard: BrokenHyphen colliding with `sub-para- graph` MUST remain
+    //    `whole_word_replaceable == false` because whole-word search over-matches `sub-para- graph`!
+    let collide_work = sample_work(vec![(
+        "Ch 1",
+        vec![para("A para- graph next to sub-para- graph.")],
+    )]);
+    let collide_session = session_with_work(collide_work);
+    let collide_rep = collide_session
+        .review_words(&WordReviewOptions::default())
+        .unwrap();
+    let collide_bh = collide_rep
+        .groups
+        .iter()
+        .find(|g| g.reason == WordReviewReason::BrokenHyphen)
+        .expect("para- graph");
+    assert_eq!(collide_bh.count, 1);
+    assert!(
+        !collide_bh.whole_word_replaceable,
+        "BrokenHyphen colliding with sub-para- graph must not certify whole_word_replaceable"
+    );
+
+    // 8. In-place `on_words_accepted` cache update matches a fresh uncached scan bit-for-bit
+    //    for both regular spellings (fast path) and broken-hyphen spellings (`"- "` fallback).
+    let (dict2, _) = admit_and_parse_dictionary(
+        MINI_EN_AFF.as_bytes(),
+        MINI_EN_DIC.as_bytes(),
+        "en-us",
+        "English",
+        Some("en-US"),
+        None,
+        None,
+    )
+    .unwrap();
+    let cache_work = sample_work(vec![(
+        "Ch 1",
+        vec![para(
+            "A ghoste and typoo with etext and para- graph and moon- light.",
+        )],
+    )]);
+    let mut cached_session = session_with_work(cache_work.clone());
+    cached_session.set_active_dictionary(dict2);
+    // Warm the snapshot cache + one group's detail entry.
+    let _ = cached_session
+        .review_words(&WordReviewOptions::default())
+        .unwrap();
+    // Accept a regular unknown word (`ghoste`) -> fast-updates snapshot in-place.
+    let ver1 = cached_session.state_version();
+    cached_session
+        .accept_words(&["ghoste".into()], Some(ver1))
+        .unwrap();
+    let cached_after_word = cached_session
+        .review_words(&WordReviewOptions::default())
+        .unwrap();
+    // Compare against a fresh cold session on the exact same live state and dictionary:
+    let (dict3, _) = admit_and_parse_dictionary(
+        MINI_EN_AFF.as_bytes(),
+        MINI_EN_DIC.as_bytes(),
+        "en-us",
+        "English",
+        Some("en-US"),
+        None,
+        None,
+    )
+    .unwrap();
+    let mut cold_session = session_with_work(cache_work);
+    cold_session.set_active_dictionary(dict3);
+    let cold_ver = cold_session.state_version();
+    cold_session
+        .accept_words(&["ghoste".into()], Some(cold_ver))
+        .unwrap();
+    let cold_after_word = cold_session
+        .review_words(&WordReviewOptions::default())
+        .unwrap();
+    assert_eq!(cached_after_word.groups, cold_after_word.groups);
+    assert_eq!(
+        cached_after_word.total_occurrences,
+        cold_after_word.total_occurrences
+    );
+    assert_eq!(
+        cached_after_word.artifact_groups,
+        cold_after_word.artifact_groups
+    );
+    assert_eq!(
+        cached_after_word.unknown_groups,
+        cold_after_word.unknown_groups
+    );
+    assert_eq!(
+        cached_after_word.total_words_scanned,
+        cold_after_word.total_words_scanned
+    );
+    // Accepting a broken hyphen (`para- graph`) containing `"- "` falls back to a full rescan
+    // so broken-hyphen masking stays exact.
+    let ver2 = cached_session.state_version();
+    cached_session
+        .accept_words(&["para- graph".into()], Some(ver2))
+        .unwrap();
+    let ver2_cold = cold_session.state_version();
+    cold_session
+        .accept_words(&["para- graph".into()], Some(ver2_cold))
+        .unwrap();
+    assert_eq!(
+        cached_session
+            .review_words(&WordReviewOptions::default())
+            .unwrap()
+            .groups,
+        cold_session
+            .review_words(&WordReviewOptions::default())
+            .unwrap()
+            .groups
+    );
+}

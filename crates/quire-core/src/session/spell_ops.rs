@@ -6,11 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::error::SessionError;
 use crate::model::{NodeId, SourceKind};
 use crate::policy::MAX_ACCEPTED_WORDS;
-use crate::spell::review::SegmentScanOptions;
+use crate::spell::review::{SegmentScanOptions, list_word_occurrences_cached, review_words_cached};
 use crate::spell::{
     DictionaryInfo, LoadedDictionary, WordOccurrencesReport, WordReviewOptions, WordReviewReason,
-    WordReviewReport, canonical_bounded_key, list_word_occurrences, normalize_accepted_word,
-    review_words,
+    WordReviewReport, canonical_bounded_key, normalize_accepted_word,
 };
 
 use super::{AssetDeltaSnapshot, HistoryScope, ProjectSnapshot, QuireSession, TreeSnapshot};
@@ -28,11 +27,17 @@ impl QuireSession {
     /// Installs a parsed Hunspell dictionary as the active dictionary cached on this session.
     /// At most one parsed dictionary stays resident in session memory (`L8`).
     pub fn set_active_dictionary(&mut self, dict: LoadedDictionary) {
+        if let Ok(mut cache) = self.word_review_cache.lock() {
+            cache.on_dictionary_changed(Some(&dict.info.sha256));
+        }
         self.active_dictionary = Some(dict);
     }
 
     /// Drops the cached active Hunspell dictionary from session memory.
     pub fn clear_active_dictionary(&mut self) {
+        if let Ok(mut cache) = self.word_review_cache.lock() {
+            cache.on_dictionary_changed(None);
+        }
         self.active_dictionary = None;
     }
 
@@ -62,7 +67,11 @@ impl QuireSession {
         for v in &project.volumes {
             printed_node_ids.extend(v.node_ids.iter().copied());
         }
-        review_words(
+        let mut cache = self
+            .word_review_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        review_words_cached(
             work,
             &project.image_overrides,
             &self.exclusions.ids,
@@ -72,6 +81,7 @@ impl QuireSession {
             active_vol_lang,
             self.state_version,
             options,
+            &mut cache,
         )
     }
 
@@ -96,7 +106,11 @@ impl QuireSession {
         for v in &project.volumes {
             printed_node_ids.extend(v.node_ids.iter().copied());
         }
-        list_word_occurrences(
+        let mut cache = self
+            .word_review_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        list_word_occurrences_cached(
             work,
             &project.image_overrides,
             &self.exclusions.ids,
@@ -110,6 +124,7 @@ impl QuireSession {
             scan_opts,
             offset,
             limit,
+            &mut cache,
         )
     }
 
@@ -172,12 +187,14 @@ impl QuireSession {
 
         let mut next = project.accepted_words.clone();
         let mut changed = false;
+        let mut added_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
         if add {
             let mut existing_keys: std::collections::HashSet<String> =
                 next.iter().map(|w| canonical_bounded_key(w)).collect();
             for w in normalized {
                 let k = canonical_bounded_key(&w);
-                if existing_keys.insert(k) {
+                if existing_keys.insert(k.clone()) {
+                    added_keys.insert(k);
                     next.insert(w);
                     changed = true;
                 }
@@ -198,6 +215,7 @@ impl QuireSession {
         }
 
         if changed {
+            let prev_version = self.state_version;
             let snap = ProjectSnapshot {
                 action: action.into(),
                 scope: HistoryScope::default(),
@@ -213,6 +231,13 @@ impl QuireSession {
             self.project_mut_preserving_work()?.accepted_words = next;
             self.finish_edit(edit, Ok(()))?;
             self.bump_state_version();
+            if let Ok(mut cache) = self.word_review_cache.lock() {
+                if add {
+                    cache.on_words_accepted(prev_version, self.state_version, &added_keys);
+                } else {
+                    cache.clear_snapshot();
+                }
+            }
         }
         self.list_accepted_words()
     }

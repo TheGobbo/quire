@@ -1,5 +1,6 @@
 //! Grouped print-prep word & scan-artifact review across a book's prose.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -55,7 +56,10 @@ pub enum WordReviewReason {
     UnknownWord,
 }
 
-/// Request options for [`review_words`].
+/// Request options for [`review_words`]. When `defer_group_details` is `true`, omits eager
+/// per-group Hunspell `suggestions` (keeping zero-cost broken-hyphen auto-fixes) and skips
+/// eager full-book `whole_word_replaceable` checks for the group list so callers can fetch exact
+/// details on demand via [`list_word_occurrences`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
@@ -79,6 +83,9 @@ pub struct WordReviewOptions {
     pub limit: usize,
     #[serde(default)]
     pub filter: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub defer_group_details: bool,
 }
 
 impl Default for WordReviewOptions {
@@ -91,6 +98,7 @@ impl Default for WordReviewOptions {
             offset: 0,
             limit: default_groups_limit(),
             filter: None,
+            defer_group_details: false,
         }
     }
 }
@@ -161,6 +169,8 @@ pub struct WordReviewReport {
 }
 
 /// One occurrence row returned by [`list_word_occurrences`].
+/// `change_ordinal` holds the 0-based `ChangeOccurrence.ordinal` inside `(node_id, block_index)`
+/// when `whole_word_replaceable` is `true`, targeting this exact match in `ReplaceText`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct WordOccurrenceItem {
@@ -169,18 +179,26 @@ pub struct WordOccurrenceItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub change_ordinal: Option<usize>,
     pub before: String,
     pub matched: String,
     pub after: String,
 }
 
-/// Paginated occurrences of one grouped word or artifact.
+/// Paginated occurrences of one grouped word or artifact, together with its representative
+/// spelling, suggestions, and whole-word replaceability.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct WordOccurrencesReport {
     pub state_version: u64,
     pub key: String,
+    pub word: String,
     pub reason: WordReviewReason,
+    pub suggestions: Vec<String>,
+    pub whole_word_replaceable: bool,
+    pub acceptable: bool,
     pub total: usize,
     pub offset: usize,
     pub limit: usize,
@@ -190,7 +208,7 @@ pub struct WordOccurrencesReport {
 
 /// Shared category toggles used by both [`review_words`] and [`list_word_occurrences`] so
 /// classification and masking never diverge between grouped counts and occurrence listings.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct SegmentScanOptions {
     pub include_artifacts: bool,
@@ -288,7 +306,53 @@ fn is_mixed_digit_artifact(token: &str) -> bool {
 }
 
 fn is_source_marker_word(lower: &str) -> bool {
-    SOURCE_MARKER_WORDS.contains(&lower)
+    matches!(lower.len(), 4..=12) && SOURCE_MARKER_WORDS.contains(&lower)
+}
+
+fn contains_www_ascii_ci(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() < 4 {
+        return false;
+    }
+    for i in 0..=bytes.len() - 4 {
+        if bytes[i + 3] == b'.'
+            && (bytes[i] | 0x20) == b'w'
+            && (bytes[i + 1] | 0x20) == b'w'
+            && (bytes[i + 2] | 0x20) == b'w'
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn cow_nfc(s: &str) -> Cow<'_, str> {
+    if s.is_ascii() {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(s.nfc().collect())
+    }
+}
+
+/// Maximum unique surface forms cached in `WordReviewCache::dict_memo` (~3 MiB worst-case).
+const MAX_DICT_MEMO_ENTRIES: usize = 65_536;
+
+/// Maximum total hits retained in `WordReviewCache::snapshot` so pathological books stay bounded.
+const MAX_CACHED_SNAPSHOT_HITS: usize = 500_000;
+
+fn check_with_dictionary_memo(
+    dict: &LoadedDictionary,
+    token_nfc: &str,
+    memo: &mut HashMap<String, bool>,
+) -> bool {
+    if let Some(&ok) = memo.get(token_nfc) {
+        return ok;
+    }
+    let ok = check_with_dictionary(dict, token_nfc);
+    if memo.len() < MAX_DICT_MEMO_ENTRIES {
+        memo.insert(token_nfc.to_string(), ok);
+    }
+    ok
 }
 
 fn is_url_token(slice: &str) -> bool {
@@ -421,76 +485,151 @@ fn snippet_around(text: &str, start: usize, end: usize) -> (String, String, Stri
     (before, matched, after)
 }
 
-/// Extracts plain prose text from inline AST, keeping ruby `<rb>` base text and separating
-/// inline footnotes onto their own segments while leaving a non-word boundary in the host text
-/// (matching `edit::run_plan`'s `NOTE_MARK` separation so adjacent tokens never glue together).
-fn extract_prose_from_inlines(inlines: &[Inline], out: &mut String, footnotes: &mut Vec<String>) {
-    for inline in inlines {
-        match inline {
-            Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => out.push_str(s),
-            Inline::Emphasis(inner) | Inline::Strong(inner) => {
-                extract_prose_from_inlines(inner, out, footnotes);
-            }
-            Inline::Ruby { base, .. } => out.push_str(base),
-            Inline::LineBreak => out.push(' '),
-            Inline::Footnote(note_inlines) => {
-                // Separate surrounding text without introducing a false `- ` broken-hyphen match.
-                if !out.is_empty() && !out.ends_with(char::is_whitespace) {
-                    out.push('\u{200B}');
+struct ExtractedSegment {
+    text: String,
+    base_order: usize,
+    jumps: Vec<(usize, usize)>,
+}
+
+fn order_pos_at(base_order: usize, jumps: &[(usize, usize)], byte_offset: usize) -> usize {
+    if jumps.is_empty() {
+        return base_order + byte_offset;
+    }
+    let idx = jumps.partition_point(|&(b, _)| b <= byte_offset);
+    if idx == 0 {
+        base_order + byte_offset
+    } else {
+        let (jump_byte, order_after) = jumps[idx - 1];
+        order_after + (byte_offset - jump_byte)
+    }
+}
+
+/// Extracts plain prose text from inline AST in true reading order, keeping ruby `<rb>` base text
+/// and separating inline footnotes onto their own segments while recording exact `order_pos` jumps
+/// so hits across host prose and inline footnotes sort identically to `edit::run_plan`.
+fn extract_prose_ordered(
+    inlines: &[Inline],
+    order_cursor: &mut usize,
+) -> (ExtractedSegment, Vec<ExtractedSegment>) {
+    fn walk(
+        inlines: &[Inline],
+        out: &mut String,
+        jumps: &mut Vec<(usize, usize)>,
+        footnotes: &mut Vec<ExtractedSegment>,
+        order_cursor: &mut usize,
+    ) {
+        for inline in inlines {
+            match inline {
+                Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
+                    out.push_str(s);
+                    *order_cursor += s.len();
                 }
-                let mut note = String::new();
-                extract_prose_from_inlines(note_inlines, &mut note, footnotes);
-                if !note.trim().is_empty() {
-                    footnotes.push(note);
+                Inline::Emphasis(inner) | Inline::Strong(inner) => {
+                    walk(inner, out, jumps, footnotes, order_cursor);
+                }
+                Inline::Ruby { base, .. } => {
+                    out.push_str(base);
+                    *order_cursor += base.len();
+                }
+                Inline::LineBreak => {
+                    out.push(' ');
+                    *order_cursor += 1;
+                }
+                Inline::Footnote(note_inlines) => {
+                    // Separate surrounding text without introducing a false `- ` broken-hyphen match.
+                    if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                        out.push('\u{200B}');
+                    }
+                    let note_idx = footnotes.len();
+                    footnotes.push(ExtractedSegment {
+                        text: String::new(),
+                        base_order: *order_cursor,
+                        jumps: Vec::new(),
+                    });
+                    let mut note_text = String::new();
+                    let mut note_jumps = Vec::new();
+                    walk(
+                        note_inlines,
+                        &mut note_text,
+                        &mut note_jumps,
+                        footnotes,
+                        order_cursor,
+                    );
+                    footnotes[note_idx].text = note_text;
+                    footnotes[note_idx].jumps = note_jumps;
+                    jumps.push((out.len(), *order_cursor));
                 }
             }
         }
     }
-}
-
-struct NodeRef<'a> {
-    id: NodeId,
-    title: &'a str,
-}
-
-struct ScopedSegment {
-    node_idx: usize,
-    block_index: Option<usize>,
-    text: String,
-    shared_caption_asset: Option<AssetId>,
+    let base_order = *order_cursor;
+    let mut text = String::new();
+    let mut jumps = Vec::new();
+    let mut footnotes = Vec::new();
+    walk(inlines, &mut text, &mut jumps, &mut footnotes, order_cursor);
+    (
+        ExtractedSegment {
+            text,
+            base_order,
+            jumps,
+        },
+        footnotes,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn collect_block_prose(
+fn visit_inlines_prose<F>(
+    inlines: &[Inline],
+    seg_slot: &mut usize,
+    order_cursor: &mut usize,
+    on_segment: &mut F,
+) where
+    F: FnMut(usize, &str, usize, &[(usize, usize)], Option<&AssetId>),
+{
+    if let [Inline::Text(s)] = inlines {
+        let slot = *seg_slot;
+        *seg_slot += 1;
+        let base = *order_cursor;
+        *order_cursor += s.len();
+        if !s.trim().is_empty() {
+            on_segment(slot, s, base, &[], None);
+        }
+        return;
+    }
+    let (host, notes) = extract_prose_ordered(inlines, order_cursor);
+    let host_slot = *seg_slot;
+    *seg_slot += 1;
+    if !host.text.trim().is_empty() {
+        on_segment(host_slot, &host.text, host.base_order, &host.jumps, None);
+    }
+    for note in notes {
+        let note_slot = *seg_slot;
+        *seg_slot += 1;
+        if !note.text.trim().is_empty() {
+            on_segment(note_slot, &note.text, note.base_order, &note.jumps, None);
+        }
+    }
+}
+
+/// Shared block-prose traversal used identically by both full scanning and on-demand snippet
+/// extraction so `seg_slot` indices never drift across shared-caption dedup boundaries.
+#[allow(clippy::too_many_arguments)]
+fn visit_block_prose<F>(
     node_id: NodeId,
-    node_idx: usize,
-    top_block_index: usize,
     block: &Block,
     path: &mut Vec<usize>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     handled_overrides: &mut HashSet<AssetId>,
-    out: &mut Vec<ScopedSegment>,
+    seg_slot: &mut usize,
+    order_cursor: &mut usize,
     skipped_code_blocks: &mut usize,
-) {
-    let mut push_seg = |text: String, shared_caption_asset: Option<AssetId>| {
-        if !text.trim().is_empty() {
-            out.push(ScopedSegment {
-                node_idx,
-                block_index: Some(top_block_index),
-                text,
-                shared_caption_asset,
-            });
-        }
-    };
+    on_segment: &mut F,
+) where
+    F: FnMut(usize, &str, usize, &[(usize, usize)], Option<&AssetId>),
+{
     match block {
         Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
-            let mut text = String::new();
-            let mut notes = Vec::new();
-            extract_prose_from_inlines(content, &mut text, &mut notes);
-            push_seg(text, None);
-            for note in notes {
-                push_seg(note, None);
-            }
+            visit_inlines_prose(content, seg_slot, order_cursor, on_segment);
         }
         Block::BlockQuote(inner) => {
             for (ci, child) in inner.iter().enumerate() {
@@ -498,45 +637,36 @@ fn collect_block_prose(
                     continue;
                 }
                 path.push(ci);
-                collect_block_prose(
+                visit_block_prose(
                     node_id,
-                    node_idx,
-                    top_block_index,
                     child,
                     path,
                     image_overrides,
                     handled_overrides,
-                    out,
+                    seg_slot,
+                    order_cursor,
                     skipped_code_blocks,
+                    on_segment,
                 );
                 path.pop();
             }
         }
         Block::List { items, .. } => {
             for item in items {
-                let mut text = String::new();
-                let mut notes = Vec::new();
-                extract_prose_from_inlines(item, &mut text, &mut notes);
-                push_seg(text, None);
-                for note in notes {
-                    push_seg(note, None);
-                }
+                visit_inlines_prose(item, seg_slot, order_cursor, on_segment);
             }
         }
         Block::Table { headers, rows } => {
             for cell in headers.iter().chain(rows.iter().flatten()) {
-                let mut text = String::new();
-                let mut notes = Vec::new();
-                extract_prose_from_inlines(cell, &mut text, &mut notes);
-                push_seg(text, None);
-                for note in notes {
-                    push_seg(note, None);
-                }
+                visit_inlines_prose(cell, seg_slot, order_cursor, on_segment);
             }
         }
         Block::Image {
             asset_id, caption, ..
         } => {
+            // Always reserve a slot so `seg_slot` stays invariant to earlier chapters' handled_overrides.
+            let slot = *seg_slot;
+            *seg_slot += 1;
             let occ_key = ImageSpec::occurrence_key_path(node_id, path);
             let active = active_image_caption(
                 asset_id,
@@ -547,11 +677,19 @@ fn collect_block_prose(
             );
             match active {
                 ActiveImageCaption::OccurrenceOverride(text) | ActiveImageCaption::Source(text) => {
-                    push_seg(text.to_string(), None);
+                    let base = *order_cursor;
+                    *order_cursor += text.len();
+                    if !text.trim().is_empty() {
+                        on_segment(slot, text, base, &[], None);
+                    }
                 }
                 ActiveImageCaption::Override(text) => {
                     handled_overrides.insert(asset_id.clone());
-                    push_seg(text.to_string(), Some(asset_id.clone()));
+                    let base = *order_cursor;
+                    *order_cursor += text.len();
+                    if !text.trim().is_empty() {
+                        on_segment(slot, text, base, &[], Some(asset_id));
+                    }
                 }
                 ActiveImageCaption::Hidden | ActiveImageCaption::None => {}
             }
@@ -563,56 +701,74 @@ fn collect_block_prose(
     }
 }
 
-fn collect_scoped_segments<'a>(
-    work: &'a Work,
+fn snippet_for_hit(
+    node: &LiteraryNode,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
-    scope_node_ids: Option<&[NodeId]>,
-    excluded_node_ids: &BTreeSet<NodeId>,
-    printed_node_ids: &BTreeSet<NodeId>,
-) -> Result<(Vec<NodeRef<'a>>, Vec<ScopedSegment>, usize), SessionError> {
-    let scoped_nodes =
-        collect_scoped_nodes(work, scope_node_ids, excluded_node_ids, printed_node_ids)?;
-    let mut node_refs = Vec::with_capacity(scoped_nodes.len());
-    let mut segments = Vec::new();
-    let mut skipped_code_blocks = 0usize;
-    let mut handled_overrides: HashSet<AssetId> = HashSet::new();
-    let mut path = Vec::with_capacity(4);
-
-    for node in scoped_nodes {
-        let node_idx = node_refs.len();
-        node_refs.push(NodeRef {
-            id: node.id,
-            title: node.title.as_str(),
-        });
-        if !node.title.trim().is_empty() {
-            segments.push(ScopedSegment {
-                node_idx,
-                block_index: None,
-                text: node.title.clone(),
-                shared_caption_asset: None,
-            });
+    hit: CachedHit,
+) -> (String, String, String) {
+    let Some(bidx) = hit.block_index else {
+        if hit.end <= node.title.len() {
+            return snippet_around(&node.title, hit.start, hit.end);
         }
-        for (bidx, block) in node.blocks.iter().enumerate() {
-            if masked_paired_image_at(node.id, &[], &node.blocks, bidx, image_overrides).is_some() {
-                continue;
+        return (String::new(), String::new(), String::new());
+    };
+    let Some(block) = node.blocks.get(bidx) else {
+        return (String::new(), String::new(), String::new());
+    };
+    let mut path = vec![bidx];
+    let mut handled_overrides = HashSet::new();
+    let mut seg_slot = 0usize;
+    let mut order_cursor = 0usize;
+    let mut dummy_code = 0usize;
+    let mut found: Option<(String, String, String)> = None;
+    visit_block_prose(
+        node.id,
+        block,
+        &mut path,
+        image_overrides,
+        &mut handled_overrides,
+        &mut seg_slot,
+        &mut order_cursor,
+        &mut dummy_code,
+        &mut |slot, text, _, _, _| {
+            if slot == hit.seg_slot && found.is_none() && hit.end <= text.len() {
+                found = Some(snippet_around(text, hit.start, hit.end));
             }
-            path.clear();
-            path.push(bidx);
-            collect_block_prose(
-                node.id,
-                node_idx,
-                bidx,
-                block,
-                &mut path,
-                image_overrides,
-                &mut handled_overrides,
-                &mut segments,
-                &mut skipped_code_blocks,
-            );
+        },
+    );
+    found.unwrap_or_default()
+}
+
+fn resolve_nodes_by_id<'a>(
+    work: &'a Work,
+    needed: &HashSet<NodeId>,
+) -> HashMap<NodeId, &'a LiteraryNode> {
+    let mut out = HashMap::with_capacity(needed.len());
+    if needed.is_empty() {
+        return out;
+    }
+    fn walk<'a>(
+        nodes: &'a [LiteraryNode],
+        needed: &HashSet<NodeId>,
+        out: &mut HashMap<NodeId, &'a LiteraryNode>,
+    ) {
+        for node in nodes {
+            if needed.contains(&node.id) {
+                out.insert(node.id, node);
+                if out.len() == needed.len() {
+                    return;
+                }
+            }
+            if !node.children.is_empty() {
+                walk(&node.children, needed, out);
+                if out.len() == needed.len() {
+                    return;
+                }
+            }
         }
     }
-
-    Ok((node_refs, segments, skipped_code_blocks))
+    walk(&work.tree, needed, &mut out);
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -624,6 +780,7 @@ struct Hit {
     start: usize,
     end: usize,
     auto_suggestion: Option<String>,
+    editor_clean: bool,
 }
 
 /// Coalesces a possibly unsorted list of half-open byte ranges into sorted disjoint ranges
@@ -663,76 +820,86 @@ fn overlaps_ordered(
 }
 
 /// Scans one prose string for URLs/source markers, broken hyphens, mixed-digit OCR artifacts,
-/// and dictionary-unknown words in strictly linear O(N) time.
+/// and dictionary-unknown words in strictly linear O(N) time with zero-allocation ASCII fast
+/// paths and dictionary-check memoization.
+#[allow(clippy::too_many_arguments)]
 fn scan_segment(
     text: &str,
     dict: Option<&LoadedDictionary>,
+    dict_memo: &mut HashMap<String, bool>,
     accepted_keys: &HashSet<String>,
     opts: SegmentScanOptions,
+    raw_words: &mut Vec<(usize, usize)>,
     total_words_scanned: &mut usize,
 ) -> Vec<Hit> {
     let mut hits = Vec::new();
     let mut url_email_masks: Vec<(usize, usize)> = Vec::new();
 
-    // 1. Detect bare URLs and email addresses in strictly increasing byte order.
-    let mut idx = 0;
-    while idx < text.len() {
-        let rest = &text[idx..];
-        let next_ws = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        let chunk = &rest[..next_ws];
-        let trimmed = chunk.trim_matches(|c: char| {
-            matches!(
-                c,
-                '(' | ')'
-                    | '['
-                    | ']'
-                    | '<'
-                    | '>'
-                    | '"'
-                    | '\''
-                    | '“'
-                    | '”'
-                    | '.'
-                    | ','
-                    | ';'
-                    | ':'
-                    | '\u{200B}'
-            )
-        });
-        if !trimmed.is_empty() && (is_url_token(trimmed) || is_email_like(trimmed)) {
-            let rel_start = chunk.find(trimmed).unwrap_or(0);
-            let abs_start = idx + rel_start;
-            let abs_end = abs_start + trimmed.len();
-            url_email_masks.push((abs_start, abs_end));
-            let bounded = bounded_token_slice(trimmed, MAX_WORD_REVIEW_TOKEN_BYTES);
-            let key = canonical_bounded_key(bounded);
-            if opts.include_source_markers && is_url_token(trimmed) && !accepted_keys.contains(&key)
-            {
-                hits.push(Hit {
-                    key,
-                    word: bounded.to_string(),
-                    category: WordReviewCategory::Artifact,
-                    reason: WordReviewReason::SourceMarker,
-                    start: abs_start,
-                    end: abs_end,
-                    auto_suggestion: None,
-                });
-            }
-        }
-        idx += next_ws;
+    // 1. Detect bare URLs and email addresses in strictly increasing byte order (fast-skipped when
+    //    none of `@`, `://`, or ASCII `www.` can appear in the paragraph).
+    if text.contains('@') || text.contains("://") || contains_www_ascii_ci(text) {
+        let mut idx = 0;
         while idx < text.len() {
-            let ch = text[idx..].chars().next().unwrap();
-            if ch.is_whitespace() {
-                idx += ch.len_utf8();
-            } else {
-                break;
+            let rest = &text[idx..];
+            let next_ws = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let chunk = &rest[..next_ws];
+            let trimmed = chunk.trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '(' | ')'
+                        | '['
+                        | ']'
+                        | '<'
+                        | '>'
+                        | '"'
+                        | '\''
+                        | '“'
+                        | '”'
+                        | '.'
+                        | ','
+                        | ';'
+                        | ':'
+                        | '\u{200B}'
+                )
+            });
+            if !trimmed.is_empty() && (is_url_token(trimmed) || is_email_like(trimmed)) {
+                let rel_start = chunk.find(trimmed).unwrap_or(0);
+                let abs_start = idx + rel_start;
+                let abs_end = abs_start + trimmed.len();
+                url_email_masks.push((abs_start, abs_end));
+                let bounded = bounded_token_slice(trimmed, MAX_WORD_REVIEW_TOKEN_BYTES);
+                let key = canonical_bounded_key(bounded);
+                if opts.include_source_markers
+                    && is_url_token(trimmed)
+                    && !accepted_keys.contains(&key)
+                {
+                    hits.push(Hit {
+                        key,
+                        word: bounded.to_string(),
+                        category: WordReviewCategory::Artifact,
+                        reason: WordReviewReason::SourceMarker,
+                        start: abs_start,
+                        end: abs_end,
+                        auto_suggestion: None,
+                        editor_clean: false,
+                    });
+                }
+            }
+            idx += next_ws;
+            while idx < text.len() {
+                let ch = text[idx..].chars().next().unwrap();
+                if ch.is_whitespace() {
+                    idx += ch.len_utf8();
+                } else {
+                    break;
+                }
             }
         }
     }
 
     // 2. Broken hyphenated line-wraps (`para- graph`), using an ordered cursor over URL masks.
     let mut broken_masks: Vec<(usize, usize)> = Vec::new();
-    if opts.include_artifacts {
+    if opts.include_artifacts && text.contains("- ") {
         let mut url_cursor = 0usize;
         for (dash_idx, _) in text.match_indices("- ") {
             if dash_idx == 0 || dash_idx + 2 >= text.len() {
@@ -785,30 +952,30 @@ fn scan_segment(
                 continue;
             }
             let joined = format!("{left_word}{right_word}");
-            let joined_nfc: String = joined.nfc().collect();
             let auto_suggestion = if let Some(d) = dict {
-                if check_with_dictionary(d, &joined_nfc) {
+                let joined_nfc = cow_nfc(&joined);
+                if check_with_dictionary_memo(d, &joined_nfc, dict_memo) {
                     Some(joined)
                 } else {
                     let hyphenated = format!("{left_word}-{right_word}");
-                    let hyph_nfc: String = hyphenated.nfc().collect();
-                    check_with_dictionary(d, &hyph_nfc).then_some(hyphenated)
+                    let hyph_nfc = cow_nfc(&hyphenated);
+                    check_with_dictionary_memo(d, &hyph_nfc, dict_memo).then_some(hyphenated)
                 }
             } else {
                 Some(joined)
             };
-            let left_nfc: String = left_word.nfc().collect();
-            let right_nfc: String = right_word.nfc().collect();
             let suspicious = match dict {
                 None => true,
                 Some(d) => {
                     auto_suggestion.is_some()
-                        || !check_with_dictionary(d, &left_nfc)
-                        || !check_with_dictionary(d, &right_nfc)
+                        || !check_with_dictionary_memo(d, &cow_nfc(left_word), dict_memo)
+                        || !check_with_dictionary_memo(d, &cow_nfc(right_word), dict_memo)
                 }
             };
             if suspicious {
                 broken_masks.push((start, end));
+                let editor_clean =
+                    !matched.contains('\u{00AD}') && on_editor_word_edges(text, start, end);
                 hits.push(Hit {
                     key,
                     word: matched.to_string(),
@@ -817,6 +984,7 @@ fn scan_segment(
                     start,
                     end,
                     auto_suggestion,
+                    editor_clean,
                 });
             }
         }
@@ -833,21 +1001,24 @@ fn scan_segment(
 
     // 3. Collect Unicode words in O(N), joining internal hyphens (`well-known`, `fazê-lo`,
     //    `21st-century`) and discretionary soft hyphens (`e\u{00AD}text`), using an ordered mask cursor.
-    let raw_words: Vec<(usize, &str)> = text.unicode_word_indices().collect();
+    raw_words.clear();
+    raw_words.extend(text.unicode_word_indices().map(|(s, w)| (s, s + w.len())));
     let mut mask_cursor = 0usize;
+    let mut stack_lower = [0u8; MAX_WORD_REVIEW_TOKEN_BYTES];
     let mut i = 0;
     while i < raw_words.len() {
-        let (mut start, mut slice) = raw_words[i];
-        let mut end = start + slice.len();
+        let (mut start, mut end) = raw_words[i];
+        let mut slice = &text[start..end];
         while i + 1 < raw_words.len() {
-            let (next_start, next_slice) = raw_words[i + 1];
+            let (next_start, next_end) = raw_words[i + 1];
             let gap = &text[end..next_start];
+            let next_slice = &text[next_start..next_end];
             let joins_hyphen = gap == "-"
                 && slice.chars().any(char::is_alphanumeric)
                 && next_slice.chars().any(char::is_alphanumeric);
             let joins_soft_hyphen = !gap.is_empty() && gap.chars().all(|c| c == '\u{00AD}');
             if joins_hyphen || joins_soft_hyphen {
-                end = next_start + next_slice.len();
+                end = next_end;
                 slice = &text[start..end];
                 i += 1;
             } else {
@@ -869,20 +1040,104 @@ fn scan_segment(
         if overlaps_ordered(start, end, &all_masks, &mut mask_cursor) {
             continue;
         }
-        if !trimmed.chars().any(char::is_alphabetic) {
+        let trimmed_is_ascii = trimmed.is_ascii();
+        let has_alpha = if trimmed_is_ascii {
+            trimmed.bytes().any(|b| b.is_ascii_alphabetic())
+        } else {
+            trimmed.chars().any(char::is_alphabetic)
+        };
+        if !has_alpha {
             continue;
         }
         *total_words_scanned += 1;
 
-        let clean_nfc: String = bounded_token_slice(trimmed, MAX_WORD_REVIEW_TOKEN_BYTES)
-            .nfc()
-            .filter(|&c| c != '\u{00AD}')
-            .collect();
+        let word_display = bounded_token_slice(trimmed, MAX_WORD_REVIEW_TOKEN_BYTES);
+        if word_display.is_ascii() {
+            // Zero-allocation ASCII fast path: ASCII is already NFC, has no soft hyphens or curly
+            // apostrophes, and lowercases directly into the stack buffer.
+            let key_src = word_display.trim();
+            let mut has_digit = false;
+            let mut has_hyphen = false;
+            for (slot, &b) in stack_lower.iter_mut().zip(key_src.as_bytes()) {
+                *slot = b.to_ascii_lowercase();
+                if b.is_ascii_digit() {
+                    has_digit = true;
+                } else if b == b'-' {
+                    has_hyphen = true;
+                }
+            }
+            // SAFETY: every byte copied from ASCII `key_src` after `to_ascii_lowercase` is valid ASCII UTF-8.
+            let key_str = std::str::from_utf8(&stack_lower[..key_src.len()]).unwrap_or("");
+            if accepted_keys.contains(key_str) {
+                continue;
+            }
+            let editor_clean =
+                || trimmed.len() == word_display.len() && on_editor_word_edges(text, start, end);
+
+            if opts.include_source_markers && is_source_marker_word(key_str) {
+                hits.push(Hit {
+                    key: key_str.to_string(),
+                    word: word_display.to_string(),
+                    category: WordReviewCategory::Artifact,
+                    reason: WordReviewReason::SourceMarker,
+                    start,
+                    end,
+                    auto_suggestion: None,
+                    editor_clean: editor_clean(),
+                });
+                continue;
+            }
+
+            if has_digit && opts.include_artifacts && is_mixed_digit_artifact(word_display) {
+                hits.push(Hit {
+                    key: key_str.to_string(),
+                    word: word_display.to_string(),
+                    category: WordReviewCategory::Artifact,
+                    reason: WordReviewReason::MixedDigit,
+                    start,
+                    end,
+                    auto_suggestion: None,
+                    editor_clean: editor_clean(),
+                });
+                continue;
+            }
+
+            if opts.include_unknown_words
+                && let Some(d) = dict
+            {
+                if word_display.len() < 2 || is_roman_numeral(word_display) {
+                    continue;
+                }
+                if has_digit && !has_hyphen {
+                    continue;
+                }
+                if !check_with_dictionary_memo(d, word_display, dict_memo) {
+                    hits.push(Hit {
+                        key: key_str.to_string(),
+                        word: word_display.to_string(),
+                        category: WordReviewCategory::UnknownWord,
+                        reason: WordReviewReason::UnknownWord,
+                        start,
+                        end,
+                        auto_suggestion: None,
+                        editor_clean: editor_clean(),
+                    });
+                }
+            }
+            continue;
+        }
+
+        // Full Unicode path (accented letters, curly apostrophes, soft hyphens, non-Latin scripts).
+        let clean_nfc: String = word_display.nfc().filter(|&c| c != '\u{00AD}').collect();
         let key = canonical_bounded_key(&clean_nfc);
         if accepted_keys.contains(&key) {
             continue;
         }
-        let word_display = bounded_token_slice(trimmed, MAX_WORD_REVIEW_TOKEN_BYTES);
+        let editor_clean = || {
+            trimmed.len() == word_display.len()
+                && !trimmed.contains('\u{00AD}')
+                && on_editor_word_edges(text, start, end)
+        };
 
         // Source/ebook markers (`etext`, `pgdp`, `gutenberg`, etc.)
         if opts.include_source_markers && is_source_marker_word(&key) {
@@ -894,12 +1149,14 @@ fn scan_segment(
                 start,
                 end,
                 auto_suggestion: None,
+                editor_clean: editor_clean(),
             });
             continue;
         }
 
         // Mixed-digit OCR artifacts (`1t`, `l0ve`, `0f`, `l0ve-story`), excluding `21st-century`.
-        if opts.include_artifacts && is_mixed_digit_artifact(&clean_nfc) {
+        let has_digit = clean_nfc.bytes().any(|b| b.is_ascii_digit());
+        if has_digit && opts.include_artifacts && is_mixed_digit_artifact(&clean_nfc) {
             hits.push(Hit {
                 key,
                 word: word_display.to_string(),
@@ -908,6 +1165,7 @@ fn scan_segment(
                 start,
                 end,
                 auto_suggestion: None,
+                editor_clean: editor_clean(),
             });
             continue;
         }
@@ -919,13 +1177,11 @@ fn scan_segment(
             if clean_nfc.chars().count() < 2 || is_roman_numeral(&clean_nfc) {
                 continue;
             }
-            if clean_nfc.chars().any(|c| c.is_ascii_digit()) {
+            if has_digit && !clean_nfc.contains('-') {
                 // Allowlisted numeric codes (`20mm`, `1st`, `A4`, `21st-century`).
-                if !clean_nfc.contains('-') {
-                    continue;
-                }
+                continue;
             }
-            if !check_with_dictionary(d, &clean_nfc) {
+            if !check_with_dictionary_memo(d, &clean_nfc, dict_memo) {
                 hits.push(Hit {
                     key,
                     word: word_display.to_string(),
@@ -934,6 +1190,7 @@ fn scan_segment(
                     start,
                     end,
                     auto_suggestion: None,
+                    editor_clean: editor_clean(),
                 });
             }
         }
@@ -997,10 +1254,146 @@ fn starts_uppercase(s: &str) -> bool {
 }
 
 #[derive(Clone, Copy)]
-struct HitLoc {
-    segment_idx: usize,
+struct CachedHit {
+    node_id: NodeId,
+    block_index: Option<usize>,
+    seg_slot: usize,
     start: usize,
     end: usize,
+    order_pos: usize,
+}
+
+struct CachedGroup {
+    key: String,
+    word: String,
+    reason: WordReviewReason,
+    category: WordReviewCategory,
+    all_capitalized: bool,
+    variants: HashMap<String, usize>,
+    hits: Vec<CachedHit>,
+    auto_suggestion: Option<String>,
+    all_hits_editor_clean: bool,
+    shared_caption_assets: Vec<AssetId>,
+    acceptable: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CachedGroupDetail {
+    suggestions: Vec<String>,
+    whole_word_replaceable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WordReviewCacheKey {
+    state_version: u64,
+    dict_sha256: Option<String>,
+    dedup_scope: Option<Vec<NodeId>>,
+    scan_opts: SegmentScanOptions,
+}
+
+struct CachedWordReviewSnapshot {
+    key: WordReviewCacheKey,
+    total_words_scanned: usize,
+    skipped_code_blocks: usize,
+    total_occurrences: usize,
+    artifact_groups: usize,
+    reviewed_node_ids: HashSet<NodeId>,
+    groups: Vec<CachedGroup>,
+    group_index: HashMap<(WordReviewReason, String), usize>,
+    unreviewed_shared_caption_assets: Option<HashSet<AssetId>>,
+    details: HashMap<usize, CachedGroupDetail>,
+}
+
+/// Session-resident bounded cache for Review Words scanning and dictionary lookups.
+///
+/// Retains:
+/// - `dict_memo`: bounded `(dict_sha256, HashMap<String, bool>)` of pure `check_with_dictionary`
+///   results (at most `MAX_DICT_MEMO_ENTRIES`) so repeated scans and post-edit re-scans skip
+///   redundant Hunspell lookups.
+/// - `snapshot`: at most one exact `state_version`-keyed `CachedWordReviewSnapshot` (skipped if
+///   total hits exceed `MAX_CACHED_SNAPSHOT_HITS`) so reopening, pagination, filtering, and
+///   `list_word_occurrences` complete without rescanning the manuscript.
+#[derive(Default)]
+pub(crate) struct WordReviewCache {
+    dict_memo_sha256: Option<String>,
+    dict_memo: HashMap<String, bool>,
+    snapshot: Option<CachedWordReviewSnapshot>,
+}
+
+impl WordReviewCache {
+    pub(crate) fn clear_all(&mut self) {
+        self.dict_memo_sha256 = None;
+        self.dict_memo.clear();
+        self.snapshot = None;
+    }
+
+    pub(crate) fn clear_snapshot(&mut self) {
+        self.snapshot = None;
+    }
+
+    pub(crate) fn on_dictionary_changed(&mut self, next_sha256: Option<&str>) {
+        self.snapshot = None;
+        if self.dict_memo_sha256.as_deref() != next_sha256 {
+            self.dict_memo_sha256 = next_sha256.map(str::to_string);
+            self.dict_memo.clear();
+        }
+    }
+
+    /// Updates an exact-version cached snapshot in-place when `accept_words` adds spellings that
+    /// cannot alter broken-hyphen masks (`"- "`), avoiding a full-manuscript rescan on repeated
+    /// "Allow in book" clicks while preserving bit-for-bit parity with a fresh scan.
+    pub(crate) fn on_words_accepted(
+        &mut self,
+        prev_state_version: u64,
+        next_state_version: u64,
+        added_keys: &HashSet<String>,
+    ) {
+        let Some(snap) = self.snapshot.as_mut() else {
+            return;
+        };
+        if snap.key.state_version != prev_state_version
+            || added_keys.iter().any(|k| k.contains("- "))
+        {
+            self.snapshot = None;
+            return;
+        }
+        snap.key.state_version = next_state_version;
+        let old_groups = std::mem::take(&mut snap.groups);
+        let old_details = std::mem::take(&mut snap.details);
+        let mut new_groups = Vec::with_capacity(old_groups.len());
+        let mut new_index = HashMap::with_capacity(old_groups.len());
+        let mut new_details = HashMap::with_capacity(old_details.len());
+        let mut total_occurrences = 0usize;
+        let mut artifact_groups = 0usize;
+        for (old_idx, group) in old_groups.into_iter().enumerate() {
+            if added_keys.contains(&group.key) {
+                continue;
+            }
+            let new_idx = new_groups.len();
+            total_occurrences += group.hits.len();
+            if group.category == WordReviewCategory::Artifact {
+                artifact_groups += 1;
+            }
+            new_index.insert((group.reason, group.key.clone()), new_idx);
+            if let Some(detail) = old_details.get(&old_idx) {
+                new_details.insert(new_idx, detail.clone());
+            }
+            new_groups.push(group);
+        }
+        snap.groups = new_groups;
+        snap.group_index = new_index;
+        snap.details = new_details;
+        snap.total_occurrences = total_occurrences;
+        snap.artifact_groups = artifact_groups;
+    }
+
+    fn sync_dict_memo(&mut self, dict_sha256: Option<&str>) -> &mut HashMap<String, bool> {
+        if self.dict_memo_sha256.as_deref() != dict_sha256 {
+            self.dict_memo_sha256 = dict_sha256.map(str::to_string);
+            self.dict_memo.clear();
+        }
+        &mut self.dict_memo
+    }
 }
 
 struct GroupAccum {
@@ -1009,8 +1402,10 @@ struct GroupAccum {
     category: WordReviewCategory,
     all_capitalized: bool,
     variants: HashMap<String, usize>,
-    hits: Vec<HitLoc>,
+    hits: Vec<CachedHit>,
     auto_suggestion: Option<String>,
+    all_hits_editor_clean: bool,
+    shared_caption_assets: Vec<AssetId>,
 }
 
 impl GroupAccum {
@@ -1035,6 +1430,25 @@ impl GroupAccum {
         }
         best.map(|(v, _, _, _)| v.to_string())
             .unwrap_or_else(|| self.key.clone())
+    }
+}
+
+fn normalize_group_hit_order(hits: &mut [CachedHit]) {
+    let mut start = 0;
+    while start < hits.len() {
+        let key = (hits[start].node_id, hits[start].block_index);
+        let mut end = start + 1;
+        let mut out_of_order = false;
+        while end < hits.len() && (hits[end].node_id, hits[end].block_index) == key {
+            if hits[end].order_pos < hits[end - 1].order_pos {
+                out_of_order = true;
+            }
+            end += 1;
+        }
+        if out_of_order {
+            hits[start..end].sort_by_key(|h| (h.order_pos, h.start, h.end));
+        }
+        start = end;
     }
 }
 
@@ -1098,13 +1512,12 @@ fn preformatted_blocks_match(
         for block in blocks {
             match block {
                 Block::Preformatted { content, .. } => {
-                    let mut text = String::new();
-                    let mut notes = Vec::new();
-                    extract_prose_from_inlines(content, &mut text, &mut notes);
-                    if text_has_editor_whole_word_match(&text, needle_folded)
+                    let mut cursor = 0usize;
+                    let (host, notes) = extract_prose_ordered(content, &mut cursor);
+                    if text_has_editor_whole_word_match(&host.text, needle_folded)
                         || notes
                             .iter()
-                            .any(|n| text_has_editor_whole_word_match(n, needle_folded))
+                            .any(|n| text_has_editor_whole_word_match(&n.text, needle_folded))
                     {
                         return true;
                     }
@@ -1249,52 +1662,41 @@ fn is_exact_whole_word_replaceable(
     work: &Work,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     scope_node_ids: Option<&[NodeId]>,
-    node_refs: &[NodeRef<'_>],
     unreviewed_shared_caption_assets: &HashSet<AssetId>,
-    segments: &[ScopedSegment],
     skipped_code_blocks: usize,
-    group: &GroupAccum,
-    display_word: &str,
+    group: &CachedGroup,
 ) -> bool {
-    if group.reason == WordReviewReason::BrokenHyphen
-        || display_word.is_empty()
+    let display_word = group.word.as_str();
+    if display_word.is_empty()
         || is_url_token(display_word)
         || display_word.contains('\u{00AD}')
+        || !group.all_hits_editor_clean
     {
         return false;
     }
-    // Every occurrence in this group must be matched by literal case-insensitive whole-word search
-    // inside its segment (rejecting `_etext_`, NFD vs NFC, soft hyphens, mixed straight/curly `'`).
+    // When `ReplaceText` over `scope_node_ids` would modify a shared `caption_override` that
+    // also belongs to an unreviewed/excluded chapter in editor scope, refuse to certify
+    // whole-word replacement in O(1).
+    if group
+        .shared_caption_assets
+        .iter()
+        .any(|aid| unreviewed_shared_caption_assets.contains(aid))
+    {
+        return false;
+    }
+    // Every variant in this group must match `display_word` under literal case-insensitive search
+    // (rejecting NFD vs NFC, soft hyphens, mixed straight/curly `'`).
     let display_folded: Vec<char> = display_word
         .chars()
         .flat_map(editor_search_lowercase)
         .collect();
-    let mut own_counts: HashMap<NodeId, usize> = HashMap::new();
-    for loc in &group.hits {
-        let seg_entry = &segments[loc.segment_idx];
-        let seg = &seg_entry.text;
-        let raw = &seg[loc.start..loc.end];
-        if raw.contains('\u{00AD}') || !on_editor_word_edges(seg, loc.start, loc.end) {
-            return false;
-        }
-        if !raw
+    if !group.variants.keys().all(|variant| {
+        variant
             .chars()
             .flat_map(editor_search_lowercase)
             .eq(display_folded.iter().copied())
-        {
-            return false;
-        }
-        // When `ReplaceText` over `scope_node_ids` would modify a shared `caption_override` that
-        // also belongs to an unreviewed/excluded chapter in editor scope, refuse to certify
-        // whole-word replacement in O(1).
-        if let Some(ref asset_id) = seg_entry.shared_caption_asset
-            && unreviewed_shared_caption_assets.contains(asset_id)
-        {
-            return false;
-        }
-        *own_counts
-            .entry(node_refs[seg_entry.node_idx].id)
-            .or_insert(0) += 1;
+    }) {
+        return false;
     }
     // Never certify whole-word replacement when any skipped preformatted code block in scope matches.
     if skipped_code_blocks > 0 && preformatted_blocks_match(work, scope_node_ids, &display_folded) {
@@ -1326,6 +1728,10 @@ fn is_exact_whole_word_replaceable(
     if rep.matches != group.hits.len() {
         return false;
     }
+    let mut own_counts: HashMap<NodeId, usize> = HashMap::new();
+    for hit in &group.hits {
+        *own_counts.entry(hit.node_id).or_insert(0) += 1;
+    }
     let mut expected_by_node: HashMap<NodeId, usize> = HashMap::new();
     expected_node_match_counts(&work.tree, &own_counts, &mut expected_by_node);
     rep.by_node.len() == expected_by_node.len()
@@ -1335,16 +1741,307 @@ fn is_exact_whole_word_replaceable(
             .all(|nc| expected_by_node.get(&nc.node_id) == Some(&nc.count))
 }
 
-fn deduplicate_scope_ids(scope_node_ids: Option<&[NodeId]>) -> Option<Vec<NodeId>> {
+fn canonical_scope_ids(scope_node_ids: Option<&[NodeId]>) -> Option<Vec<NodeId>> {
     let ids = scope_node_ids?;
-    let mut seen = HashSet::with_capacity(ids.len());
-    let mut out = Vec::with_capacity(ids.len());
-    for &id in ids {
-        if seen.insert(id) {
-            out.push(id);
+    let mut out: Vec<NodeId> = ids.to_vec();
+    out.sort_unstable();
+    out.dedup();
+    Some(out)
+}
+
+impl CachedWordReviewSnapshot {
+    fn ensure_group_detail(
+        &mut self,
+        group_idx: usize,
+        work: &Work,
+        image_overrides: &BTreeMap<AssetId, ImageSpec>,
+        dict: Option<&LoadedDictionary>,
+    ) -> CachedGroupDetail {
+        if let Some(cached) = self.details.get(&group_idx) {
+            return cached.clone();
+        }
+        let unreviewed = self
+            .unreviewed_shared_caption_assets
+            .get_or_insert_with(|| {
+                collect_unreviewed_shared_caption_assets(
+                    work,
+                    image_overrides,
+                    self.key.dedup_scope.as_deref(),
+                    &self.reviewed_node_ids,
+                )
+            });
+        let group = &self.groups[group_idx];
+        let whole_word_replaceable = is_exact_whole_word_replaceable(
+            work,
+            image_overrides,
+            self.key.dedup_scope.as_deref(),
+            unreviewed,
+            self.skipped_code_blocks,
+            group,
+        );
+        let mut suggestions = Vec::new();
+        if let Some(ref auto) = group.auto_suggestion {
+            suggestions.push(auto.clone());
+        } else if group.reason == WordReviewReason::UnknownWord
+            && let Some(d) = dict
+        {
+            suggestions = d.suggest(&group.word, 5);
+        }
+        let detail = CachedGroupDetail {
+            suggestions,
+            whole_word_replaceable,
+        };
+        self.details.insert(group_idx, detail.clone());
+        detail
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_word_review_snapshot(
+    work: &Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    excluded_node_ids: &BTreeSet<NodeId>,
+    printed_node_ids: &BTreeSet<NodeId>,
+    accepted_words: &BTreeSet<String>,
+    dict: Option<&LoadedDictionary>,
+    dict_memo: &mut HashMap<String, bool>,
+    cache_key: WordReviewCacheKey,
+) -> Result<CachedWordReviewSnapshot, SessionError> {
+    let scoped_nodes = collect_scoped_nodes(
+        work,
+        cache_key.dedup_scope.as_deref(),
+        excluded_node_ids,
+        printed_node_ids,
+    )?;
+    let accepted_keys = build_accepted_key_set(accepted_words);
+    let scan_opts = cache_key.scan_opts;
+
+    let mut total_words_scanned = 0usize;
+    let mut skipped_code_blocks = 0usize;
+    let mut groups: HashMap<(WordReviewReason, String), GroupAccum> = HashMap::new();
+    let mut reviewed_node_ids = HashSet::with_capacity(scoped_nodes.len());
+    let mut handled_overrides: HashSet<AssetId> = HashSet::new();
+    let mut path = Vec::with_capacity(4);
+    let mut raw_words: Vec<(usize, usize)> = Vec::with_capacity(128);
+
+    let mut record_hits = |node_id: NodeId,
+                           block_index: Option<usize>,
+                           seg_slot: usize,
+                           text: &str,
+                           base_order: usize,
+                           jumps: &[(usize, usize)],
+                           shared_caption_asset: Option<&AssetId>| {
+        let hits = scan_segment(
+            text,
+            dict,
+            dict_memo,
+            &accepted_keys,
+            scan_opts,
+            &mut raw_words,
+            &mut total_words_scanned,
+        );
+        for hit in hits {
+            let gkey = (hit.reason, hit.key.clone());
+            let loc = CachedHit {
+                node_id,
+                block_index,
+                seg_slot,
+                start: hit.start,
+                end: hit.end,
+                order_pos: order_pos_at(base_order, jumps, hit.start),
+            };
+            match groups.get_mut(&gkey) {
+                Some(acc) => {
+                    acc.hits.push(loc);
+                    if !starts_uppercase(&hit.word) {
+                        acc.all_capitalized = false;
+                    }
+                    if !hit.editor_clean {
+                        acc.all_hits_editor_clean = false;
+                    }
+                    if let Some(aid) = shared_caption_asset
+                        && !acc.shared_caption_assets.contains(aid)
+                    {
+                        acc.shared_caption_assets.push(aid.clone());
+                    }
+                    *acc.variants.entry(hit.word).or_insert(0) += 1;
+                    if acc.auto_suggestion.is_none() {
+                        acc.auto_suggestion = hit.auto_suggestion;
+                    }
+                }
+                None => {
+                    let mut variants = HashMap::with_capacity(2);
+                    let cap = starts_uppercase(&hit.word);
+                    variants.insert(hit.word, 1);
+                    let shared_caption_assets = shared_caption_asset
+                        .map(|aid| vec![aid.clone()])
+                        .unwrap_or_default();
+                    groups.insert(
+                        gkey,
+                        GroupAccum {
+                            key: hit.key,
+                            reason: hit.reason,
+                            category: hit.category,
+                            all_capitalized: cap,
+                            variants,
+                            hits: vec![loc],
+                            auto_suggestion: hit.auto_suggestion,
+                            all_hits_editor_clean: hit.editor_clean,
+                            shared_caption_assets,
+                        },
+                    );
+                }
+            }
+        }
+    };
+
+    for node in scoped_nodes {
+        reviewed_node_ids.insert(node.id);
+        if !node.title.trim().is_empty() {
+            record_hits(node.id, None, 0, &node.title, 0, &[], None);
+        }
+        for (bidx, block) in node.blocks.iter().enumerate() {
+            if masked_paired_image_at(node.id, &[], &node.blocks, bidx, image_overrides).is_some() {
+                continue;
+            }
+            path.clear();
+            path.push(bidx);
+            let mut seg_slot = 0usize;
+            let mut order_cursor = 0usize;
+            visit_block_prose(
+                node.id,
+                block,
+                &mut path,
+                image_overrides,
+                &mut handled_overrides,
+                &mut seg_slot,
+                &mut order_cursor,
+                &mut skipped_code_blocks,
+                &mut |slot, text, base_order, jumps, shared_asset| {
+                    record_hits(
+                        node.id,
+                        Some(bidx),
+                        slot,
+                        text,
+                        base_order,
+                        jumps,
+                        shared_asset,
+                    );
+                },
+            );
         }
     }
-    Some(out)
+
+    let mut all_groups: Vec<CachedGroup> = groups
+        .into_values()
+        .map(|mut acc| {
+            normalize_group_hit_order(&mut acc.hits);
+            let word = acc.pick_display_word();
+            let acceptable = normalize_accepted_word(&word).is_ok();
+            CachedGroup {
+                key: acc.key,
+                word,
+                reason: acc.reason,
+                category: acc.category,
+                all_capitalized: acc.all_capitalized,
+                variants: acc.variants,
+                hits: acc.hits,
+                auto_suggestion: acc.auto_suggestion,
+                all_hits_editor_clean: acc.all_hits_editor_clean,
+                shared_caption_assets: acc.shared_caption_assets,
+                acceptable,
+            }
+        })
+        .collect();
+
+    // High-signal ranking:
+    // 0: OCR scan artifacts (MixedDigit, BrokenHyphen)
+    // 1: Source / ebook markers (`etext`, `pgdp`, URLs)
+    // 2: Low-frequency lowercase unknown words (count <= 3, ascending count -> likely typos)
+    // 3: Higher-frequency lowercase unknown words (descending count -> archaic forms to accept once)
+    // 4: Capitalized / ALL-CAPS unknown words (descending count -> character names to accept once)
+    all_groups.sort_by(|a, b| {
+        let rank = |g: &CachedGroup| -> (u8, usize) {
+            let count = g.hits.len();
+            match g.reason {
+                WordReviewReason::MixedDigit | WordReviewReason::BrokenHyphen => {
+                    (0, usize::MAX - count)
+                }
+                WordReviewReason::SourceMarker => (1, usize::MAX - count),
+                WordReviewReason::UnknownWord if !g.all_capitalized && count <= 3 => (2, count),
+                WordReviewReason::UnknownWord if !g.all_capitalized => (3, usize::MAX - count),
+                WordReviewReason::UnknownWord => (4, usize::MAX - count),
+            }
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.key.cmp(&b.key))
+    });
+
+    let total_occurrences: usize = all_groups.iter().map(|g| g.hits.len()).sum();
+    let artifact_groups = all_groups
+        .iter()
+        .filter(|g| g.category == WordReviewCategory::Artifact)
+        .count();
+    let mut group_index = HashMap::with_capacity(all_groups.len());
+    for (idx, g) in all_groups.iter().enumerate() {
+        group_index.insert((g.reason, g.key.clone()), idx);
+    }
+
+    Ok(CachedWordReviewSnapshot {
+        key: cache_key,
+        total_words_scanned,
+        skipped_code_blocks,
+        total_occurrences,
+        artifact_groups,
+        reviewed_node_ids,
+        groups: all_groups,
+        group_index,
+        unreviewed_shared_caption_assets: None,
+        details: HashMap::new(),
+    })
+}
+
+/// Ensures `cache` holds a snapshot matching `cache_key`, building one if needed. Returns a
+/// mutable borrow of the snapshot (either stored inside `cache` when within `MAX_CACHED_SNAPSHOT_HITS`,
+/// or inside `ephemeral_slot` for pathologically huge hit sets so session memory stays bounded).
+#[allow(clippy::too_many_arguments)]
+fn with_word_review_snapshot<'a>(
+    work: &Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    excluded_node_ids: &BTreeSet<NodeId>,
+    printed_node_ids: &BTreeSet<NodeId>,
+    accepted_words: &BTreeSet<String>,
+    dict: Option<&LoadedDictionary>,
+    cache_key: WordReviewCacheKey,
+    cache: &'a mut WordReviewCache,
+    ephemeral_slot: &'a mut Option<CachedWordReviewSnapshot>,
+) -> Result<&'a mut CachedWordReviewSnapshot, SessionError> {
+    let hit = cache
+        .snapshot
+        .as_ref()
+        .is_some_and(|snap| snap.key == cache_key);
+    if hit {
+        return Ok(cache.snapshot.as_mut().expect("checked snapshot hit"));
+    }
+    let dict_sha = cache_key.dict_sha256.clone();
+    let dict_memo = cache.sync_dict_memo(dict_sha.as_deref());
+    let snap = build_word_review_snapshot(
+        work,
+        image_overrides,
+        excluded_node_ids,
+        printed_node_ids,
+        accepted_words,
+        dict,
+        dict_memo,
+        cache_key,
+    )?;
+    if snap.total_occurrences <= MAX_CACHED_SNAPSHOT_HITS {
+        cache.snapshot = Some(snap);
+        Ok(cache.snapshot.as_mut().expect("stored snapshot"))
+    } else {
+        cache.snapshot = None;
+        *ephemeral_slot = Some(snap);
+        Ok(ephemeral_slot.as_mut().expect("ephemeral snapshot"))
+    }
 }
 
 fn collect_scoped_nodes<'a>(
@@ -1411,6 +2108,171 @@ fn collect_scoped_nodes<'a>(
     Ok(out)
 }
 
+/// Scans included prose in `scope_node_ids` (or the whole work) using `cache` and returns a
+/// bounded, prioritized, paginated [`WordReviewReport`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn review_words_cached(
+    work: &Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    excluded_node_ids: &BTreeSet<NodeId>,
+    printed_node_ids: &BTreeSet<NodeId>,
+    accepted_words: &BTreeSet<String>,
+    dict: Option<&LoadedDictionary>,
+    book_language: Option<String>,
+    state_version: u64,
+    options: &WordReviewOptions,
+    cache: &mut WordReviewCache,
+) -> Result<WordReviewReport, SessionError> {
+    let dedup_scope = canonical_scope_ids(options.scope_node_ids.as_deref());
+    let scan_opts = SegmentScanOptions {
+        include_artifacts: options.include_artifacts,
+        include_source_markers: options.include_source_markers,
+        include_unknown_words: options.include_unknown_words,
+    };
+    let cache_key = WordReviewCacheKey {
+        state_version,
+        dict_sha256: dict.map(|d| d.info.sha256.clone()),
+        dedup_scope,
+        scan_opts,
+    };
+
+    let mut ephemeral = None;
+    let snap = with_word_review_snapshot(
+        work,
+        image_overrides,
+        excluded_node_ids,
+        printed_node_ids,
+        accepted_words,
+        dict,
+        cache_key,
+        cache,
+        &mut ephemeral,
+    )?;
+
+    let filter_lower = options
+        .filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(canonical_bounded_key);
+
+    let (total_groups, total_occurrences, artifact_groups, page_indices): (
+        usize,
+        usize,
+        usize,
+        Vec<usize>,
+    ) = if let Some(ref q) = filter_lower {
+        let matched: Vec<usize> = snap
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| {
+                g.key.contains(q.as_str())
+                    || g.variants
+                        .keys()
+                        .any(|v| canonical_bounded_key(v).contains(q.as_str()))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let total_groups = matched.len();
+        let total_occurrences: usize = matched.iter().map(|&i| snap.groups[i].hits.len()).sum();
+        let artifact_groups = matched
+            .iter()
+            .filter(|&&i| snap.groups[i].category == WordReviewCategory::Artifact)
+            .count();
+        let limit = options.limit.clamp(1, MAX_WORD_REVIEW_GROUPS_PAGE);
+        let offset = options.offset.min(total_groups);
+        let end = (offset + limit).min(total_groups);
+        (
+            total_groups,
+            total_occurrences,
+            artifact_groups,
+            matched[offset..end].to_vec(),
+        )
+    } else {
+        let total_groups = snap.groups.len();
+        let limit = options.limit.clamp(1, MAX_WORD_REVIEW_GROUPS_PAGE);
+        let offset = options.offset.min(total_groups);
+        let end = (offset + limit).min(total_groups);
+        (
+            total_groups,
+            snap.total_occurrences,
+            snap.artifact_groups,
+            (offset..end).collect(),
+        )
+    };
+
+    let unknown_groups = total_groups.saturating_sub(artifact_groups);
+    let limit = options.limit.clamp(1, MAX_WORD_REVIEW_GROUPS_PAGE);
+    let offset = options.offset.min(total_groups);
+    let has_more = offset + page_indices.len() < total_groups;
+
+    // Resolve only the distinct nodes needed for the visible page's sample snippets.
+    let needed_nodes: HashSet<NodeId> = page_indices
+        .iter()
+        .map(|&gi| snap.groups[gi].hits[0].node_id)
+        .collect();
+    let node_map = resolve_nodes_by_id(work, &needed_nodes);
+
+    let mut page_groups = Vec::with_capacity(page_indices.len());
+    for gidx in page_indices {
+        let (suggestions, whole_word_replaceable) = if options.defer_group_details {
+            let g = &snap.groups[gidx];
+            (g.auto_suggestion.iter().cloned().collect(), false)
+        } else {
+            let detail = snap.ensure_group_detail(gidx, work, image_overrides, dict);
+            (detail.suggestions, detail.whole_word_replaceable)
+        };
+        let g = &snap.groups[gidx];
+        let first = g.hits[0];
+        let (chapter_title, before, matched, after) = match node_map.get(&first.node_id) {
+            Some(node) => {
+                let (b, m, a) = snippet_for_hit(node, image_overrides, first);
+                (counted_title(&node.title, MAX_COUNTED_TITLE_BYTES), b, m, a)
+            }
+            None => (String::new(), String::new(), g.word.clone(), String::new()),
+        };
+        let sample = WordReviewSample {
+            node_id: first.node_id,
+            chapter_title,
+            block_index: first.block_index,
+            before,
+            matched,
+            after,
+        };
+        page_groups.push(WordReviewGroup {
+            key: g.key.clone(),
+            word: g.word.clone(),
+            category: g.category,
+            reason: g.reason,
+            count: g.hits.len(),
+            suggestions,
+            sample,
+            whole_word_replaceable,
+            acceptable: g.acceptable,
+        });
+    }
+
+    Ok(WordReviewReport {
+        state_version,
+        book_language,
+        dictionary_id: dict.map(|d| d.info.id.clone()),
+        dictionary_name: dict.map(|d| d.info.name.clone()),
+        dictionary_language: dict.and_then(|d| d.info.language.clone()),
+        total_words_scanned: snap.total_words_scanned,
+        total_groups,
+        total_occurrences,
+        artifact_groups,
+        unknown_groups,
+        accepted_count: accepted_words.len(),
+        skipped_code_blocks: snap.skipped_code_blocks,
+        groups: page_groups,
+        offset,
+        limit,
+        has_more,
+    })
+}
+
 /// Scans included prose in `scope_node_ids` (or the whole work) and returns a bounded,
 /// prioritized, paginated [`WordReviewReport`].
 #[allow(clippy::too_many_arguments)]
@@ -1425,203 +2287,157 @@ pub fn review_words(
     state_version: u64,
     options: &WordReviewOptions,
 ) -> Result<WordReviewReport, SessionError> {
-    let dedup_scope = deduplicate_scope_ids(options.scope_node_ids.as_deref());
-    let (node_refs, segments, skipped_code_blocks) = collect_scoped_segments(
+    let mut local_cache = WordReviewCache::default();
+    review_words_cached(
         work,
         image_overrides,
-        dedup_scope.as_deref(),
         excluded_node_ids,
         printed_node_ids,
-    )?;
-    let accepted_keys = build_accepted_key_set(accepted_words);
-    let scan_opts = SegmentScanOptions {
-        include_artifacts: options.include_artifacts,
-        include_source_markers: options.include_source_markers,
-        include_unknown_words: options.include_unknown_words,
+        accepted_words,
+        dict,
+        book_language,
+        state_version,
+        options,
+        &mut local_cache,
+    )
+}
+
+/// Lists paginated occurrences of one specific flagged group key/reason inside `scope_node_ids`,
+/// reusing `cache` and resolving exact `suggestions`, `whole_word_replaceable`, and
+/// `change_ordinal` for inline replacement.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn list_word_occurrences_cached(
+    work: &Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    excluded_node_ids: &BTreeSet<NodeId>,
+    printed_node_ids: &BTreeSet<NodeId>,
+    accepted_words: &BTreeSet<String>,
+    dict: Option<&LoadedDictionary>,
+    state_version: u64,
+    scope_node_ids: Option<&[NodeId]>,
+    key: &str,
+    reason: WordReviewReason,
+    scan_opts: SegmentScanOptions,
+    offset: usize,
+    limit: usize,
+    cache: &mut WordReviewCache,
+) -> Result<WordOccurrencesReport, SessionError> {
+    let want_key = canonical_bounded_key(key);
+    let dedup_scope = canonical_scope_ids(scope_node_ids);
+    let cache_key = WordReviewCacheKey {
+        state_version,
+        dict_sha256: dict.map(|d| d.info.sha256.clone()),
+        dedup_scope,
+        scan_opts,
     };
 
-    let mut total_words_scanned = 0usize;
-    let mut groups: HashMap<(WordReviewReason, String), GroupAccum> = HashMap::new();
-
-    for (segment_idx, seg) in segments.iter().enumerate() {
-        let hits = scan_segment(
-            &seg.text,
-            dict,
-            &accepted_keys,
-            scan_opts,
-            &mut total_words_scanned,
-        );
-        for hit in hits {
-            let gkey = (hit.reason, hit.key.clone());
-            let loc = HitLoc {
-                segment_idx,
-                start: hit.start,
-                end: hit.end,
-            };
-            match groups.get_mut(&gkey) {
-                Some(acc) => {
-                    acc.hits.push(loc);
-                    if !starts_uppercase(&hit.word) {
-                        acc.all_capitalized = false;
-                    }
-                    *acc.variants.entry(hit.word).or_insert(0) += 1;
-                    if acc.auto_suggestion.is_none() {
-                        acc.auto_suggestion = hit.auto_suggestion;
-                    }
-                }
-                None => {
-                    let mut variants = HashMap::with_capacity(2);
-                    let cap = starts_uppercase(&hit.word);
-                    variants.insert(hit.word, 1);
-                    groups.insert(
-                        gkey,
-                        GroupAccum {
-                            key: hit.key,
-                            reason: hit.reason,
-                            category: hit.category,
-                            all_capitalized: cap,
-                            variants,
-                            hits: vec![loc],
-                            auto_suggestion: hit.auto_suggestion,
-                        },
-                    );
-                }
-            }
-        }
-    }
-
-    let filter_lower = options
-        .filter
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(canonical_bounded_key);
-
-    let mut all_groups: Vec<GroupAccum> = groups
-        .into_values()
-        .filter(|g| {
-            filter_lower.as_ref().is_none_or(|q| {
-                g.key.contains(q.as_str())
-                    || g.variants
-                        .keys()
-                        .any(|v| canonical_bounded_key(v).contains(q.as_str()))
-            })
-        })
-        .collect();
-
-    // High-signal ranking:
-    // 0: OCR scan artifacts (MixedDigit, BrokenHyphen)
-    // 1: Source / ebook markers (`etext`, `pgdp`, URLs)
-    // 2: Low-frequency lowercase unknown words (count <= 3, ascending count -> likely typos)
-    // 3: Higher-frequency lowercase unknown words (descending count -> archaic forms to accept once)
-    // 4: Capitalized / ALL-CAPS unknown words (descending count -> character names to accept once)
-    all_groups.sort_by(|a, b| {
-        let rank = |g: &GroupAccum| -> (u8, usize) {
-            let count = g.hits.len();
-            match g.reason {
-                WordReviewReason::MixedDigit | WordReviewReason::BrokenHyphen => {
-                    (0, usize::MAX - count)
-                }
-                WordReviewReason::SourceMarker => (1, usize::MAX - count),
-                WordReviewReason::UnknownWord if !g.all_capitalized && count <= 3 => (2, count),
-                WordReviewReason::UnknownWord if !g.all_capitalized => (3, usize::MAX - count),
-                WordReviewReason::UnknownWord => (4, usize::MAX - count),
-            }
-        };
-        rank(a).cmp(&rank(b)).then_with(|| a.key.cmp(&b.key))
-    });
-
-    let total_groups = all_groups.len();
-    let total_occurrences: usize = all_groups.iter().map(|g| g.hits.len()).sum();
-    let artifact_groups = all_groups
-        .iter()
-        .filter(|g| g.category == WordReviewCategory::Artifact)
-        .count();
-    let unknown_groups = total_groups.saturating_sub(artifact_groups);
-
-    let limit = options.limit.clamp(1, MAX_WORD_REVIEW_GROUPS_PAGE);
-    let offset = options.offset.min(total_groups);
-    let end = (offset + limit).min(total_groups);
-    let has_more = end < total_groups;
-
-    // Snippets, Hunspell suggestions, and `whole_word_replaceable` editor checks run ONLY for
-    // the visible paginated slice so large books stay linear and fast.
-    let reviewed_node_ids: HashSet<NodeId> = node_refs.iter().map(|n| n.id).collect();
-    let unreviewed_shared_caption_assets = collect_unreviewed_shared_caption_assets(
+    let mut ephemeral = None;
+    let snap = with_word_review_snapshot(
         work,
         image_overrides,
-        dedup_scope.as_deref(),
-        &reviewed_node_ids,
-    );
-    let page_groups = all_groups
-        .into_iter()
-        .skip(offset)
-        .take(end - offset)
-        .map(|g| {
-            let display_word = g.pick_display_word();
-            let first = g.hits[0];
-            let first_seg = &segments[first.segment_idx];
-            let first_node = &node_refs[first_seg.node_idx];
-            let (before, matched, after) = snippet_around(&first_seg.text, first.start, first.end);
-            let sample = WordReviewSample {
-                node_id: first_node.id,
-                chapter_title: counted_title(first_node.title, MAX_COUNTED_TITLE_BYTES),
-                block_index: first_seg.block_index,
+        excluded_node_ids,
+        printed_node_ids,
+        accepted_words,
+        dict,
+        cache_key,
+        cache,
+        &mut ephemeral,
+    )?;
+
+    let limit = limit.clamp(1, MAX_WORD_OCCURRENCES_PAGE);
+    let Some(&gidx) = snap.group_index.get(&(reason, want_key.clone())) else {
+        let acceptable = normalize_accepted_word(&want_key).is_ok();
+        return Ok(WordOccurrencesReport {
+            state_version,
+            key: want_key.clone(),
+            word: want_key,
+            reason,
+            suggestions: Vec::new(),
+            whole_word_replaceable: false,
+            acceptable,
+            total: 0,
+            offset,
+            limit,
+            has_more: false,
+            items: Vec::new(),
+        });
+    };
+
+    let detail = snap.ensure_group_detail(gidx, work, image_overrides, dict);
+    let group = &snap.groups[gidx];
+    let total = group.hits.len();
+    let page_start = offset.min(total);
+    let page_end = (page_start + limit).min(total);
+
+    // Compute exact per-item `ChangeOccurrence.ordinal` across the prefix up to `page_end`.
+    let mut page_ordinals: Vec<Option<usize>> = Vec::with_capacity(page_end - page_start);
+    if detail.whole_word_replaceable {
+        let mut prev_item: Option<(NodeId, Option<usize>)> = None;
+        let mut ord = 0usize;
+        for (idx, hit) in group.hits[..page_end].iter().enumerate() {
+            let item_key = (hit.node_id, hit.block_index);
+            if prev_item == Some(item_key) {
+                ord += 1;
+            } else {
+                prev_item = Some(item_key);
+                ord = 0;
+            }
+            if idx >= page_start {
+                page_ordinals.push(Some(ord));
+            }
+        }
+    } else {
+        page_ordinals.resize(page_end - page_start, None);
+    }
+
+    let needed_nodes: HashSet<NodeId> = group.hits[page_start..page_end]
+        .iter()
+        .map(|h| h.node_id)
+        .collect();
+    let node_map = resolve_nodes_by_id(work, &needed_nodes);
+
+    let items = group.hits[page_start..page_end]
+        .iter()
+        .zip(page_ordinals)
+        .map(|(&hit, change_ordinal)| {
+            let (chapter_title, before, matched, after) = match node_map.get(&hit.node_id) {
+                Some(node) => {
+                    let (b, m, a) = snippet_for_hit(node, image_overrides, hit);
+                    (counted_title(&node.title, MAX_COUNTED_TITLE_BYTES), b, m, a)
+                }
+                None => (
+                    String::new(),
+                    String::new(),
+                    group.word.clone(),
+                    String::new(),
+                ),
+            };
+            WordOccurrenceItem {
+                node_id: hit.node_id,
+                chapter_title,
+                block_index: hit.block_index,
+                change_ordinal,
                 before,
                 matched,
                 after,
-            };
-            let whole_word_replaceable = is_exact_whole_word_replaceable(
-                work,
-                image_overrides,
-                dedup_scope.as_deref(),
-                &node_refs,
-                &unreviewed_shared_caption_assets,
-                &segments,
-                skipped_code_blocks,
-                &g,
-                &display_word,
-            );
-            let mut suggestions = Vec::new();
-            if let Some(auto) = g.auto_suggestion {
-                suggestions.push(auto);
-            } else if g.reason == WordReviewReason::UnknownWord
-                && let Some(d) = dict
-            {
-                suggestions = d.suggest(&display_word, 5);
-            }
-            let acceptable = normalize_accepted_word(&display_word).is_ok();
-            WordReviewGroup {
-                key: g.key,
-                word: display_word,
-                category: g.category,
-                reason: g.reason,
-                count: g.hits.len(),
-                suggestions,
-                sample,
-                whole_word_replaceable,
-                acceptable,
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
 
-    Ok(WordReviewReport {
+    let has_more = page_start + items.len() < total;
+    Ok(WordOccurrencesReport {
         state_version,
-        book_language,
-        dictionary_id: dict.map(|d| d.info.id.clone()),
-        dictionary_name: dict.map(|d| d.info.name.clone()),
-        dictionary_language: dict.and_then(|d| d.info.language.clone()),
-        total_words_scanned,
-        total_groups,
-        total_occurrences,
-        artifact_groups,
-        unknown_groups,
-        accepted_count: accepted_words.len(),
-        skipped_code_blocks,
-        groups: page_groups,
+        key: want_key,
+        word: group.word.clone(),
+        reason,
+        suggestions: detail.suggestions,
+        whole_word_replaceable: detail.whole_word_replaceable,
+        acceptable: group.acceptable,
+        total,
         offset,
         limit,
         has_more,
+        items,
     })
 }
 
@@ -1643,66 +2459,23 @@ pub fn list_word_occurrences(
     offset: usize,
     limit: usize,
 ) -> Result<WordOccurrencesReport, SessionError> {
-    let want_key = canonical_bounded_key(key);
-    let dedup_scope = deduplicate_scope_ids(scope_node_ids);
-    let (node_refs, segments, _) = collect_scoped_segments(
+    let mut local_cache = WordReviewCache::default();
+    list_word_occurrences_cached(
         work,
         image_overrides,
-        dedup_scope.as_deref(),
         excluded_node_ids,
         printed_node_ids,
-    )?;
-    let accepted_keys = build_accepted_key_set(accepted_words);
-    let mut dummy_words = 0usize;
-    let limit = limit.clamp(1, MAX_WORD_OCCURRENCES_PAGE);
-    let mut total = 0usize;
-    let mut page_locs: Vec<HitLoc> = Vec::with_capacity(limit.min(32));
-
-    for (segment_idx, seg) in segments.iter().enumerate() {
-        let hits = scan_segment(&seg.text, dict, &accepted_keys, scan_opts, &mut dummy_words);
-        for hit in hits {
-            if hit.reason != reason || hit.key != want_key {
-                continue;
-            }
-            if total >= offset && page_locs.len() < limit {
-                page_locs.push(HitLoc {
-                    segment_idx,
-                    start: hit.start,
-                    end: hit.end,
-                });
-            }
-            total += 1;
-        }
-    }
-
-    let items = page_locs
-        .into_iter()
-        .map(|loc| {
-            let seg = &segments[loc.segment_idx];
-            let node_ref = &node_refs[seg.node_idx];
-            let (before, matched, after) = snippet_around(&seg.text, loc.start, loc.end);
-            WordOccurrenceItem {
-                node_id: node_ref.id,
-                chapter_title: counted_title(node_ref.title, MAX_COUNTED_TITLE_BYTES),
-                block_index: seg.block_index,
-                before,
-                matched,
-                after,
-            }
-        })
-        .collect::<Vec<_>>();
-
-    let has_more = offset + items.len() < total;
-    Ok(WordOccurrencesReport {
+        accepted_words,
+        dict,
         state_version,
-        key: want_key,
+        scope_node_ids,
+        key,
         reason,
-        total,
+        scan_opts,
         offset,
         limit,
-        has_more,
-        items,
-    })
+        &mut local_cache,
+    )
 }
 
 /// Default limit helper for `ListWordOccurrencesArgs`.
