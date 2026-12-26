@@ -35,9 +35,12 @@ export default function DictionariesTab() {
     });
     if (!result) return;
     const stems = result.available_stems;
+    const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const leafSlug = (s: string) => slug(s.split('/').pop() ?? s);
+    const langSlug = result.dictionary.language ? slug(result.dictionary.language) : null;
     const matchedStem = preferredStem ??
-      stems.find((s) => s.toLowerCase() === result.dictionary.id) ??
-      stems.find((s) => s.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') === result.dictionary.id) ??
+      stems.find((s) => s.toLowerCase() === result.dictionary.id || slug(s) === result.dictionary.id) ??
+      stems.find((s) => leafSlug(s) === result.dictionary.id || (langSlug && (leafSlug(s) === langSlug || leafSlug(s).startsWith(langSlug + '-')))) ??
       stems[0];
     setVariants(stems.length > 1 ? { file, stems, selected: matchedStem } : null);
   }

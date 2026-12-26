@@ -20,9 +20,9 @@ use crate::policy::{MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES};
 /// Maximum number of ZIP central-directory entries accepted in a single archive.
 pub use crate::policy::MAX_IMPORT_ZIP_ENTRIES;
 
-/// Maximum trailing window scanned for a ZIP End-of-Central-Directory (EOCD) record
-/// (`22`-byte fixed EOCD header + `65,535`-byte maximum ZIP comment).
-const MAX_EOCD_SCAN_BYTES: usize = 22 + 65_535;
+/// Maximum trailing window scanned for a ZIP End-of-Central-Directory (EOCD) record,
+/// matching `zip 9.8.2` (`22`-byte fixed EOCD header + `65,536`-byte lookback window).
+const MAX_EOCD_SCAN_BYTES: usize = 22 + 65_536;
 
 /// Classification of a ZIP container derived strictly from central-directory headers
 /// (and an uncompressed stored `mimetype` entry when present) with zero payload decompression.
@@ -102,12 +102,12 @@ fn zip_has_wordprocessingml_content_type_reader<R: Read + Seek + ?Sized>(reader:
 
 /// Locates and validates a ZIP archive's End-of-Central-Directory (and ZIP64 EOCD when sentinel
 /// fields are present) in constant memory, matching `zip 9.8.2` candidate geometry before
-/// enforcing `max_entries`. Returns `(central_directory_offset, central_directory_size)`.
+/// enforcing `max_entries`. Returns `(central_directory_offset, central_directory_size, declared_entries)`.
 fn locate_zip_central_directory<R: Read + Seek + ?Sized>(
     reader: &mut R,
     file_len: u64,
     max_entries: usize,
-) -> Result<(u64, u64), ZipSniffError> {
+) -> Result<(u64, u64, u64), ZipSniffError> {
     if file_len < 4 {
         return Err(ZipSniffError::NotZip);
     }
@@ -135,9 +135,13 @@ fn locate_zip_central_directory<R: Read + Seek + ?Sized>(
         .read_exact(&mut tail)
         .map_err(|_| ZipSniffError::Malformed)?;
 
-    let mut found: Option<(u64, u64)> = None;
+    let mut found: Option<(u64, u64, u64)> = None;
     let mut too_many_fallback: Option<u64> = None;
     let mut i = tail_len - 22;
+    let has_earlier_eocd_sig = |before_idx: usize| -> bool {
+        let end = (before_idx + 3).min(tail.len());
+        end >= 4 && tail[..end].windows(4).any(|w| w == b"PK\x05\x06")
+    };
     loop {
         if tail.get(i..i + 4) == Some(b"PK\x05\x06") {
             let comment_len = usize::from(u16::from_le_bytes([tail[i + 20], tail[i + 21]]));
@@ -223,23 +227,25 @@ fn locate_zip_central_directory<R: Read + Seek + ?Sized>(
                                     return Err(ZipSniffError::TooManyEntries(z64_entries));
                                 }
                                 if z64_entries == 0 {
-                                    if z64_cd_size != 0 {
+                                    if z64_cd_size != 0
+                                        || (z64_cd_off != z64_off && has_earlier_eocd_sig(i))
+                                    {
                                         return Err(ZipSniffError::Malformed);
                                     }
-                                    found = Some((z64_cd_off, 0));
+                                    found = Some((z64_cd_off, 0, 0));
                                     break;
                                 }
                                 let mut sig = [0u8; 4];
                                 if z64_cd_size >= min_cd_bytes
-                                    && z64_cd_off
-                                        .checked_add(z64_cd_size)
-                                        .is_some_and(|end| end <= z64_off)
+                                    && let Some(cd_end) = z64_cd_off.checked_add(z64_cd_size)
+                                    && cd_end <= z64_off
+                                    && (cd_end == z64_off || !has_earlier_eocd_sig(i))
                                     && z64_cd_off < z64_off
                                     && reader.seek(SeekFrom::Start(z64_cd_off)).is_ok()
                                     && reader.read_exact(&mut sig).is_ok()
                                     && &sig == b"PK\x01\x02"
                                 {
-                                    found = Some((z64_cd_off, z64_cd_size));
+                                    found = Some((z64_cd_off, z64_cd_size, z64_entries));
                                     break;
                                 }
                                 return Err(ZipSniffError::Malformed);
@@ -255,17 +261,18 @@ fn locate_zip_central_directory<R: Read + Seek + ?Sized>(
                     if total_entries == 0 {
                         // Matches `zip 9.8.2` `find_central_directory.rs:302-310`.
                         if cd_offset <= eocd_abs {
-                            if cd_size != 0 {
+                            if cd_size != 0 || (cd_offset != eocd_abs && has_earlier_eocd_sig(i)) {
                                 return Err(ZipSniffError::Malformed);
                             }
-                            found = Some((cd_offset, 0));
+                            found = Some((cd_offset, 0, 0));
                             break;
                         }
                     } else if cd_offset.checked_add(4).is_some_and(|e| e <= eocd_abs) {
                         // Matches `zip 9.8.2` `ArchiveOffset::Known(0)` (`find_central_directory.rs:328-333`):
                         // probe `PK\x01\x02` ONLY at `cd_offset` directly. Once confirmed, `Known(0)`
-                        // selects this EOCD, so enforce entry and size limits immediately rather than
-                        // scanning backward to an earlier decoy EOCD.
+                        // selects this EOCD, so enforce entry, size, and non-abutting fallback
+                        // limits immediately rather than letting `zip 9.8.2` fall back to an
+                        // earlier cloaked EOCD on a header parse failure.
                         let mut sig = [0u8; 4];
                         if reader.seek(SeekFrom::Start(cd_offset)).is_ok()
                             && reader.read_exact(&mut sig).is_ok()
@@ -275,14 +282,16 @@ fn locate_zip_central_directory<R: Read + Seek + ?Sized>(
                                 return Err(ZipSniffError::TooManyEntries(total_entries));
                             }
                             let min_cd_bytes = total_entries.saturating_mul(46);
+                            let Some(cd_end) = cd_offset.checked_add(cd_size) else {
+                                return Err(ZipSniffError::Malformed);
+                            };
                             if cd_size < min_cd_bytes
-                                || cd_offset
-                                    .checked_add(cd_size)
-                                    .is_none_or(|end| end > eocd_abs)
+                                || cd_end > eocd_abs
+                                || (cd_end != eocd_abs && has_earlier_eocd_sig(i))
                             {
                                 return Err(ZipSniffError::Malformed);
                             }
-                            found = Some((cd_offset, cd_size));
+                            found = Some((cd_offset, cd_size, total_entries));
                             break;
                         }
                     }
@@ -307,10 +316,14 @@ pub(crate) fn preflight_zip_entries(
     max_entries: usize,
 ) -> Result<usize, ZipSniffError> {
     let mut cursor = std::io::Cursor::new(bytes);
-    let (cd_offset, cd_size) =
+    let (cd_offset, cd_size, declared_entries) =
         locate_zip_central_directory(&mut cursor, bytes.len() as u64, max_entries)?;
     if cd_size == 0 {
-        return Ok(0);
+        return if declared_entries == 0 {
+            Ok(0)
+        } else {
+            Err(ZipSniffError::Malformed)
+        };
     }
     cursor
         .seek(SeekFrom::Start(cd_offset))
@@ -356,6 +369,9 @@ pub(crate) fn preflight_zip_entries(
             .map_err(|_| ZipSniffError::Malformed)?;
         pos = next_pos;
     }
+    if entry_count as u64 != declared_entries {
+        return Err(ZipSniffError::Malformed);
+    }
     Ok(entry_count)
 }
 
@@ -369,7 +385,7 @@ pub fn sniff_zip_container_reader<R: Read + Seek + ?Sized>(
     reader: &mut R,
     file_len: u64,
 ) -> Result<ZipContainerKind, ZipSniffError> {
-    let (cd_offset, cd_size) =
+    let (cd_offset, cd_size, declared_entries) =
         locate_zip_central_directory(reader, file_len, MAX_IMPORT_ZIP_ENTRIES)?;
 
     let mut has_project_json = false;
@@ -493,6 +509,9 @@ pub fn sniff_zip_container_reader<R: Read + Seek + ?Sized>(
         } else if payload.starts_with(b"application/vnd.oasis.opendocument.") {
             has_odt_mimetype = true;
         }
+    }
+    if entry_count as u64 != declared_entries {
+        return Err(ZipSniffError::Malformed);
     }
 
     let kind = if has_epub_container || has_epub_mimetype {
@@ -2090,6 +2109,36 @@ mod tests {
             sniff_zip_container(&vec_c),
             Ok(ZipContainerKind::Epub),
             "invalid EOCD64 after parsed PK\\x06\\x07 must skip cleanly without falling back to ZIP32"
+        );
+
+        // Differential check 7 (non-abutting EOCD fallback cloak): valid 300-entry ZIP ending with
+        // EOCD1, followed by one 47-byte decoy CDFH, 1 padding byte, and non-abutting EOCD2
+        // declaring entries=2 (so `open_zip_archive` would fall back to EOCD1 on header failure).
+        // Preflight and sniffer MUST reject immediately as Malformed.
+        let mut cloak = big_bytes.clone();
+        let decoy_cd_off = cloak.len() as u32;
+        let mut decoy_cdfh = [0u8; 47];
+        decoy_cdfh[0..4].copy_from_slice(b"PK\x01\x02");
+        decoy_cdfh[28..30].copy_from_slice(&1u16.to_le_bytes()); // name_len = 1
+        decoy_cdfh[46] = b'a';
+        cloak.extend_from_slice(&decoy_cdfh);
+        cloak.push(0x00); // 1 padding byte makes EOCD2 non-abutting!
+        let mut eocd2 = [0u8; 22];
+        eocd2[0..4].copy_from_slice(b"PK\x05\x06");
+        eocd2[8..10].copy_from_slice(&2u16.to_le_bytes());
+        eocd2[10..12].copy_from_slice(&2u16.to_le_bytes());
+        eocd2[12..16].copy_from_slice(&(decoy_cdfh.len() as u32).to_le_bytes());
+        eocd2[16..20].copy_from_slice(&decoy_cd_off.to_le_bytes());
+        cloak.extend_from_slice(&eocd2);
+        assert_eq!(
+            preflight_zip_entries(&cloak, 256),
+            Err(ZipSniffError::Malformed),
+            "non-abutting decoy EOCD over an earlier EOCD must be rejected immediately"
+        );
+        assert_eq!(
+            sniff_zip_container(&cloak),
+            Err(ZipSniffError::Malformed),
+            "sniffer must reject non-abutting decoy EOCD over an earlier EOCD"
         );
     }
 

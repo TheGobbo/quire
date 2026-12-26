@@ -34,6 +34,19 @@ it('keeps activation and each scan together under concurrent requests, errors an
     expect(await client.removeDictionary('QuOkKa')).toEqual({ removed: true, id: 'quokka' });
     await expect(client.reviewWords({}, 'quokka')).rejects.toMatchObject({ code: 'asset_not_found' });
     expect((await client.listDictionaries()).map((d) => d.id)).toEqual(['narwhal']);
+
+    // Reinstalling the active dictionary invalidates the warm cache AND a subsequent null scan
+    // must still clear the worker's active dictionary rather than scanning with stale words.
+    const beforeReinstall = await client.reviewWords({}, 'narwhal');
+    expect(beforeReinstall.groups.map((g) => g.word)).toContain('quokka');
+    await client.installDictionaryPair({
+      id: 'narwhal', name: 'narwhal', affBytes: bytes('SET UTF-8\n'), dicBytes: bytes('2\nnarwhal\nquokka\n'),
+    });
+    const noneAfterReinstall = await client.reviewWords({}, null);
+    expect(noneAfterReinstall.dictionary_id).toBeUndefined();
+    expect(noneAfterReinstall.groups).toEqual([]);
+    const reloaded = await client.reviewWords({}, 'narwhal');
+    expect(reloaded.groups.map((g) => g.word)).toEqual(['Proof']);
   } finally {
     await client.dispose();
   }

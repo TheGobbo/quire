@@ -221,6 +221,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   private readonly onPageHide = () => this.abandonCompileOwners();
   private readonly onStorage = (event: StorageEvent) => {
     if (event.key === DICTIONARY_REV_STORAGE_KEY || event.key === null) {
+      this.dictionaryRev++;
       this.activeDictionaryInfo = null;
     }
     if (this.initialized && (event.key === FONT_QUARANTINE_STORAGE_KEY || event.key === null)) {
@@ -515,6 +516,8 @@ export class WasmWorkerQuireClient implements QuireClient {
     this.initialized = false;
     this.archiveMayHoldFonts = false;
     this.activeDictionaryInfo = null;
+    this.workerMayHaveDictionary = false;
+    this.dictionaryRev++;
     for (const entry of this.pending.values()) {
       entry.reject(reason);
     }
@@ -761,6 +764,8 @@ export class WasmWorkerQuireClient implements QuireClient {
     this.initPromise = null;
     this.initialized = false;
     this.activeDictionaryInfo = null;
+    this.workerMayHaveDictionary = false;
+    this.dictionaryRev++;
     this.loadedUserFonts.clear();
     this.unsavedFonts.clear();
     this.unsavedArtwork.clear();
@@ -1195,9 +1200,15 @@ export class WasmWorkerQuireClient implements QuireClient {
   // The session owns a single parsed dictionary. Keep activation and its scan indivisible
   // even while another request is waiting for storage or removing the same pack.
   private dictionaryQueue: Promise<unknown> = Promise.resolve();
+  /** Verified cache of the currently active worker dictionary; null when invalidated or unloaded. */
   private activeDictionaryInfo: DictionaryInfo | null = null;
+  /** True whenever the worker session may still hold a loaded dictionary (even if cache was invalidated). */
+  private workerMayHaveDictionary = false;
+  /** Monotonic revision incremented on local or cross-tab dictionary mutations to guard async loads. */
+  private dictionaryRev = 0;
 
   private bumpDictionaryRevision(): void {
+    this.dictionaryRev++;
     try {
       window.localStorage.setItem(DICTIONARY_REV_STORAGE_KEY, `${Date.now()}:${this.seq}`);
     } catch {
@@ -1252,18 +1263,21 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   private async activateDictionary(raw?: string | null) {
     if (!raw?.trim()) {
-      if (this.activeDictionaryInfo !== null) {
+      if (this.workerMayHaveDictionary || this.activeDictionaryInfo !== null) {
         this.activeDictionaryInfo = null;
+        this.workerMayHaveDictionary = false;
         await this.call('clearActiveDictionary');
       }
       return;
     }
     const id = await this.call<string>('canonicalDictionaryId', [raw]);
     if (this.activeDictionaryInfo?.id === id) return;
+    const rev = this.dictionaryRev;
     const row = await getBrowserDictionary(id);
     if (!row) throw new QuireError('Dictionary not found', 'asset_not_found');
     await this.call('loadActiveDictionary', [row], [row.aff_utf8.buffer, row.dic_utf8.buffer]);
-    this.activeDictionaryInfo = row.info;
+    this.workerMayHaveDictionary = true;
+    this.activeDictionaryInfo = this.dictionaryRev === rev ? row.info : null;
   }
 
   reviewWords(options: WordReviewOptions, dictionaryId?: string | null): Promise<WordReviewReport> {
