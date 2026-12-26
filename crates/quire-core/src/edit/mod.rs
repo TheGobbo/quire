@@ -6,6 +6,7 @@ pub(crate) mod repair;
 pub mod replace;
 mod run_plan;
 mod samples;
+pub(crate) use samples::counted_title;
 mod scoped_captions;
 pub mod smarten;
 mod splice;

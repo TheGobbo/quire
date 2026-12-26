@@ -15,7 +15,7 @@ use crate::policy::{
     MAX_ACCEPTED_WORD_BYTES, MAX_DICTIONARY_AFF_BYTES, MAX_DICTIONARY_ARCHIVE_BYTES,
     MAX_DICTIONARY_ARCHIVE_ENTRIES, MAX_DICTIONARY_DIC_BYTES, MAX_DICTIONARY_EXPANDED_FLAGS,
     MAX_DICTIONARY_LICENSE_BYTES, MAX_DICTIONARY_META_BYTES, MAX_DICTIONARY_NAME_BYTES,
-    MAX_DICTIONARY_SOURCE_BYTES,
+    MAX_DICTIONARY_SOURCE_BYTES, MAX_WORD_REVIEW_TOKEN_BYTES,
 };
 use crate::sha256::{Sha256Hasher, format_sha256_hex};
 
@@ -136,6 +136,32 @@ pub fn canonical_word_key(raw: &str) -> String {
         .flat_map(char::to_lowercase)
         .nfc()
         .collect()
+}
+
+/// Returns a bounded, idempotent canonical key guaranteed to be `<= MAX_WORD_REVIEW_TOKEN_BYTES`
+/// UTF-8 bytes AFTER case-folding and NFC normalization (even for case-expanding characters like
+/// `İ`), ensuring every review lookup key fits cleanly over both WASM and HTTP transports.
+pub fn canonical_bounded_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    // Cap input pre-fold at 2x target bytes so pathological 500 KiB tokens never run full NFC.
+    let pre = if trimmed.len() <= MAX_WORD_REVIEW_TOKEN_BYTES * 2 {
+        trimmed
+    } else {
+        let mut end = MAX_WORD_REVIEW_TOKEN_BYTES * 2;
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        &trimmed[..end]
+    };
+    let folded = canonical_word_key(pre);
+    if folded.len() <= MAX_WORD_REVIEW_TOKEN_BYTES {
+        return folded;
+    }
+    let mut end = MAX_WORD_REVIEW_TOKEN_BYTES;
+    while end > 0 && !folded.is_char_boundary(end) {
+        end -= 1;
+    }
+    folded[..end].to_string()
 }
 
 /// Validates and normalizes one book-specific accepted spelling for `.quire` persistence.
@@ -328,14 +354,53 @@ fn has_non_ascii_long_flags(aff: &str, dic: &str) -> bool {
         }
     }
     for line in dic.lines() {
-        let entry = line.split_whitespace().next().unwrap_or("");
-        if let Some(slash_idx) = find_unescaped_slash(entry)
-            && !entry[slash_idx + 1..].is_ascii()
+        if let Some(flags) = extract_dic_flag_str(line)
+            && !flags.is_ascii()
         {
             return true;
         }
     }
     false
+}
+
+/// Extracts the raw flag slice from one `.dic` entry line using the exact same rules as
+/// `spellbook-0.4.2`'s dictionary parser: supports multi-word entries containing spaces
+/// (`ice cream/àá`, `two words/1`), escaped slashes (`\/`), tab termination, and morphological
+/// field boundaries (`<space><lowercase><lowercase>:`), ignoring a leading `/` at byte 0.
+fn extract_dic_flag_str(line: &str) -> Option<&str> {
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '/' if escaped => {
+                escaped = false;
+                continue;
+            }
+            '/' if idx != 0 => {
+                let rest = &line[idx + 1..];
+                let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                let flags = &rest[..end];
+                return (!flags.is_empty()).then_some(flags);
+            }
+            '\t' => return None,
+            ' ' => {
+                let separates_morph = line[idx + 1..]
+                    .find(|c: char| !c.is_whitespace())
+                    .map(|rel| idx + 1 + rel)
+                    .is_some_and(|pos| {
+                        let mut it = line[pos..].chars();
+                        it.next().is_some_and(char::is_lowercase)
+                            && it.next().is_some_and(char::is_lowercase)
+                            && it.next() == Some(':')
+                    });
+                if separates_morph {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        escaped = ch == '\\';
+    }
+    None
 }
 
 fn count_raw_flags(flag_mode: Option<&str>, flags: &str) -> usize {
@@ -350,9 +415,9 @@ fn count_raw_flags(flag_mode: Option<&str>, flags: &str) -> usize {
     }
 }
 
-/// Bounds total expanded flag storage (including `AF` flag-alias fan-out across `.dic` entries and
-/// `PFX`/`SFX` continuation flags) BEFORE calling `spellbook::Dictionary::new`, preventing
-/// multi-gigabyte memory amplification from small crafted dictionaries.
+/// Bounds total expanded flag storage (including `AF` flag-alias fan-out across `.dic` entries,
+/// multi-word stems, and `PFX`/`SFX` continuation flags) BEFORE calling `spellbook::Dictionary::new`,
+/// preventing multi-gigabyte memory amplification from small crafted dictionaries.
 fn validate_hunspell_flag_budget(aff_utf8: &str, dic_utf8: &str) -> Result<(), SessionError> {
     let flag_mode = detect_declared_flag_mode(aff_utf8);
     let mut af_lens: Vec<usize> = Vec::new();
@@ -382,8 +447,10 @@ fn validate_hunspell_flag_budget(aff_utf8: &str, dic_utf8: &str) -> Result<(), S
         }
     }
 
+    // Matches `spellbook::aff::parser::decode_flagset`: `FLAG num` bypasses `AF` alias lookup.
+    let uses_af_aliases = !af_lens.is_empty() && flag_mode.as_deref() != Some("num");
     let resolve_len = |raw_flags: &str| -> usize {
-        if !af_lens.is_empty()
+        if uses_af_aliases
             && let Ok(idx) = raw_flags.parse::<usize>()
             && idx >= 1
             && idx <= af_lens.len()
@@ -417,9 +484,8 @@ fn validate_hunspell_flag_budget(aff_utf8: &str, dic_utf8: &str) -> Result<(), S
     }
 
     for line in dic_utf8.lines() {
-        let entry = line.split_whitespace().next().unwrap_or("");
-        if let Some(slash) = find_unescaped_slash(entry) {
-            total_flags = total_flags.saturating_add(resolve_len(&entry[slash + 1..]));
+        if let Some(flags) = extract_dic_flag_str(line) {
+            total_flags = total_flags.saturating_add(resolve_len(flags));
             if total_flags > MAX_DICTIONARY_EXPANDED_FLAGS {
                 return Err(SessionError::InvalidInput(
                     "Hunspell dictionary exceeds expanded flag memory budget".into(),
@@ -707,17 +773,20 @@ pub fn extract_dictionary_from_zip(
         ));
     }
 
-    // Strip a leading `dictionaries/` prefix ONLY when every discovered pair shares it, so
-    // `en/index.*` and `dictionaries/en/index.*` in the same archive never collapse onto one stem.
-    let strip_dicts_prefix = raw_pairs.iter().all(|(s, _, _)| {
-        s.len() > "dictionaries/".len()
-            && s[.."dictionaries/".len()].eq_ignore_ascii_case("dictionaries/")
-    });
+    // Strip a leading `dictionaries/` prefix ONLY when every discovered pair shares it (using
+    // byte-level ASCII prefix matching so non-ASCII stems like `abcdefghijklé` can never panic).
+    const DICTS_PREFIX: &[u8] = b"dictionaries/";
+    let has_dicts_prefix = |s: &str| -> bool {
+        s.len() > DICTS_PREFIX.len()
+            && s.as_bytes()[..DICTS_PREFIX.len()].eq_ignore_ascii_case(DICTS_PREFIX)
+    };
+    let strip_dicts_prefix = raw_pairs.iter().all(|(s, _, _)| has_dicts_prefix(s));
     let pairs: Vec<(String, usize, usize)> = raw_pairs
         .into_iter()
         .map(|(s, a, d)| {
             let display = if strip_dicts_prefix {
-                s["dictionaries/".len()..].to_string()
+                // Safe: `has_dicts_prefix` verified the first `DICTS_PREFIX.len()` bytes are ASCII.
+                s[DICTS_PREFIX.len()..].to_string()
             } else {
                 s
             };
@@ -732,23 +801,30 @@ pub fn extract_dictionary_from_zip(
             .replace('\\', "/")
             .trim_start_matches("./")
             .to_ascii_lowercase();
-        let want_target = if strip_dicts_prefix {
+        // Match against the exact advertised stems FIRST so nested stems such as
+        // `dictionaries/en/index` are never double-stripped onto `en/index`.
+        let exact = pairs
+            .iter()
+            .find(|(s, _, _)| s.to_ascii_lowercase() == want_norm)
+            .cloned();
+        let fallback = if exact.is_none() && strip_dicts_prefix {
             want_norm
                 .strip_prefix("dictionaries/")
-                .unwrap_or(&want_norm)
+                .and_then(|stripped| {
+                    pairs
+                        .iter()
+                        .find(|(s, _, _)| s.to_ascii_lowercase() == stripped)
+                        .cloned()
+                })
         } else {
-            &want_norm
+            None
         };
-        pairs
-            .iter()
-            .find(|(s, _, _)| s.to_ascii_lowercase() == want_target)
-            .cloned()
-            .ok_or_else(|| {
-                SessionError::InvalidInput(format!(
-                    "dictionary variant '{want}' not found in archive (available: {})",
-                    available_stems.join(", ")
-                ))
-            })?
+        exact.or(fallback).ok_or_else(|| {
+            SessionError::InvalidInput(format!(
+                "dictionary variant '{want}' not found in archive (available: {})",
+                available_stems.join(", ")
+            ))
+        })?
     } else {
         // Prefer a stem that names a language (e.g. `en_US`) over generic `index`, else shortest.
         pairs

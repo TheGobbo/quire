@@ -205,17 +205,22 @@ fn locate_zip_central_directory<R: Read + Seek + ?Sized>(
                     if let Some(cd_end) = cd_offset.checked_add(cd_size)
                         && cd_end <= eocd_abs
                     {
-                        if cd_size == 0 {
-                            found = Some((cd_offset, 0));
-                            break;
-                        }
-                        let mut sig = [0u8; 4];
-                        if reader.seek(SeekFrom::Start(cd_offset)).is_ok()
-                            && reader.read_exact(&mut sig).is_ok()
-                            && &sig == b"PK\x01\x02"
+                        if total_entries == 0 {
+                            if cd_size == 0 {
+                                found = Some((cd_offset, 0));
+                                break;
+                            }
+                        } else if cd_offset < eocd_abs
+                            && cd_size >= total_entries.saturating_mul(46)
                         {
-                            found = Some((cd_offset, cd_size));
-                            break;
+                            let mut sig = [0u8; 4];
+                            if reader.seek(SeekFrom::Start(cd_offset)).is_ok()
+                                && reader.read_exact(&mut sig).is_ok()
+                                && &sig == b"PK\x01\x02"
+                            {
+                                found = Some((cd_offset, cd_size));
+                                break;
+                            }
                         }
                     }
                 }

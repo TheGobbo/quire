@@ -9,7 +9,7 @@ use crate::policy::MAX_ACCEPTED_WORDS;
 use crate::spell::review::SegmentScanOptions;
 use crate::spell::{
     DictionaryInfo, LoadedDictionary, WordOccurrencesReport, WordReviewOptions, WordReviewReason,
-    WordReviewReport, canonical_word_key, list_word_occurrences, normalize_accepted_word,
+    WordReviewReport, canonical_bounded_key, list_word_occurrences, normalize_accepted_word,
     review_words,
 };
 
@@ -57,10 +57,16 @@ impl QuireSession {
             .and_then(|v| work.language_for(&v.layout))
             .or_else(|| work.effective_language())
             .map(str::to_string);
+        let printed_node_ids: std::collections::BTreeSet<NodeId> = project
+            .volumes
+            .iter()
+            .flat_map(|v| v.node_ids.iter().copied())
+            .collect();
         review_words(
             work,
             &project.image_overrides,
             &self.exclusions.ids,
+            &printed_node_ids,
             &project.accepted_words,
             self.active_dictionary.as_ref(),
             active_vol_lang,
@@ -85,10 +91,16 @@ impl QuireSession {
             return Err(SessionError::UnsupportedForPdf("list_word_occurrences"));
         }
         let work = project.work().ok_or(SessionError::NoProject)?;
+        let printed_node_ids: std::collections::BTreeSet<NodeId> = project
+            .volumes
+            .iter()
+            .flat_map(|v| v.node_ids.iter().copied())
+            .collect();
         list_word_occurrences(
             work,
             &project.image_overrides,
             &self.exclusions.ids,
+            &printed_node_ids,
             &project.accepted_words,
             self.active_dictionary.as_ref(),
             self.state_version,
@@ -104,6 +116,9 @@ impl QuireSession {
     /// Returns the sorted book-specific accepted spellings stored on this project.
     pub fn list_accepted_words(&self) -> Result<AcceptedWordsReport, SessionError> {
         let project = self.project()?;
+        if project.source_kind() == SourceKind::Pdf {
+            return Err(SessionError::UnsupportedForPdf("list_accepted_words"));
+        }
         let words: Vec<String> = project.accepted_words.iter().cloned().collect();
         let total = words.len();
         Ok(AcceptedWordsReport {
@@ -159,9 +174,9 @@ impl QuireSession {
         let mut changed = false;
         if add {
             let mut existing_keys: std::collections::HashSet<String> =
-                next.iter().map(|w| canonical_word_key(w)).collect();
+                next.iter().map(|w| canonical_bounded_key(w)).collect();
             for w in normalized {
-                let k = canonical_word_key(&w);
+                let k = canonical_bounded_key(&w);
                 if existing_keys.insert(k) {
                     next.insert(w);
                     changed = true;
@@ -173,10 +188,12 @@ impl QuireSession {
                 )));
             }
         } else {
-            let remove_keys: std::collections::HashSet<String> =
-                normalized.iter().map(|w| canonical_word_key(w)).collect();
+            let remove_keys: std::collections::HashSet<String> = normalized
+                .iter()
+                .map(|w| canonical_bounded_key(w))
+                .collect();
             let before_len = next.len();
-            next.retain(|w| !remove_keys.contains(&canonical_word_key(w)));
+            next.retain(|w| !remove_keys.contains(&canonical_bounded_key(w)));
             changed = next.len() != before_len;
         }
 

@@ -383,10 +383,22 @@ fn review_words_rejects_pre_typeset_pdf_sources() {
     let pdf = generate_calibration_sheet_pdf(&ImpositionSpec::default()).unwrap();
     let mut session = QuireSession::new();
     session.import_pdf(Some("scan.pdf"), pdf).unwrap();
-    let err = session
-        .review_words(&WordReviewOptions::default())
-        .unwrap_err();
-    assert!(matches!(err, SessionError::UnsupportedForPdf(_)));
+    assert!(matches!(
+        session.review_words(&WordReviewOptions::default()),
+        Err(SessionError::UnsupportedForPdf(_))
+    ));
+    assert!(matches!(
+        session.list_accepted_words(),
+        Err(SessionError::UnsupportedForPdf(_))
+    ));
+    assert!(matches!(
+        session.accept_words(&["word".into()], None),
+        Err(SessionError::UnsupportedForPdf(_))
+    ));
+    assert!(matches!(
+        session.remove_accepted_words(&["word".into()], None),
+        Err(SessionError::UnsupportedForPdf(_))
+    ));
 }
 
 #[test]
@@ -1010,20 +1022,18 @@ fn canonical_key_idempotence_paired_caption_skip_af_budget_long_af_and_stem_disa
         .unwrap();
     assert_eq!(url_occ.total, 1);
 
-    // 4. Hunspell `AF` alias expansion bomb is rejected BEFORE `spellbook::Dictionary::new`.
-    let mut bomb_aff = String::from("SET UTF-8\nFLAG num\nAF 1\nAF ");
-    for i in 1..=4096 {
-        if i > 1 {
-            bomb_aff.push(',');
-        }
-        use std::fmt::Write as _;
-        let _ = write!(&mut bomb_aff, "{i}");
+    // 4. Hunspell `FLAG UTF-8` + `AF` alias expansion bomb on multi-word stems (`two words0/1`)
+    //    is rejected BEFORE `spellbook::Dictionary::new` allocates gigabytes.
+    let mut bomb_aff = String::from("SET UTF-8\nFLAG UTF-8\nAF 1\nAF ");
+    for i in 0u32..4096 {
+        let ch = char::from_u32(0x4E00 + i).unwrap();
+        bomb_aff.push(ch);
     }
     bomb_aff.push('\n');
-    let mut bomb_dic = String::from("5000\n");
-    for i in 0..5000 {
+    let mut bomb_dic = String::from("4000\n");
+    for i in 0..4000 {
         use std::fmt::Write as _;
-        let _ = writeln!(&mut bomb_dic, "w{i}/1");
+        let _ = writeln!(&mut bomb_dic, "two words{i}/1");
     }
     let bomb_err = admit_and_parse_dictionary(
         bomb_aff.as_bytes(),
@@ -1035,13 +1045,15 @@ fn canonical_key_idempotence_paired_caption_skip_af_budget_long_af_and_stem_disa
         None,
     )
     .err()
-    .expect("AF expansion exceeding MAX_DICTIONARY_EXPANDED_FLAGS must be rejected");
+    .expect(
+        "UTF-8 AF multi-word expansion exceeding MAX_DICTIONARY_EXPANDED_FLAGS must be rejected",
+    );
     assert!(
         bomb_err.to_string().contains("flag memory budget"),
         "{bomb_err}"
     );
 
-    // 5. Legacy Latin-1 `FLAG long` with non-ASCII `AF` alias is rejected cleanly.
+    // 5. Legacy Latin-1 `FLAG long` with non-ASCII `AF` alias OR multi-word `ice cream/àá` is rejected.
     let mut bad_af = b"SET ISO8859-1\nFLAG long\nAF 1\nAF ".to_vec();
     bad_af.extend_from_slice(&[0xE0, b'A', b'B', 0xE1, b'\n']);
     assert!(
@@ -1056,24 +1068,57 @@ fn canonical_key_idempotence_paired_caption_skip_af_budget_long_af_and_stem_disa
         )
         .is_err()
     );
+    let mut bad_multi = b"1\nice cream/".to_vec();
+    bad_multi.extend_from_slice(&[0xE0, 0xE1, b'\n']);
+    assert!(
+        admit_and_parse_dictionary(
+            b"SET ISO8859-1\nFLAG long\n",
+            &bad_multi,
+            "bad-multi-long",
+            "Bad Multi Long",
+            None,
+            None,
+            None,
+        )
+        .is_err()
+    );
 
-    // 6. `en/index.*` and `dictionaries/en/index.*` in one ZIP remain distinct selectable stems.
-    let mut dual_zip = Vec::new();
+    // 6. UTF-8 stem slicing safety (`abcdefghijklé.*` where byte 13 falls inside `é`) +
+    //    nested `dictionaries/en/index.*` vs `dictionaries/dictionaries/en/index.*` selection!
+    let mut utf8_zip = Vec::new();
     {
-        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut dual_zip));
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut utf8_zip));
         let opts = zip::write::SimpleFileOptions::default();
-        zw.start_file("en/index.aff", opts).unwrap();
+        zw.start_file("abcdefghijklé.aff", opts).unwrap();
         zw.write_all(b"SET UTF-8\n").unwrap();
-        zw.start_file("en/index.dic", opts).unwrap();
-        zw.write_all(b"1\nalpha\n").unwrap();
+        zw.start_file("abcdefghijklé.dic", opts).unwrap();
+        zw.write_all(b"1\nhello\n").unwrap();
+        zw.finish().unwrap();
+    }
+    let (utf8_dict, _, _) = crate::spell::admit_and_parse_dictionary_archive(
+        &utf8_zip, None, None, None, None, None, None,
+    )
+    .expect("12-ASCII + multibyte stem must never panic on prefix check");
+    assert!(utf8_dict.check("hello"));
+
+    let mut nested_zip = Vec::new();
+    {
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut nested_zip));
+        let opts = zip::write::SimpleFileOptions::default();
         zw.start_file("dictionaries/en/index.aff", opts).unwrap();
         zw.write_all(b"SET UTF-8\n").unwrap();
         zw.start_file("dictionaries/en/index.dic", opts).unwrap();
+        zw.write_all(b"1\nalpha\n").unwrap();
+        zw.start_file("dictionaries/dictionaries/en/index.aff", opts)
+            .unwrap();
+        zw.write_all(b"SET UTF-8\n").unwrap();
+        zw.start_file("dictionaries/dictionaries/en/index.dic", opts)
+            .unwrap();
         zw.write_all(b"1\nbeta\n").unwrap();
         zw.finish().unwrap();
     }
     let (d1, _, stems) = crate::spell::admit_and_parse_dictionary_archive(
-        &dual_zip,
+        &nested_zip,
         None,
         None,
         None,
@@ -1089,7 +1134,7 @@ fn canonical_key_idempotence_paired_caption_skip_af_budget_long_af_and_stem_disa
     );
     assert!(d1.check("alpha") && !d1.check("beta"));
     let (d2, _, _) = crate::spell::admit_and_parse_dictionary_archive(
-        &dual_zip,
+        &nested_zip,
         None,
         None,
         None,
@@ -1098,9 +1143,12 @@ fn canonical_key_idempotence_paired_caption_skip_af_budget_long_af_and_stem_disa
         Some("dictionaries/en/index"),
     )
     .unwrap();
-    assert!(d2.check("beta") && !d2.check("alpha"));
+    assert!(
+        d2.check("beta") && !d2.check("alpha"),
+        "selecting advertised nested 'dictionaries/en/index' must not double-strip to 'en/index'"
+    );
 
-    // 7. Fake trailing EOCD with non-zero disk fields inside a 257-entry ZIP comment cannot bypass preflight.
+    // 7. Trailing fake EOCD claiming entries=1, cd_size=0 in a 257-entry ZIP comment cannot bypass preflight.
     let mut spoof_zip = Vec::new();
     {
         let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut spoof_zip));
@@ -1109,10 +1157,11 @@ fn canonical_key_idempotence_paired_caption_skip_af_budget_long_af_and_stem_disa
             zw.start_file(format!("e{i}.txt"), opts).unwrap();
             zw.write_all(b"x").unwrap();
         }
-        // Build a synthetic 22-byte EOCD record with disk_number = 1 and 0 entries as comment.
         let mut fake_eocd = [0u8; 22];
         fake_eocd[0..4].copy_from_slice(b"PK\x05\x06");
-        fake_eocd[4..6].copy_from_slice(&1u16.to_le_bytes()); // non-zero disk_number
+        fake_eocd[8..10].copy_from_slice(&1u16.to_le_bytes()); // entries_on_disk = 1
+        fake_eocd[10..12].copy_from_slice(&1u16.to_le_bytes()); // total_entries = 1
+        // cd_size = 0, cd_offset = 0 -> rejected because total_entries > 0 requires cd_size >= 46!
         zw.set_raw_comment(fake_eocd.to_vec().into()).unwrap();
         zw.finish().unwrap();
     }
@@ -1120,9 +1169,125 @@ fn canonical_key_idempotence_paired_caption_skip_af_budget_long_af_and_stem_disa
         &spoof_zip, None, None, None, None, None, None,
     )
     .err()
-    .expect("257-entry ZIP with fake trailing EOCD must still be rejected");
+    .expect("257-entry ZIP with fake entries=1/cd_size=0 trailing EOCD must still be rejected");
     assert!(
         spoof_err.to_string().contains("too many entries"),
         "{spoof_err}"
     );
+
+    // 8. Case-expanding URL (`https://` + 124 * `İ`), bounded chapter title, matched snippet <= 128 chars,
+    //    auto-excluded Gutenberg license chapter, and excluded shared-caption `whole_word_replaceable == false`.
+    let expanding_url = format!("https://{}", "\u{0130}".repeat(124));
+    let long_title = "T".repeat(10_000);
+    let mut edge_work = sample_work(vec![
+        (
+            "Chapter A",
+            vec![Block::Image {
+                asset_id: AssetId("shared_img".into()),
+                alt: String::new(),
+                caption: None,
+            }],
+        ),
+        (
+            &long_title,
+            vec![
+                Block::Image {
+                    asset_id: AssetId("shared_img".into()),
+                    alt: String::new(),
+                    caption: None,
+                },
+                para(&format!(
+                    "Visit {expanding_url} and {}- bc.",
+                    "a".repeat(200)
+                )),
+            ],
+        ),
+        (
+            "Project Gutenberg License",
+            vec![para("This pgdp license is boilerplate.")],
+        ),
+    ]);
+    edge_work.assets.items.insert(
+        AssetId("shared_img".into()),
+        crate::model::Asset::new("image/png", vec![9, 8, 7]),
+    );
+    let mut edge_session = session_with_work(edge_work);
+    edge_session
+        .project_mut_preserving_work()
+        .unwrap()
+        .image_overrides
+        .insert(
+            AssetId("shared_img".into()),
+            ImageSpec {
+                caption_override: Some("etext".into()),
+                ..Default::default()
+            },
+        );
+    // Explicitly exclude Chapter A (NodeId(1)), leaving Chapter B (NodeId(2)) printed.
+    edge_session
+        .execute(CoreCommand::SetNodesExcluded(
+            crate::command::SetNodesExcludedArgs {
+                node_ids: vec![NodeId(1)],
+                excluded: true,
+                expected_state_version: None,
+            },
+        ))
+        .unwrap();
+
+    let edge_rep = edge_session
+        .review_words(&WordReviewOptions::default())
+        .unwrap();
+    // Auto-excluded "Project Gutenberg License" chapter must not produce `pgdp` in unscoped review!
+    assert!(
+        !edge_rep.groups.iter().any(|g| g.key == "pgdp"),
+        "auto-excluded boilerplate must be omitted from default whole-book review: {:?}",
+        edge_rep.groups
+    );
+    // `etext` appears in Chapter B, but unscoped ReplaceText would hit excluded Chapter A -> false!
+    let shared_etext = edge_rep
+        .groups
+        .iter()
+        .find(|g| g.key == "etext")
+        .expect("etext in Chapter B");
+    assert!(
+        !shared_etext.whole_word_replaceable,
+        "excluded shared-caption placement must make unscoped whole_word_replaceable false"
+    );
+    assert!(
+        shared_etext.sample.chapter_title.len() <= crate::policy::MAX_COUNTED_TITLE_BYTES,
+        "chapter_title in sample must be bounded"
+    );
+    // Case-expanding `İ` URL key is strictly <= 256 bytes AFTER lowercasing and round-trips!
+    let exp_url_grp = edge_rep
+        .groups
+        .iter()
+        .find(|g| g.reason == WordReviewReason::SourceMarker && g.key.starts_with("https://"))
+        .expect("expanding URL group");
+    assert!(exp_url_grp.key.len() <= crate::policy::MAX_WORD_REVIEW_TOKEN_BYTES);
+    assert!(exp_url_grp.sample.matched.chars().count() <= 128);
+    let exp_occ = edge_session
+        .list_word_occurrences(
+            None,
+            &exp_url_grp.key,
+            exp_url_grp.reason,
+            SegmentScanOptions {
+                include_artifacts: true,
+                include_source_markers: true,
+                include_unknown_words: true,
+            },
+            0,
+            10,
+        )
+        .unwrap();
+    assert_eq!(exp_occ.total, 1);
+    assert!(exp_occ.items[0].chapter_title.len() <= crate::policy::MAX_COUNTED_TITLE_BYTES);
+    assert!(exp_occ.items[0].matched.chars().count() <= 128);
+    // Repeated scope IDs deduplicate cleanly without amplification.
+    let rep_scope = edge_session
+        .review_words(&WordReviewOptions {
+            scope_node_ids: Some(vec![NodeId(2); 500]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(rep_scope.total_groups, edge_rep.total_groups);
 }

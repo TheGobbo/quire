@@ -15,7 +15,7 @@ whose licenses require notice or source availability:
    Notice under MPL-2.0 Section 3.2(a):
    The `spellbook` crate is linked unmodified as a dependency in Quire's Larger Work.
    Its Source Code Form is publicly available at the upstream repository and crate
-   release URLs listed above (and in Quire's Cargo.lock dependency record).
+   release URLs listed above (pinned to its exact version and SHA-256 checksum in Cargo.lock).
 
 2. Liberation Serif (Regular, Italic, Bold, Bold Italic)
    License: SIL Open Font License 1.1 (OFL-1.1)

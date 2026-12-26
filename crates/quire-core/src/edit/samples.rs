@@ -44,7 +44,7 @@ fn text_bytes(text: &str) -> usize {
 }
 
 /// `title` in at most `most` JSON bytes. A longer one is cut and ends in `…`.
-pub(super) fn counted_title(title: &str, most: usize) -> String {
+pub(crate) fn counted_title(title: &str, most: usize) -> String {
     if text_bytes(title) <= most {
         return title.to_string();
     }

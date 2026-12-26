@@ -1,9 +1,10 @@
 //! Persistent Local Library storage for Hunspell spellcheck dictionaries
-//! (`<data_root>/dictionaries/<id>/{meta.json,<sha16>.aff,<sha16>.dic}`).
+//! (`<data_root>/dictionaries/<id>/{meta.json,quire-<sha16>-<nonce>.aff,quire-<sha16>-<nonce>.dic}`).
 
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use quire_core::error::SessionError;
 use quire_core::policy::{
@@ -13,8 +14,23 @@ use quire_core::spell::{
     DictionaryInfo, LoadedDictionary, admit_and_parse_dictionary,
     admit_and_parse_dictionary_archive, reload_normalized_dictionary, validate_dictionary_id,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::host::{atomic_write, is_regular_non_symlink_file, lock_store};
+
+/// Extra envelope headroom on disk for `StoredDictMeta`'s `aff_file` / `dic_file` fields so every
+/// `DictionaryInfo` accepted by core (`<= MAX_DICTIONARY_META_BYTES`) persists cleanly on Native.
+const STORED_META_ENVELOPE_BYTES: usize = 256;
+
+static GEN_NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredDictMeta {
+    #[serde(flatten)]
+    info: DictionaryInfo,
+    aff_file: String,
+    dic_file: String,
+}
 
 /// Persistent Hunspell dictionary library backed by `<data_root>/dictionaries/`.
 pub struct DictionaryStore {
@@ -28,6 +44,16 @@ fn sha_stem(sha256: &str) -> Result<&str, SessionError> {
         ));
     }
     Ok(&sha256[..16])
+}
+
+fn is_safe_owned_filename(name: &str, ext: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.starts_with("quire-")
+        && name.ends_with(ext)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
 }
 
 fn read_bounded_file(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, SessionError> {
@@ -51,6 +77,60 @@ fn read_bounded_file(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u
     Ok(out)
 }
 
+/// Writes `bytes` to a guaranteed brand-new file using `O_CREAT | O_EXCL` (`create_new(true)`),
+/// guaranteeing incoming dictionary generations can NEVER overwrite any pre-existing user file.
+fn write_exclusive_new_file(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn create_unique_generation_files(
+    dir: &Path,
+    sha256: &str,
+    aff_utf8: &[u8],
+    dic_utf8: &[u8],
+) -> Result<(String, String), SessionError> {
+    let stem = sha_stem(sha256)?;
+    let pid = std::process::id();
+    for _ in 0..128 {
+        let seq = GEN_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let aff_name = format!("quire-{stem}-{pid:x}-{seq:x}.aff");
+        let dic_name = format!("quire-{stem}-{pid:x}-{seq:x}.dic");
+        let aff_path = dir.join(&aff_name);
+        let dic_path = dir.join(&dic_name);
+        match write_exclusive_new_file(&aff_path, aff_utf8) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(SessionError::InvalidInput(format!(
+                    "failed to save .aff: {e}"
+                )));
+            }
+        }
+        match write_exclusive_new_file(&dic_path, dic_utf8) {
+            Ok(()) => return Ok((aff_name, dic_name)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&aff_path);
+                continue;
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&aff_path);
+                return Err(SessionError::InvalidInput(format!(
+                    "failed to save .dic: {e}"
+                )));
+            }
+        }
+    }
+    Err(SessionError::InvalidInput(
+        "failed to allocate unique dictionary generation filenames".into(),
+    ))
+}
+
 impl DictionaryStore {
     pub fn new(root: PathBuf) -> Self {
         Self { root }
@@ -62,8 +142,13 @@ impl DictionaryStore {
             .unwrap_or(false)
     }
 
-    /// Ensures the dictionaries root directory itself is not a symlink (and when present, is a
-    /// real directory anchored inside the configured data root).
+    fn is_empty_dir(path: &Path) -> bool {
+        fs::read_dir(path)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false)
+    }
+
+    /// Ensures the dictionaries root directory itself is not a symlink.
     fn verify_root_if_present(&self) -> Result<bool, SessionError> {
         match fs::symlink_metadata(&self.root) {
             Ok(meta) if meta.file_type().is_dir() => Ok(true),
@@ -94,18 +179,10 @@ impl DictionaryStore {
         Ok((valid, dir))
     }
 
-    fn pair_paths(dir: &Path, sha256: &str) -> Result<(PathBuf, PathBuf), SessionError> {
-        let stem = sha_stem(sha256)?;
-        Ok((
-            dir.join(format!("{stem}.aff")),
-            dir.join(format!("{stem}.dic")),
-        ))
-    }
-
-    fn read_verified_meta(
+    fn read_verified_stored(
         dir: &Path,
         expected_id: &str,
-    ) -> Result<Option<DictionaryInfo>, SessionError> {
+    ) -> Result<Option<StoredDictMeta>, SessionError> {
         if !Self::is_real_dir(dir) {
             return Ok(None);
         }
@@ -113,21 +190,32 @@ impl DictionaryStore {
         if !is_regular_non_symlink_file(&meta_path) {
             return Ok(None);
         }
-        let bytes =
-            read_bounded_file(&meta_path, MAX_DICTIONARY_META_BYTES, "dictionary metadata")?;
-        let info: DictionaryInfo = serde_json::from_slice(&bytes)
+        let bytes = read_bounded_file(
+            &meta_path,
+            MAX_DICTIONARY_META_BYTES + STORED_META_ENVELOPE_BYTES,
+            "dictionary metadata",
+        )?;
+        let stored: StoredDictMeta = serde_json::from_slice(&bytes)
             .map_err(|e| SessionError::InvalidInput(format!("corrupt dictionary metadata: {e}")))?;
-        let valid = validate_dictionary_id(&info.id)?;
-        if valid != info.id || info.id != expected_id {
+        let valid = validate_dictionary_id(&stored.info.id)?;
+        if valid != stored.info.id || stored.info.id != expected_id {
             return Err(SessionError::InvalidInput(
                 "stored dictionary metadata id does not match directory".into(),
             ));
         }
-        let (aff_path, dic_path) = Self::pair_paths(dir, &info.sha256)?;
+        if !is_safe_owned_filename(&stored.aff_file, ".aff")
+            || !is_safe_owned_filename(&stored.dic_file, ".dic")
+        {
+            return Err(SessionError::InvalidInput(
+                "corrupt dictionary metadata filenames".into(),
+            ));
+        }
+        let aff_path = dir.join(&stored.aff_file);
+        let dic_path = dir.join(&stored.dic_file);
         if !is_regular_non_symlink_file(&aff_path) || !is_regular_non_symlink_file(&dic_path) {
             return Ok(None);
         }
-        Ok(Some(info))
+        Ok(Some(stored))
     }
 
     /// Lists all installed dictionaries sorted by display name then id.
@@ -153,8 +241,8 @@ impl DictionaryStore {
             if canonical != dir_name {
                 continue;
             }
-            if let Ok(Some(info)) = Self::read_verified_meta(&path, &canonical) {
-                out.push(info);
+            if let Ok(Some(stored)) = Self::read_verified_stored(&path, &canonical) {
+                out.push(stored.info);
             }
         }
         out.sort_by(|a, b| {
@@ -209,9 +297,10 @@ impl DictionaryStore {
         Ok((files.info, loaded, available_stems))
     }
 
-    /// Publishes a content-addressed generation (`<sha16>.aff`, `<sha16>.dic`) before atomically
-    /// swapping compact `meta.json` last. Requires Quire ownership before overwriting an existing
-    /// directory and only ever unlinks the exact previously owned generation files.
+    /// Publishes uniquely named exclusive generation files (`create_new(true)`) before atomically
+    /// committing compact `meta.json`. Requires Quire ownership (or an empty recoverable folder)
+    /// before writing, cleans up newly created files on failure, and only unlinks the exact prior
+    /// generation files recorded in the previous verified `meta.json`.
     fn persist_normalized(
         &self,
         info: &DictionaryInfo,
@@ -219,11 +308,11 @@ impl DictionaryStore {
         dic_utf8: &[u8],
     ) -> Result<(), SessionError> {
         let (canonical, dir) = self.entry_dir(&info.id)?;
-        let (aff_path, dic_path) = Self::pair_paths(&dir, &info.sha256)?;
-        // Serialize compact JSON identical to core admission so Native and WASM size bounds agree.
-        let meta_bytes = serde_json::to_vec(info)
-            .map_err(|e| SessionError::InvalidInput(format!("failed to encode metadata: {e}")))?;
-        if meta_bytes.len() > MAX_DICTIONARY_META_BYTES {
+        // Enforce core's exact compact `DictionaryInfo` size bound identically to WASM.
+        let info_len = serde_json::to_vec(info)
+            .map_err(|e| SessionError::InvalidInput(format!("failed to encode metadata: {e}")))?
+            .len();
+        if info_len > MAX_DICTIONARY_META_BYTES {
             return Err(SessionError::InvalidInput(
                 "dictionary metadata exceeds safety limit".into(),
             ));
@@ -248,35 +337,76 @@ impl DictionaryStore {
             ));
         }
 
-        // Establish ownership BEFORE writing if the target folder already exists.
+        let mut created_dir = false;
         let previous_owned: Option<(PathBuf, PathBuf)> = if dir.exists() {
             if !Self::is_real_dir(&dir) {
                 return Err(SessionError::InvalidInput(
                     "dictionary folder path is not a regular directory".into(),
                 ));
             }
-            let prev = Self::read_verified_meta(&dir, &canonical)?.ok_or_else(|| {
-                SessionError::InvalidInput(format!(
-                    "directory '{canonical}' already exists and is not a Quire dictionary"
-                ))
-            })?;
-            Some(Self::pair_paths(&dir, &prev.sha256)?)
+            if Self::is_empty_dir(&dir) {
+                // Recover cleanly from an empty directory left by an interrupted prior install.
+                None
+            } else {
+                let prev = Self::read_verified_stored(&dir, &canonical)?.ok_or_else(|| {
+                    SessionError::InvalidInput(format!(
+                        "directory '{canonical}' already exists and is not a Quire dictionary"
+                    ))
+                })?;
+                Some((dir.join(&prev.aff_file), dir.join(&prev.dic_file)))
+            }
         } else {
             fs::create_dir(&dir).map_err(|e| {
                 SessionError::InvalidInput(format!("failed to create dictionary folder: {e}"))
             })?;
+            created_dir = true;
             None
         };
 
-        // Write content-addressed data files first, then commit `meta.json` atomically last.
-        atomic_write(&aff_path, aff_utf8)
-            .map_err(|e| SessionError::InvalidInput(format!("failed to save .aff: {e}")))?;
-        atomic_write(&dic_path, dic_utf8)
-            .map_err(|e| SessionError::InvalidInput(format!("failed to save .dic: {e}")))?;
-        atomic_write(&dir.join("meta.json"), &meta_bytes)
-            .map_err(|e| SessionError::InvalidInput(format!("failed to save metadata: {e}")))?;
+        let (aff_name, dic_name) =
+            match create_unique_generation_files(&dir, &info.sha256, aff_utf8, dic_utf8) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    if created_dir && Self::is_empty_dir(&dir) {
+                        let _ = fs::remove_dir(&dir);
+                    }
+                    return Err(err);
+                }
+            };
+        let aff_path = dir.join(&aff_name);
+        let dic_path = dir.join(&dic_name);
 
-        // Remove ONLY the exact previously owned generation files (never wildcard-scanning the dir).
+        let stored = StoredDictMeta {
+            info: info.clone(),
+            aff_file: aff_name,
+            dic_file: dic_name,
+        };
+        let meta_bytes = match serde_json::to_vec(&stored) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = fs::remove_file(&aff_path);
+                let _ = fs::remove_file(&dic_path);
+                if created_dir && Self::is_empty_dir(&dir) {
+                    let _ = fs::remove_dir(&dir);
+                }
+                return Err(SessionError::InvalidInput(format!(
+                    "failed to encode metadata: {e}"
+                )));
+            }
+        };
+
+        if let Err(e) = atomic_write(&dir.join("meta.json"), &meta_bytes) {
+            let _ = fs::remove_file(&aff_path);
+            let _ = fs::remove_file(&dic_path);
+            if created_dir && Self::is_empty_dir(&dir) {
+                let _ = fs::remove_dir(&dir);
+            }
+            return Err(SessionError::InvalidInput(format!(
+                "failed to save metadata: {e}"
+            )));
+        }
+
+        // Remove ONLY the exact previously owned generation files.
         if let Some((old_aff, old_dic)) = previous_owned {
             if old_aff != aff_path && is_regular_non_symlink_file(&old_aff) {
                 let _ = fs::remove_file(&old_aff);
@@ -295,7 +425,7 @@ impl DictionaryStore {
             return Ok(None);
         }
         let _lock = self.lock_read()?;
-        Self::read_verified_meta(&dir, &canonical)
+        Ok(Self::read_verified_stored(&dir, &canonical)?.map(|s| s.info))
     }
 
     /// Loads, digest-verifies, and parses an installed dictionary by ID while preserving its
@@ -308,16 +438,23 @@ impl DictionaryStore {
             )));
         }
         let _lock = self.lock_read()?;
-        let info = Self::read_verified_meta(&dir, &canonical)?
+        let stored = Self::read_verified_stored(&dir, &canonical)?
             .ok_or_else(|| SessionError::AssetNotFound(format!("dictionary {canonical}")))?;
-        let (aff_path, dic_path) = Self::pair_paths(&dir, &info.sha256)?;
-        let aff_bytes = read_bounded_file(&aff_path, MAX_DICTIONARY_AFF_BYTES, "dictionary .aff")?;
-        let dic_bytes = read_bounded_file(&dic_path, MAX_DICTIONARY_DIC_BYTES, "dictionary .dic")?;
-        reload_normalized_dictionary(info, &aff_bytes, &dic_bytes)
+        let aff_bytes = read_bounded_file(
+            &dir.join(&stored.aff_file),
+            MAX_DICTIONARY_AFF_BYTES,
+            "dictionary .aff",
+        )?;
+        let dic_bytes = read_bounded_file(
+            &dir.join(&stored.dic_file),
+            MAX_DICTIONARY_DIC_BYTES,
+            "dictionary .dic",
+        )?;
+        reload_normalized_dictionary(stored.info, &aff_bytes, &dic_bytes)
     }
 
     /// Removes an installed dictionary by ID, unlinking ONLY its verified `meta.json` and the exact
-    /// owned `<sha16>.aff`/`<sha16>.dic` pair, followed by a non-recursive `remove_dir`.
+    /// owned generation files, followed by a non-recursive `remove_dir`.
     pub fn remove(&self, id: &str) -> Result<bool, SessionError> {
         let (canonical, dir) = self.entry_dir(id)?;
         if !self.verify_root_if_present()? {
@@ -332,12 +469,13 @@ impl DictionaryStore {
         if !Self::is_real_dir(&dir) {
             return Ok(false);
         }
-        let info = Self::read_verified_meta(&dir, &canonical)?.ok_or_else(|| {
+        let stored = Self::read_verified_stored(&dir, &canonical)?.ok_or_else(|| {
             SessionError::InvalidInput(format!(
                 "refusing to delete directory '{canonical}' without valid Quire dictionary metadata"
             ))
         })?;
-        let (aff_path, dic_path) = Self::pair_paths(&dir, &info.sha256)?;
+        let aff_path = dir.join(&stored.aff_file);
+        let dic_path = dir.join(&stored.dic_file);
         let meta_path = dir.join("meta.json");
 
         // Unpublish `meta.json` first, then unlink ONLY the exact owned generation files.
@@ -376,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn atomic_generation_swap_preserves_encoding_and_protects_unrelated_files() {
+    fn unique_generation_files_prevent_overwriting_unowned_files_and_recover_empty_dirs() {
         let base = temp_dir("gen");
         let store = DictionaryStore::new(base.join("dictionaries"));
 
@@ -402,7 +540,8 @@ mod tests {
         assert!(existing.join("source.aff").exists());
         fs::remove_dir_all(&existing).unwrap();
 
-        // 2. Install ISO8859-1 pair -> reload preserves `encoding == "ISO8859-1"`.
+        // 2. An empty leftover directory from a failed first install recovers cleanly on retry.
+        fs::create_dir_all(&existing).unwrap();
         let (info1, _) = store
             .install_pair(
                 "en-US",
@@ -417,16 +556,14 @@ mod tests {
         assert_eq!(info1.id, "en-us");
         assert_eq!(info1.encoding, "ISO8859-1");
         let reloaded1 = store.load("en-us").unwrap();
-        assert_eq!(
-            reloaded1.info, info1,
-            "reload must preserve exact DictionaryInfo for cache equality"
-        );
+        assert_eq!(reloaded1.info, info1);
         assert!(reloaded1.check("café"));
 
-        // 3. Stray file inside an owned dictionary folder is NEVER deleted on reinstall or remove.
-        let stray = base.join("dictionaries").join("en-us").join("extra.dic");
-        fs::write(&stray, b"keep me").unwrap();
-
+        // Record generation A's filenames, replace with generation B, then place a personal copy
+        // at generation A's old filename and reinstall A: exclusive create_new allocates a fresh
+        // nonce so the restored personal copy is NEVER overwritten or deleted!
+        let meta_a: StoredDictMeta =
+            serde_json::from_slice(&fs::read(existing.join("meta.json")).unwrap()).unwrap();
         let (info2, _) = store
             .install_pair(
                 "EN-US",
@@ -438,35 +575,42 @@ mod tests {
                 b"2\nhello\nworld\n",
             )
             .unwrap();
-        assert_eq!(info2.id, "en-us");
         assert_ne!(info1.sha256, info2.sha256);
-        assert!(
-            stray.exists(),
-            "reinstall must not delete unrelated .dic files"
+
+        let restored_personal = existing.join(&meta_a.dic_file);
+        fs::write(&restored_personal, b"my personal edits").unwrap();
+        store
+            .install_pair(
+                "en-US",
+                "English v1 restored",
+                Some("en-US"),
+                Some("custom".into()),
+                None,
+                b"SET ISO8859-1\n",
+                b"1\ncaf\xe9\n",
+            )
+            .unwrap();
+        assert_eq!(
+            fs::read(&restored_personal).unwrap(),
+            b"my personal edits",
+            "reinstalling A must never overwrite an unowned file at A's previous path"
         );
 
-        let loaded = store.load("en-us").unwrap();
-        assert_eq!(loaded.info, info2);
-        assert!(loaded.check("world"));
-
-        // 4. Tampering with the stored .dic bytes must fail digest verification on reload.
-        let dic_path = base
-            .join("dictionaries")
-            .join("en-us")
-            .join(format!("{}.dic", &info2.sha256[..16]));
-        fs::write(&dic_path, b"1\ntampered\n").unwrap();
+        // Tampering with the active owned .dic file fails integrity check on reload.
+        let meta_active: StoredDictMeta =
+            serde_json::from_slice(&fs::read(existing.join("meta.json")).unwrap()).unwrap();
+        let active_dic = existing.join(&meta_active.dic_file);
+        let orig_dic = fs::read(&active_dic).unwrap();
+        fs::write(&active_dic, b"1\ntampered\n").unwrap();
         assert!(
             store.load("en-us").is_err(),
             "tampered dic must fail reload"
         );
+        fs::write(&active_dic, orig_dic).unwrap();
 
-        // Restore valid file, then remove -> unlinks owned files only and keeps stray untouched.
-        fs::write(&dic_path, b"2\nhello\nworld\n").unwrap();
+        // Remove unlinks only owned files and leaves restored personal copy untouched.
         assert!(store.remove("EN-US").unwrap());
-        assert!(
-            stray.exists(),
-            "remove must not delete unrelated .dic files"
-        );
+        assert_eq!(fs::read(&restored_personal).unwrap(), b"my personal edits");
         assert!(store.list().unwrap().is_empty());
         let _ = fs::remove_dir_all(&base);
     }

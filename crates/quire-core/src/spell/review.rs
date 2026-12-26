@@ -8,15 +8,16 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::edit::replace::{ReplaceOptions, SampleWindow, search_text};
 use crate::edit::{
-    ActiveImageCaption, active_image_caption, masked_paired_image_at, nodes_in_scope,
+    ActiveImageCaption, active_image_caption, counted_title, masked_paired_image_at, nodes_in_scope,
 };
 use crate::error::SessionError;
 use crate::model::{AssetId, Block, ImageSpec, Inline, LiteraryNode, NodeId, Work};
 use crate::policy::{
-    MAX_WORD_OCCURRENCES_PAGE, MAX_WORD_REVIEW_GROUPS_PAGE, MAX_WORD_REVIEW_TOKEN_BYTES,
+    MAX_COUNTED_TITLE_BYTES, MAX_WORD_OCCURRENCES_PAGE, MAX_WORD_REVIEW_GROUPS_PAGE,
+    MAX_WORD_REVIEW_TOKEN_BYTES,
 };
 
-use super::dict::{LoadedDictionary, canonical_word_key};
+use super::dict::{LoadedDictionary, canonical_bounded_key};
 
 pub(crate) fn default_true() -> bool {
     true
@@ -295,7 +296,7 @@ fn is_url_token(slice: &str) -> bool {
 fn build_accepted_key_set(accepted_words: &BTreeSet<String>) -> HashSet<String> {
     accepted_words
         .iter()
-        .map(|w| canonical_word_key(w))
+        .map(|w| canonical_bounded_key(w))
         .collect()
 }
 
@@ -377,15 +378,24 @@ fn bounded_token_slice(s: &str, max_bytes: usize) -> &str {
 }
 
 /// Builds a bounded ±40-character snippet around `(start, end)` in O(1) time without scanning
-/// the rest of the paragraph, and caps `matched` at 128 chars. Strips internal `\u{200B}` barriers.
+/// the rest of the paragraph, and caps `matched` strictly at 128 chars including ellipsis.
+/// Strips internal `\u{200B}` barriers.
 fn snippet_around(text: &str, start: usize, end: usize) -> (String, String, String) {
     const CONTEXT_CHARS: usize = 40;
     const MAX_MATCHED_CHARS: usize = 128;
     let before_raw = &text[..start];
     let matched_raw = &text[start..end];
-    let matched = match matched_raw.char_indices().nth(MAX_MATCHED_CHARS) {
-        Some((idx, _)) => format!("{}…", matched_raw[..idx].replace('\u{200B}', "")),
-        None => matched_raw.replace('\u{200B}', ""),
+    let matched_clean = matched_raw.replace('\u{200B}', "");
+    let matched = match matched_clean.char_indices().nth(MAX_MATCHED_CHARS) {
+        Some(_) => {
+            let cut = matched_clean
+                .char_indices()
+                .nth(MAX_MATCHED_CHARS - 1)
+                .map(|(idx, _)| idx)
+                .unwrap_or(matched_clean.len());
+            format!("{}…", &matched_clean[..cut])
+        }
+        None => matched_clean,
     };
     let after_raw = &text[end..];
 
@@ -553,8 +563,10 @@ fn collect_scoped_segments<'a>(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     scope_node_ids: Option<&[NodeId]>,
     excluded_node_ids: &BTreeSet<NodeId>,
+    printed_node_ids: &BTreeSet<NodeId>,
 ) -> Result<(Vec<NodeRef<'a>>, Vec<ScopedSegment>, usize), SessionError> {
-    let scoped_nodes = collect_scoped_nodes(work, scope_node_ids, excluded_node_ids)?;
+    let scoped_nodes =
+        collect_scoped_nodes(work, scope_node_ids, excluded_node_ids, printed_node_ids)?;
     let mut node_refs = Vec::with_capacity(scoped_nodes.len());
     let mut segments = Vec::new();
     let mut skipped_code_blocks = 0usize;
@@ -687,7 +699,7 @@ fn scan_segment(
             let abs_end = abs_start + trimmed.len();
             url_email_masks.push((abs_start, abs_end));
             let bounded = bounded_token_slice(trimmed, MAX_WORD_REVIEW_TOKEN_BYTES);
-            let key = canonical_word_key(bounded);
+            let key = canonical_bounded_key(bounded);
             if opts.include_source_markers && is_url_token(trimmed) && !accepted_keys.contains(&key)
             {
                 hits.push(Hit {
@@ -750,6 +762,9 @@ fn scan_segment(
             }
             let left_word = &text[start..dash_idx];
             let right_word = &text[dash_idx + 2..end];
+            if left_word.len() > 64 || right_word.len() > 64 {
+                continue;
+            }
             if left_word.chars().count() < 2 || right_word.chars().count() < 2 {
                 continue;
             }
@@ -758,7 +773,7 @@ fn scan_segment(
                 continue;
             }
             let matched = &text[start..end];
-            let key = canonical_word_key(matched);
+            let key = canonical_bounded_key(matched);
             if accepted_keys.contains(&key) {
                 broken_masks.push((start, end));
                 continue;
@@ -857,7 +872,7 @@ fn scan_segment(
             .nfc()
             .filter(|&c| c != '\u{00AD}')
             .collect();
-        let key = canonical_word_key(&clean_nfc);
+        let key = canonical_bounded_key(&clean_nfc);
         if accepted_keys.contains(&key) {
             continue;
         }
@@ -1114,13 +1129,35 @@ fn preformatted_blocks_match(
     walk_nodes(&work.tree, allow.as_ref(), needle_folded)
 }
 
+/// Rolls up leaf hit counts per node through the tree's ancestor containers so they match
+/// `ReplaceReport::by_node` identically (every node with non-zero own or descendant matches).
+fn expected_node_match_counts(
+    nodes: &[LiteraryNode],
+    own_counts: &HashMap<NodeId, usize>,
+    out: &mut HashMap<NodeId, usize>,
+) -> usize {
+    let mut sum = 0;
+    for node in nodes {
+        let own = own_counts.get(&node.id).copied().unwrap_or(0);
+        let child_sum = expected_node_match_counts(&node.children, own_counts, out);
+        let total = own + child_sum;
+        if total > 0 {
+            out.insert(node.id, total);
+        }
+        sum += total;
+    }
+    sum
+}
+
 /// Verifies whether `ReplaceText` with `whole_word: true, case_sensitive: false, include_titles: true`
-/// over the caller's exact `scope_node_ids` matches this group's exact occurrences and nothing else.
+/// over the caller's exact `scope_node_ids` matches this group's exact occurrences (same total,
+/// same chapters/nodes, zero preformatted matches) and nothing else.
 #[allow(clippy::too_many_arguments)]
 fn is_exact_whole_word_replaceable(
     work: &Work,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     scope_node_ids: Option<&[NodeId]>,
+    node_refs: &[NodeRef<'_>],
     segments: &[ScopedSegment],
     skipped_code_blocks: usize,
     group: &GroupAccum,
@@ -1139,8 +1176,10 @@ fn is_exact_whole_word_replaceable(
         .chars()
         .flat_map(editor_search_lowercase)
         .collect();
+    let mut own_counts: HashMap<NodeId, usize> = HashMap::new();
     for loc in &group.hits {
-        let seg = &segments[loc.segment_idx].text;
+        let seg_entry = &segments[loc.segment_idx];
+        let seg = &seg_entry.text;
         let raw = &seg[loc.start..loc.end];
         if raw.contains('\u{00AD}') || !on_editor_word_edges(seg, loc.start, loc.end) {
             return false;
@@ -1152,15 +1191,14 @@ fn is_exact_whole_word_replaceable(
         {
             return false;
         }
+        *own_counts
+            .entry(node_refs[seg_entry.node_idx].id)
+            .or_insert(0) += 1;
     }
     // Never certify whole-word replacement when any skipped preformatted code block in scope matches.
     if skipped_code_blocks > 0 && preformatted_blocks_match(work, scope_node_ids, &display_folded) {
         return false;
     }
-    // Now run the editor's actual literal whole-word search over the exact caller scope.
-    // Because `collect_scoped_segments` shares `masked_paired_image_at` and `active_image_caption`
-    // with `edit::replace`, and preformatted code matches were ruled out above, `rep.matches ==
-    // group.hits.len()` proves zero missed hits and zero extra hits anywhere in scope.
     let search_opts = ReplaceOptions {
         case_sensitive: false,
         whole_word: true,
@@ -1175,23 +1213,54 @@ fn is_exact_whole_word_replaceable(
         skip: None,
         only: None,
     };
-    matches!(
-        search_text(work, image_overrides, scope_node_ids, display_word, &search_opts),
-        Ok(rep) if rep.matches == group.hits.len()
-    )
+    let Ok(rep) = search_text(
+        work,
+        image_overrides,
+        scope_node_ids,
+        display_word,
+        &search_opts,
+    ) else {
+        return false;
+    };
+    if rep.matches != group.hits.len() {
+        return false;
+    }
+    let mut expected_by_node: HashMap<NodeId, usize> = HashMap::new();
+    expected_node_match_counts(&work.tree, &own_counts, &mut expected_by_node);
+    rep.by_node.len() == expected_by_node.len()
+        && rep
+            .by_node
+            .iter()
+            .all(|nc| expected_by_node.get(&nc.node_id) == Some(&nc.count))
+}
+
+fn deduplicate_scope_ids(scope_node_ids: Option<&[NodeId]>) -> Option<Vec<NodeId>> {
+    let ids = scope_node_ids?;
+    let mut seen = HashSet::with_capacity(ids.len());
+    let mut out = Vec::with_capacity(ids.len());
+    for &id in ids {
+        if seen.insert(id) {
+            out.push(id);
+        }
+    }
+    Some(out)
 }
 
 fn collect_scoped_nodes<'a>(
     work: &'a Work,
     scope_node_ids: Option<&[NodeId]>,
     excluded_node_ids: &BTreeSet<NodeId>,
+    printed_node_ids: &BTreeSet<NodeId>,
 ) -> Result<Vec<&'a LiteraryNode>, SessionError> {
     let expanded =
         nodes_in_scope(work, scope_node_ids, false).map_err(SessionError::InvalidInput)?;
     let allow_set: Option<HashSet<NodeId>> =
         expanded.as_ref().map(|ids| ids.iter().copied().collect());
-    // When reviewing the whole book or a multi-node scope, skip excluded boilerplate nodes.
-    // When targeting one specific chapter explicitly, still let the binder inspect it.
+    // When reviewing the whole book (`scope_node_ids: None`), follow the printed book's active
+    // node list (omitting both deliberate exclusions and auto-excluded boilerplate such as
+    // Gutenberg license pages). When targeting a multi-node scope, skip deliberate exclusions.
+    // When targeting one specific chapter explicitly, let the binder inspect it.
+    let unscoped = expanded.is_none();
     let skip_excluded = match &expanded {
         None => true,
         Some(ids) => ids.len() > 1,
@@ -1200,17 +1269,31 @@ fn collect_scoped_nodes<'a>(
         nodes: &'a [LiteraryNode],
         allow: Option<&HashSet<NodeId>>,
         excluded: &BTreeSet<NodeId>,
+        printed: &BTreeSet<NodeId>,
+        unscoped: bool,
         skip_excluded: bool,
         out: &mut Vec<&'a LiteraryNode>,
     ) {
         for node in nodes {
-            let in_scope = allow.is_none_or(|set| set.contains(&node.id));
+            let in_scope = if unscoped {
+                printed.is_empty() || printed.contains(&node.id)
+            } else {
+                allow.is_none_or(|set| set.contains(&node.id))
+            };
             let is_excluded = skip_excluded && excluded.contains(&node.id);
             if in_scope && !is_excluded {
                 out.push(node);
             }
             if !node.children.is_empty() {
-                walk(&node.children, allow, excluded, skip_excluded, out);
+                walk(
+                    &node.children,
+                    allow,
+                    excluded,
+                    printed,
+                    unscoped,
+                    skip_excluded,
+                    out,
+                );
             }
         }
     }
@@ -1219,6 +1302,8 @@ fn collect_scoped_nodes<'a>(
         &work.tree,
         allow_set.as_ref(),
         excluded_node_ids,
+        printed_node_ids,
+        unscoped,
         skip_excluded,
         &mut out,
     );
@@ -1232,17 +1317,20 @@ pub fn review_words(
     work: &Work,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     excluded_node_ids: &BTreeSet<NodeId>,
+    printed_node_ids: &BTreeSet<NodeId>,
     accepted_words: &BTreeSet<String>,
     dict: Option<&LoadedDictionary>,
     book_language: Option<String>,
     state_version: u64,
     options: &WordReviewOptions,
 ) -> Result<WordReviewReport, SessionError> {
+    let dedup_scope = deduplicate_scope_ids(options.scope_node_ids.as_deref());
     let (node_refs, segments, skipped_code_blocks) = collect_scoped_segments(
         work,
         image_overrides,
-        options.scope_node_ids.as_deref(),
+        dedup_scope.as_deref(),
         excluded_node_ids,
+        printed_node_ids,
     )?;
     let accepted_keys = build_accepted_key_set(accepted_words);
     let scan_opts = SegmentScanOptions {
@@ -1306,7 +1394,7 @@ pub fn review_words(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(canonical_word_key);
+        .map(canonical_bounded_key);
 
     let mut all_groups: Vec<GroupAccum> = groups
         .into_values()
@@ -1315,7 +1403,7 @@ pub fn review_words(
                 g.key.contains(q.as_str())
                     || g.variants
                         .keys()
-                        .any(|v| canonical_word_key(v).contains(q.as_str()))
+                        .any(|v| canonical_bounded_key(v).contains(q.as_str()))
             })
         })
         .collect();
@@ -1369,7 +1457,7 @@ pub fn review_words(
             let (before, matched, after) = snippet_around(&first_seg.text, first.start, first.end);
             let sample = WordReviewSample {
                 node_id: first_node.id,
-                chapter_title: first_node.title.to_string(),
+                chapter_title: counted_title(first_node.title, MAX_COUNTED_TITLE_BYTES),
                 block_index: first_seg.block_index,
                 before,
                 matched,
@@ -1378,7 +1466,8 @@ pub fn review_words(
             let whole_word_replaceable = is_exact_whole_word_replaceable(
                 work,
                 image_overrides,
-                options.scope_node_ids.as_deref(),
+                dedup_scope.as_deref(),
+                &node_refs,
                 &segments,
                 skipped_code_blocks,
                 &g,
@@ -1432,6 +1521,7 @@ pub fn list_word_occurrences(
     work: &Work,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     excluded_node_ids: &BTreeSet<NodeId>,
+    printed_node_ids: &BTreeSet<NodeId>,
     accepted_words: &BTreeSet<String>,
     dict: Option<&LoadedDictionary>,
     state_version: u64,
@@ -1442,9 +1532,15 @@ pub fn list_word_occurrences(
     offset: usize,
     limit: usize,
 ) -> Result<WordOccurrencesReport, SessionError> {
-    let want_key = canonical_word_key(key);
-    let (node_refs, segments, _) =
-        collect_scoped_segments(work, image_overrides, scope_node_ids, excluded_node_ids)?;
+    let want_key = canonical_bounded_key(key);
+    let dedup_scope = deduplicate_scope_ids(scope_node_ids);
+    let (node_refs, segments, _) = collect_scoped_segments(
+        work,
+        image_overrides,
+        dedup_scope.as_deref(),
+        excluded_node_ids,
+        printed_node_ids,
+    )?;
     let accepted_keys = build_accepted_key_set(accepted_words);
     let mut dummy_words = 0usize;
     let limit = limit.clamp(1, MAX_WORD_OCCURRENCES_PAGE);
@@ -1476,7 +1572,7 @@ pub fn list_word_occurrences(
             let (before, matched, after) = snippet_around(&seg.text, loc.start, loc.end);
             WordOccurrenceItem {
                 node_id: node_ref.id,
-                chapter_title: node_ref.title.to_string(),
+                chapter_title: counted_title(node_ref.title, MAX_COUNTED_TITLE_BYTES),
                 block_index: seg.block_index,
                 before,
                 matched,
