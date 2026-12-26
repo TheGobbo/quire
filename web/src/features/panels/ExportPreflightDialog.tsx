@@ -30,6 +30,8 @@ export function ExportPreflightDialog() {
     cancelExportPreflight: s.cancelExportPreflight,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     openInspector: s.openInspector,
+    setProofingTool: s.setProofingTool,
+    canEdit: s.capabilities.can_edit_text,
   }));
   const {
     exportPreflight, diagnostics, structure, volumeSettings, textDraftCount,
@@ -250,6 +252,18 @@ export function ExportPreflightDialog() {
               ))}
             </ul>
           </section>
+        )}
+        {sources.canEdit && (
+          <div className={styles.head}>
+            <p className={styles.quiet}>{t('words.hint')}</p>
+            <QButton variant="secondary" size="xs" testId="preflight-review-words" onClick={() => {
+              cancelExportPreflight();
+              if (delivery) setSignaturesDialogOpen(false);
+              sources.setProofingTool('words');
+            }}>
+              {t('words.title')}
+            </QButton>
+          </div>
         )}
       </div>
     </QDialog>

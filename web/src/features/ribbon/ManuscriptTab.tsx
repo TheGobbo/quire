@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import {
+  Checklist,
   EyeOff,
   FindReplace,
   FolderPlus,
@@ -36,6 +37,7 @@ export function ManuscriptTab({ inSheet = false }: { inSheet?: boolean } = {}) {
     setOrganizeOpen,
     excludeBoilerplate,
     canTypeset,
+    canEdit,
     setProofingTool,
     openSplitChapters,
     splitHint,
@@ -49,6 +51,7 @@ export function ManuscriptTab({ inSheet = false }: { inSheet?: boolean } = {}) {
     setOrganizeOpen: s.setOrganizeOpen,
     excludeBoilerplate: s.excludeBoilerplate,
     canTypeset: s.capabilities.can_typeset,
+    canEdit: s.capabilities.can_edit_text,
     setProofingTool: s.setProofingTool,
     openSplitChapters: s.openSplitChapters,
     splitHint: Boolean(s.structure?.single_chapter_split_hint),
@@ -165,10 +168,19 @@ export function ManuscriptTab({ inSheet = false }: { inSheet?: boolean } = {}) {
           variant="ribbon"
           icon={<SmartTypography />}
           title={t('tip.smartTypography')}
-          disabled={!hasProject}
+          disabled={!hasProject || !canEdit}
           testId="ribbon-smart-typography"
           onClick={() => setProofingTool('smart')}
           {...cmdLabel(t('edit.smartTypography'))}
+        />
+        <QButton
+          variant="ribbon"
+          icon={<Checklist />}
+          title={t('words.hint')}
+          disabled={!hasProject || !canEdit}
+          testId="ribbon-review-words"
+          onClick={() => setProofingTool('words')}
+          {...cmdLabel(t('words.title'))}
         />
         <QButton
           variant="ribbon"

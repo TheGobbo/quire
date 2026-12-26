@@ -535,6 +535,44 @@ describe('LocalHttpQuireClient', () => {
     },
   );
 
+  it('preserves archive metadata and binary pairs and never replays an edit in a recovered session', async () => {
+    let session = 0;
+    const deliveries: { path: string; sid: string | null; body: BodyInit | null | undefined }[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/mcp') {
+        if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+        return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'session-' + ++session });
+      }
+      deliveries.push({
+        path: url.pathname + url.search, sid: new Headers(init?.headers).get('Mcp-Session-Id'), body: init?.body,
+      });
+      if (url.pathname === '/api/accepted-words') return sessionExpiredResponse();
+      if (url.pathname === '/api/review-words') return jsonResponse({ error: 'No dictionary', code: 'not_found' }, 404);
+      return jsonResponse({ dictionaries: [] });
+    });
+    const client = makeClient();
+    try {
+      await client.init();
+      const bytes = Uint8Array.from({ length: 65537 }, (_, i) => i % 256);
+      await client.installDictionaryArchive({ bytes, name: 'Littré + prose', preferredStem: 'fr books/index' });
+      expect(deliveries[0].path).toBe('/api/dictionaries?format=zip&name=Littr%C3%A9%20%2B%20prose&stem=fr%20books%2Findex');
+      expect(deliveries[0].body).toEqual(bytes);
+      await client.installDictionaryPair({ id: 'fr', name: 'Littré', affBytes: bytes.subarray(0, 2), dicBytes: bytes });
+      expect(JSON.parse(String(deliveries[1].body))).toEqual({
+        id: 'fr', name: 'Littré', aff_b64: 'AAE=', dic_b64: Buffer.from(bytes).toString('base64'),
+      });
+      await expect(client.reviewWords({}, 'absent')).rejects.toMatchObject({ code: 'not_found' });
+      await expect(client.acceptWords(['test'], 7)).rejects.toMatchObject({ code: 'session_expired' });
+      expect(JSON.parse(String(deliveries[3].body))).toEqual({ words: ['test'], expected_state_version: 7 });
+      expect(await client.listDictionaries()).toEqual([]);
+      expect(deliveries.map((d) => d.sid)).toEqual(['session-1', 'session-1', 'session-1', 'session-1', 'session-2']);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('preserves preview mode across library retries and keeps raw downloads separate', async () => {
     const requests: string[] = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {

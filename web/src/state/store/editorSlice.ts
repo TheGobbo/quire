@@ -99,6 +99,8 @@ const HISTORY_ACTION_MAP = {
   move_figure: 'toast.action.move_figure',
   delete_block: 'toast.action.delete_block',
   delete_blocks: 'toast.action.delete_blocks',
+  accept_words: 'toast.action.accept_words',
+  remove_accepted_words: 'toast.action.remove_accepted_words',
   replace_text: 'toast.action.replace_text',
   apply_smart_typography: 'toast.action.apply_smart_typography',
   replace_book_asset: 'toast.action.replace_book_asset',

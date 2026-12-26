@@ -24,7 +24,13 @@ export function runCore(engine: WasmQuireSession, command: CoreCommand) {
  * default fonts the Studio loads. Call once per test file, before creating a client.
  */
 export function useInProcessWorker() {
-  vi.stubGlobal('indexedDB', new VirtualIndexedDb().factory);
+  const databases = new Map<string, VirtualIndexedDb>();
+  vi.stubGlobal('indexedDB', {
+    open(name: string, version?: number) {
+      if (!databases.has(name)) databases.set(name, new VirtualIndexedDb());
+      return databases.get(name)!.factory.open(name, version);
+    },
+  });
   vi.stubGlobal('fetch', async (url: string | URL) => {
     const href = String(url);
     if (href.endsWith('.wasm')) {

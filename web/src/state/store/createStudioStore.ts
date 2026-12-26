@@ -42,6 +42,7 @@ import type {
   StudioStore,
   ThemeBridge,
 } from './types';
+import { createWordReviewSlice } from './wordReviewSlice';
 import { createUiSlice } from './uiSlice';
 
 export type ReloadBlockReason = 'drafts' | 'save_failed' | 'deleted' | 'busy' | 'unsaved' | 'changed';
@@ -255,6 +256,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
     const ui = createUiSlice(sliceSet, get, rt, deps, h, internals);
     const structure = createStructureSlice(sliceSet, get, rt, deps, h, internals, selection);
+    const words = createWordReviewSlice(sliceSet, get, rt, h, internals);
     const splitTool = createSplitToolSlice(sliceSet, get, deps);
 
     // A submitted edit can still be awaiting the engine when the user heads Home.
@@ -324,6 +326,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       themeWrite: null,
       bookshelfOpen: false,
       editTool: initialEditToolState(),
+      dictionaries: [],
+      acceptedWords: null,
       splitTool: initialSplitToolState(),
       spotlight: null,
       exportPreflight: null,
@@ -421,6 +425,9 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ...exports,
       ...structure,
       ...splitTool,
+      ...words,
+      acceptWords: trackEdit(words.acceptWords),
+      removeAcceptedWords: trackEdit(words.removeAcceptedWords),
       appendManuscript: trackEdit(project.actions.appendManuscript),
       ...editor.actions,
       editBlock: trackEdit(h.textWrites.order(editor.actions.editBlock)),

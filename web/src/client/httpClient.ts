@@ -4,6 +4,15 @@ import {
   BeforeCommandError,
   parseErrorDetail,
   QuireError,
+  type AcceptedWordsReport,
+  type DictionaryArchiveInput,
+  type DictionaryArchiveResult,
+  type DictionaryInfo,
+  type DictionaryPairInput,
+  type ListWordOccurrencesArgs,
+  type WordOccurrencesReport,
+  type WordReviewOptions,
+  type WordReviewReport,
   type AppendInput,
   type ApplyReplaceManuscriptArgs,
   type AssetBatchApplyReport,
@@ -115,6 +124,16 @@ interface RawApiInfo {
 // Shutdown is acknowledged before the server drains connections. Allow a slow tunnel,
 // but return control to the open book if that immediate reply never arrives.
 const SHUTDOWN_TIMEOUT_MS = 10_000;
+
+function encodeBase64(bytes: Uint8Array) {
+  // Each non-final chunk must end on a three-byte boundary to avoid padding in the middle.
+  const chunk = 3 * 8192;
+  let encoded = '';
+  for (let i = 0; i < bytes.length; i += chunk) {
+    encoded += btoa(String.fromCharCode(...bytes.subarray(i, i + chunk)));
+  }
+  return encoded;
+}
 
 /** `fetch` whose network failures reject with a typed `network_error`. */
 async function request(input: string, init?: RequestInit): Promise<Response> {
@@ -985,7 +1004,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async setNodesExcluded(nodeIds: number[], excluded: boolean, expectedStateVersion?: number): Promise<number> {
-    const { updated } = await this.postSessionCommand<{ updated: number }>(
+    const { updated } = await this.sessionCommand<{ updated: number }>(
       'set-nodes-excluded', { node_ids: nodeIds, excluded, expected_state_version: expectedStateVersion }, 'Print selection failed',
     );
     this.invalidateCompiledUrls();
@@ -1003,7 +1022,7 @@ export class LocalHttpQuireClient implements QuireClient {
     expectedStateVersion?: number,
     dryRun = false,
   ): Promise<SplitLiteraryResult> {
-    const result = await this.postSessionCommand<SplitLiteraryResult>(
+    const result = await this.sessionCommand<SplitLiteraryResult>(
       'split-at',
       {
         points,
@@ -1017,23 +1036,23 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async findChapterBreaks(args: FindChapterBreaksArgs): Promise<ChapterBreakReport> {
-    return this.postSessionCommand<ChapterBreakReport>(
+    return this.sessionCommand<ChapterBreakReport>(
       'chapter-breaks',
       args,
       'Chapter break search failed',
     );
   }
 
-  /**
-   * Posts one session command that has its own route instead of an agent tool. It shares the
-   * command queue with tool calls, so it lands in order with the edits around it.
-   */
-  private async postSessionCommand<T>(path: string, body: unknown, failure: string): Promise<T> {
+  /** Dedicated session routes share the command queue and recovery with tool calls. */
+  private async sessionCommand<T>(
+    path: string, body: unknown, failure: string, method = 'POST',
+  ): Promise<T> {
     const outcome = await this.sessionRequest<T>(this.commands, async () => {
+      const binary = body instanceof Uint8Array;
       const resp = await request(`${this.baseUrl}/api/${path}`, {
-        method: 'POST',
-        headers: this.headers({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify(body),
+        method,
+        headers: this.headers({ 'Content-Type': binary ? 'application/zip' : 'application/json' }),
+        body: binary ? new Uint8Array(body) : JSON.stringify(body),
       });
       if (!resp.ok) {
         const raw = await resp.text().catch(() => resp.statusText);
@@ -1135,7 +1154,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async splitParagraph(nodeId: number, blockIndex: number, charOffset: number, expectedStateVersion?: number): Promise<BlockRepairResult> {
-    const result = await this.postSessionCommand<BlockRepairResult>(
+    const result = await this.sessionCommand<BlockRepairResult>(
       'split-paragraph', { node_id: nodeId, block_index: blockIndex, char_offset: charOffset, expected_state_version: expectedStateVersion }, 'Block repair failed',
     );
     this.invalidateCompiledUrls();
@@ -1143,7 +1162,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async joinParagraph(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<BlockRepairResult> {
-    const result = await this.postSessionCommand<BlockRepairResult>(
+    const result = await this.sessionCommand<BlockRepairResult>(
       'join-paragraph', { node_id: nodeId, block_index: blockIndex, expected_state_version: expectedStateVersion }, 'Block repair failed',
     );
     this.invalidateCompiledUrls();
@@ -1151,7 +1170,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async moveFigure(nodeId: number, blockIndex: number, direction: MoveDirection, expectedStateVersion?: number): Promise<BlockRepairResult> {
-    const result = await this.postSessionCommand<BlockRepairResult>(
+    const result = await this.sessionCommand<BlockRepairResult>(
       'move-figure', { node_id: nodeId, block_index: blockIndex, direction, expected_state_version: expectedStateVersion }, 'Block repair failed',
     );
     this.invalidateCompiledUrls();
@@ -1172,7 +1191,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport> {
-    const report = await this.postSessionCommand<ReplaceReport>(
+    const report = await this.sessionCommand<ReplaceReport>(
       'replace-text', replaceTextArgs(opts), 'Find and replace failed',
     );
     // A replacement that puts back what it found leaves the compiled book as it is.
@@ -1181,11 +1200,57 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport> {
-    const report = await this.postSessionCommand<TypographyCleanReport>(
+    const report = await this.sessionCommand<TypographyCleanReport>(
       'smart-typography', smartTypographyArgs(opts), 'Smart typography failed',
     );
     if (!opts.dryRun && report.substitutions > 0) this.invalidateCompiledUrls();
     return report;
+  }
+
+  async listDictionaries(): Promise<DictionaryInfo[]> {
+    const { dictionaries } = await this.sessionCommand<{ dictionaries: DictionaryInfo[] }>(
+      'dictionaries', undefined, 'Could not list dictionaries', 'GET',
+    );
+    return dictionaries;
+  }
+
+  installDictionaryArchive({ bytes, preferredStem, ...meta }: DictionaryArchiveInput): Promise<DictionaryArchiveResult> {
+    const query = new URLSearchParams({ format: 'zip' });
+    for (const [key, value] of Object.entries({ ...meta, stem: preferredStem })) {
+      if (value !== undefined) query.set(key, value);
+    }
+    // Native query strings are percent-decoded without form encoding's special treatment of '+'.
+    return this.sessionCommand('dictionaries?' + query.toString().replaceAll('+', '%20'), bytes, 'Could not install dictionary');
+  }
+
+  installDictionaryPair({ affBytes, dicBytes, ...meta }: DictionaryPairInput): Promise<{ dictionary: DictionaryInfo }> {
+    return this.sessionCommand('dictionaries', {
+      ...meta, aff_b64: encodeBase64(affBytes), dic_b64: encodeBase64(dicBytes),
+    }, 'Could not install dictionary');
+  }
+
+  removeDictionary(id: string): Promise<{ removed: boolean; id: string }> {
+    return this.sessionCommand('dictionaries?id=' + encodeURIComponent(id), undefined, 'Could not remove dictionary', 'DELETE');
+  }
+
+  reviewWords(options: WordReviewOptions, dictionaryId?: string | null): Promise<WordReviewReport> {
+    return this.sessionCommand('review-words', { ...options, dictionary_id: dictionaryId }, 'Word review failed');
+  }
+
+  listWordOccurrences(args: ListWordOccurrencesArgs, dictionaryId?: string | null): Promise<WordOccurrencesReport> {
+    return this.sessionCommand('word-occurrences', { ...args, dictionary_id: dictionaryId }, 'Word search failed');
+  }
+
+  acceptWords(words: string[], expectedStateVersion?: number): Promise<AcceptedWordsReport> {
+    return this.sessionCommand('accepted-words', { words, expected_state_version: expectedStateVersion }, 'Could not accept words');
+  }
+
+  removeAcceptedWords(words: string[], expectedStateVersion?: number): Promise<AcceptedWordsReport> {
+    return this.sessionCommand('accepted-words', { words, expected_state_version: expectedStateVersion }, 'Could not restore words', 'DELETE');
+  }
+
+  listAcceptedWords(): Promise<AcceptedWordsReport> {
+    return this.sessionCommand('accepted-words', undefined, 'Could not list accepted words', 'GET');
   }
 
   async undo(expectedStateVersion?: number): Promise<UndoReport> {

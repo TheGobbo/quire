@@ -1,0 +1,138 @@
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-3);
+  min-height: 0;
+  flex: 1;
+  font-size: var(--q-text-sm);
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: minmax(19rem, 32%) minmax(0, 1fr);
+  gap: var(--q-space-3);
+  min-height: 0;
+  flex: 1;
+}
+
+.controls,
+.results {
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--q-space-3);
+  border: var(--q-border-w) solid var(--q-border-subtle);
+  border-radius: var(--q-radius-md);
+}
+
+.controls,
+.checks,
+.group,
+.occurrences {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-2);
+}
+
+.controls {
+  background: var(--q-bg-chrome);
+  gap: var(--q-space-3);
+}
+
+.controls > * {
+  flex-shrink: 0;
+}
+
+.intro,
+.note,
+.error {
+  margin: 0;
+  line-height: 1.5;
+  color: var(--q-ink-secondary);
+}
+
+.note,
+.count,
+.context span {
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}
+
+.error {
+  color: var(--q-danger);
+}
+
+.row,
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--q-space-1) var(--q-space-2);
+  overflow-wrap: anywhere;
+}
+
+.summary {
+  justify-content: space-between;
+  color: var(--q-ink-secondary);
+  font-variant-numeric: tabular-nums;
+  padding-block-end: var(--q-space-3);
+}
+
+.row strong {
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-xl);
+}
+
+.count {
+  margin-inline-start: auto;
+}
+
+.group,
+.checks,
+.occurrences {
+  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
+  padding-block-start: var(--q-space-3);
+}
+
+.group {
+  padding-block-end: var(--q-space-3);
+  overflow-wrap: anywhere;
+}
+
+.row > .context {
+  flex: 1 1 17rem;
+  min-width: 0;
+}
+
+.context p {
+  margin: var(--q-space-1) 0;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
+  line-height: 1.4;
+  white-space: pre-wrap;
+}
+
+.context mark {
+  color: var(--q-ink-primary);
+  background: var(--q-accent-strong-subtle);
+  border-block-end: var(--q-border-w) solid var(--q-accent);
+}
+
+.occurrences {
+  padding-inline-start: var(--q-space-3);
+}
+
+@media (max-width: 760px) {
+  .columns {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  .controls,
+  .results {
+    flex: none;
+    overflow: visible;
+  }
+}

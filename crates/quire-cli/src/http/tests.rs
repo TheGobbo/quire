@@ -4740,6 +4740,21 @@ fn dictionaries_and_review_words_http_round_trip() {
         serde_json::from_str(rm_acc.split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert_eq!(rm_acc_json["words"], serde_json::json!([]));
 
+    for (method, expected) in [("POST", 1), ("GET", 1), ("DELETE", 0), ("GET", 0)] {
+        let body = if method == "GET" { "" } else { &accept_body };
+        let response = send_raw_http(
+            &state,
+            &format!(
+                "{method} /api/accepted-words HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        let listed: serde_json::Value =
+            serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(listed["total"], expected);
+    }
+
     // 9. DELETE /api/dictionaries rejects body with 413, removes en-test, and clears session cache.
     let del_with_body = send_raw_http(
         &state,

@@ -1,16 +1,18 @@
-import { useLayoutEffect, useState } from 'react';
+import { lazy, Suspense, useLayoutEffect, useState } from 'react';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { SplitChaptersReviewBody } from '@/features/splitChapters/SplitChaptersReviewBody';
 import { useI18n } from '@/i18n';
 import { proofingToolOf } from '@/state/store/helpers';
 import { type ProofingTool, type StudioState, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QDialog, type QDialogActions, QSegmentedControl, QSelect, useMediaQuery } from '@/ui';
+import { QDialog, type QDialogActions, QPendingSpinner, QSegmentedControl, QSelect, useMediaQuery } from '@/ui';
 import { proofingTools } from './ProofingReviewFrame';
 import { TextDiffReviewBody } from './TextDiffReviewBody';
 import styles from './EditReview.module.css';
 
+const ReviewWordsBody = lazy(() => import('./ReviewWordsBody'));
+
 function hasSkips(s: StudioState) {
-  return s.editTool.skippedKeys.length > 0 || s.splitTool.excludedKeys.length > 0;
+  return s.editTool.wordSkips.length > 0 || s.editTool.skippedKeys.length > 0 || s.splitTool.excludedKeys.length > 0;
 }
 
 /** Keep the dialog and its original focus target alive while a pass changes its actions. */
@@ -18,8 +20,9 @@ export function ProofingDialog({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
   const [header, setHeader] = useState<HTMLDivElement | null>(null);
   const [footer, setFooter] = useState<HTMLDivElement | null>(null);
-  const { tool, setProofingTool, openSplitChapters, canSplit } = useStudioShallow((s) => ({
+  const { tool, setProofingTool, openSplitChapters, canSplit, projectGen } = useStudioShallow((s) => ({
     tool: proofingToolOf(s),
+    projectGen: s.projectGen,
     setProofingTool: s.setProofingTool,
     openSplitChapters: s.openSplitChapters,
     canSplit: s.capabilities.can_typeset,
@@ -75,6 +78,11 @@ export function ProofingDialog({ onClose }: { onClose: () => void }) {
           compact, header, footer, dialog, applying, setApplying,
           mobileSwitcher: compact && <QSelect {...switcher(dialog)} />,
         };
+        if (tool === 'words') return (
+          <Suspense fallback={<QPendingSpinner pending variant="inline" label={t('common.loading')} />}>
+            <ReviewWordsBody key={projectGen} tool={tool} slots={slots} onClose={onClose} />
+          </Suspense>
+        );
         return tool === 'chapters'
           ? <SplitChaptersReviewBody tool={tool} slots={slots} onClose={onClose} />
           : <TextDiffReviewBody key={tool} tool={tool} slots={slots} onClose={onClose} />;

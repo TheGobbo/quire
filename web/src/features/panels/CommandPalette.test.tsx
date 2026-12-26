@@ -51,6 +51,16 @@ async function mountPalette(withBook = true) {
 }
 
 describe('the command palette', () => {
+  it.each([
+    ['Review Words', true, { kind: 'proofing', tool: 'words' }],
+    ['Dictionaries', false, { kind: 'assets', initialTab: 'dictionaries' }],
+  ] as const)('opens %s directly in its owning dialog', async (label, withBook, modal) => {
+    const { search, input, store } = await mountPalette(withBook);
+    expect(await search(label)).toContain(label);
+    act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(store.getState().activeModal).toMatchObject(modal);
+  });
+
   it.each([true, false])('opens the Format Guide from Help with a book open = %s', async (withBook) => {
     const { search, input, store } = await mountPalette(withBook);
     const command = await search('format guide');

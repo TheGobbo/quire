@@ -585,7 +585,11 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       await expect(firstPart).toContainText('Part One…');
       await expect(chapter).toContainText('Alpha...');
       await expect(groups).toHaveCount(2);
+      // The new totals can arrive while Apply still refreshes the preview and holds dismissal.
+      const close = page.getByTestId('btn-edit-review-close');
+      await expect(close).toBeEnabled();
       await page.keyboard.press('Escape');
+      await expect(close).toBeHidden();
       await page.getByTestId('btn-undo').click();
       await expect(firstPart).toContainText('Part One...');
       await page.getByTestId(mode === 'smart' ? 'ribbon-smart-typography' : 'ribbon-find-replace').click();

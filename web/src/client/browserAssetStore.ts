@@ -1,3 +1,5 @@
+import { browserLibraryDb } from './browserLibraryDb';
+
 /**
  * Best-effort Browser Mode asset persistence (IndexedDB) for user-uploaded fonts,
  * woodcut initials, ornaments and page artwork so they survive reloads and can be
@@ -5,7 +7,6 @@
  */
 
 export const BROWSER_ASSETS_DB_NAME = 'quire-browser-assets';
-const DB_VERSION = 1;
 const STORE_NAME = 'assets';
 const VALID_CATEGORIES: ReadonlySet<string> = new Set([
   'fonts',
@@ -65,105 +66,8 @@ function assetKey(category: BrowserAssetCategory, id: string): string {
   return `${category}:${id}`;
 }
 
-const assetDbCache = new WeakMap<IDBFactory, Promise<IDBDatabase>>();
-
-function isInvalidStateError(err: unknown): boolean {
-  return (
-    typeof err === 'object' &&
-    err !== null &&
-    'name' in err &&
-    (err as { name?: unknown }).name === 'InvalidStateError'
-  );
-}
-
-function defaultIdb(): IDBFactory | undefined {
-  return typeof indexedDB !== 'undefined' ? indexedDB : undefined;
-}
-
-function openAssetDb(idb: IDBFactory): Promise<IDBDatabase> {
-  const cached = assetDbCache.get(idb);
-  if (cached) return cached;
-
-  let req: IDBOpenDBRequest;
-  try {
-    req = idb.open(BROWSER_ASSETS_DB_NAME, DB_VERSION);
-  } catch (err) {
-    return Promise.reject(err);
-  }
-
-  const promise = new Promise<IDBDatabase>((resolve, reject) => {
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME, { keyPath: 'key' });
-      }
-    };
-    req.onsuccess = () => {
-      const db = req.result;
-      db.onversionchange = () => {
-        if (assetDbCache.get(idb) === promise) assetDbCache.delete(idb);
-        db.close();
-      };
-      db.onclose = () => {
-        if (assetDbCache.get(idb) === promise) assetDbCache.delete(idb);
-      };
-      if (assetDbCache.get(idb) !== promise) {
-        db.close();
-        reject(new Error('IndexedDB connection closed while opening'));
-        return;
-      }
-      resolve(db);
-    };
-    req.onblocked = () => {
-      if (assetDbCache.get(idb) === promise) assetDbCache.delete(idb);
-      reject(new Error('IndexedDB upgrade blocked by an open connection'));
-    };
-    req.onerror = () => {
-      if (assetDbCache.get(idb) === promise) assetDbCache.delete(idb);
-      reject(req.error ?? new Error('Failed to open IndexedDB'));
-    };
-  });
-
-  assetDbCache.set(idb, promise);
-  return promise;
-}
-
-/** Closes and evicts any cached browser asset IndexedDB handle (for storage reset or cleanup). */
-export async function closeBrowserAssetDb(idb?: IDBFactory): Promise<void> {
-  const target = idb ?? defaultIdb();
-  if (!target) return;
-  const cached = assetDbCache.get(target);
-  if (!cached) return;
-  assetDbCache.delete(target);
-  try {
-    const db = await cached;
-    db.close();
-  } catch {
-    // Failed or already closed during open.
-  }
-}
-
-async function withAssetDb<T>(fn: (db: IDBDatabase) => Promise<T>): Promise<T> {
-  const idb = defaultIdb();
-  if (!idb) throw new Error('IndexedDB unavailable');
-  const dbPromise = openAssetDb(idb);
-  const db = await dbPromise;
-  try {
-    return await fn(db);
-  } catch (err) {
-    if (isInvalidStateError(err)) {
-      if (assetDbCache.get(idb) === dbPromise) assetDbCache.delete(idb);
-      try {
-        db.close();
-      } catch {
-        // Already closed.
-      }
-      const freshDb = await openAssetDb(idb);
-      return await fn(freshDb);
-    }
-    throw err;
-  }
-}
+const { run: withAssetDb, close } = browserLibraryDb(BROWSER_ASSETS_DB_NAME, STORE_NAME, 'key');
+export { close as closeBrowserAssetDb };
 
 export async function loadBrowserAssets(): Promise<StoredBrowserAsset[]> {
   try {

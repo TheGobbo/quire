@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 import initWasm, {
   WasmQuireSession,
+  canonical_dictionary_id,
   contract_import_bounds_json,
   find_colliding_asset_name,
   font_bytes_digest,
@@ -25,6 +26,11 @@ import initWasm, {
 import {
   parseErrorDetail,
   QuireError,
+  type AcceptWordsArgs,
+  type DictionaryArchiveInput,
+  type DictionaryPairInput,
+  type ListWordOccurrencesArgs,
+  type WordReviewOptions,
   type ActiveFontRef,
   type CraftRegisterResult,
   type PrintExport,
@@ -33,6 +39,7 @@ import {
   type StructureReport,
 } from './types';
 import type { CoreCommand, FontQuarantineState, FontRemovalTargets } from './generated/core';
+import type { StoredBrowserDictionary } from './browserDictionaryStore';
 import { createBrowserDraftStore } from './draftStore';
 import {
   BrowserAssetConflict,
@@ -190,6 +197,7 @@ async function initWasmWithProgress(): Promise<void> {
 }
 
 let session: WasmQuireSession | null = null;
+let activeDictionaryId: string | null = null;
 
 function execute(s: WasmQuireSession, cmd: CoreCommand): unknown {
   return JSON.parse(s.execute_command(JSON.stringify(cmd)));
@@ -516,6 +524,7 @@ async function handleCall(
     );
     await initWasmWithProgress();
     session = new WasmQuireSession();
+    activeDictionaryId = null;
     cachedDefaultFonts = [];
     for (const buf of await fontsPromise) {
       if (!buf) continue;
@@ -605,6 +614,39 @@ async function handleCall(
       replayCustomAssetsIntoProject(s);
       return { value: undefined };
     }
+    case 'canonicalDictionaryId':
+      return { value: canonical_dictionary_id(args[0] as string) };
+    case 'admitDictionaryArchive':
+    case 'admitDictionaryPair': {
+      const input = args[0] as DictionaryPairInput | DictionaryArchiveInput;
+      const { id, name, language, source, license } = input;
+      const value = 'bytes' in input
+        ? s.admit_dictionary_archive(id, name, language, source, license, input.preferredStem, input.bytes)
+        : s.admit_dictionary_pair(input.id, input.name, language, source, license, input.affBytes, input.dicBytes);
+      return { value, transfer: [value.aff_utf8.buffer, value.dic_utf8.buffer] };
+    }
+    case 'loadActiveDictionary': {
+      const { info, aff_utf8, dic_utf8 } = args[0] as StoredBrowserDictionary;
+      s.load_active_dictionary(JSON.stringify(info), aff_utf8, dic_utf8);
+      activeDictionaryId = info.id;
+      return { value: undefined };
+    }
+    case 'clearActiveDictionary':
+      if (!args.length || activeDictionaryId === args[0]) {
+        s.clear_active_dictionary();
+        activeDictionaryId = null;
+      }
+      return { value: undefined };
+    case 'reviewWords':
+      return { value: execute(s, { review_words: args[0] as WordReviewOptions }) };
+    case 'listWordOccurrences':
+      return { value: execute(s, { list_word_occurrences: args[0] as ListWordOccurrencesArgs }) };
+    case 'acceptWords':
+      return { value: execute(s, { accept_words: args[0] as AcceptWordsArgs }) };
+    case 'removeAcceptedWords':
+      return { value: execute(s, { remove_accepted_words: args[0] as AcceptWordsArgs }) };
+    case 'listAcceptedWords':
+      return { value: execute(s, 'list_accepted_words') };
     case 'command': {
       const [cmd] = args as [CoreCommand];
       return { value: execute(s, cmd) };

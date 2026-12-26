@@ -1,0 +1,82 @@
+import type { AcceptedWordsReport, DictionaryInfo, QuireClient } from '@/client/types';
+import type { RuntimeHelpers } from './runtimeHelpers';
+import type { SliceSet, StoreGet, StoreInternals, StudioRuntime } from './types';
+import { retryRead } from './writeRecovery';
+
+export function createWordReviewSlice(
+  set: SliceSet, get: StoreGet, rt: StudioRuntime, h: RuntimeHelpers, internals: StoreInternals,
+) {
+  let dictionarySeq = 0;
+  let acceptedSeq = 0;
+  let writing = false;
+  const current = (client: QuireClient, gen: number) => !rt.disposed && get().client === client &&
+    gen === get().projectGen && !get().openingProject;
+
+  async function refreshDictionaries() {
+    const { client, projectGen } = get();
+    if (!client || !current(client, projectGen)) return false;
+    const seq = ++dictionarySeq;
+    const dictionaries = await client.listDictionaries();
+    if (seq !== dictionarySeq || !current(client, projectGen)) return false;
+    set({ dictionaries });
+    return true;
+  }
+
+  async function libraryWrite<T>(write: (client: QuireClient) => Promise<T>, changed: (result: T) => DictionaryInfo | string) {
+    const { client, projectGen } = get();
+    if (!client || !current(client, projectGen) || writing) return null;
+    writing = true;
+    try {
+      const result = await write(client);
+      if (!current(client, projectGen)) return null;
+      ++dictionarySeq;
+      const entry = changed(result);
+      const id = typeof entry === 'string' ? entry : entry.id;
+      const dictionaries = get().dictionaries.filter((item) => item.id !== id);
+      if (typeof entry !== 'string') dictionaries.push(entry);
+      set({ dictionaries });
+      return result;
+    } finally {
+      writing = false;
+    }
+  }
+
+  async function refreshAcceptedWords() {
+    const { client, projectGen, capabilities } = get();
+    if (!client || !capabilities.can_edit_text || !current(client, projectGen)) return false;
+    const seq = ++acceptedSeq;
+    const live = () => current(client, projectGen) && seq === acceptedSeq;
+    const acceptedWords = await retryRead(() => client.listAcceptedWords(), live);
+    if (!live() || get().structure?.state_version !== acceptedWords.state_version) return false;
+    set({ acceptedWords });
+    return true;
+  }
+
+  function changeAcceptedWords(action: 'acceptWords' | 'removeAcceptedWords', words: string[], version: number) {
+    const { projectGen, capabilities, structure } = get();
+    if (!capabilities.can_edit_text || structure?.state_version !== version) return Promise.resolve(null);
+    const seq = ++acceptedSeq;
+    return h.runAction(async (client): Promise<AcceptedWordsReport | null> => {
+      const result = await h.writeBook(client, () => client[action](words, version));
+      if (!current(client, projectGen)) return null;
+      // The edit owns a history step and a shelf save even if a different review is now visible.
+      if (result.state_version !== version) await internals.refreshStructureAndSettings();
+      if (!current(client, projectGen) || get().structure?.state_version !== result.state_version) return null;
+      if (seq === acceptedSeq) set({ acceptedWords: result });
+      return result;
+    });
+  }
+
+  return {
+    refreshDictionaries,
+    installDictionaryArchive: (input: Parameters<QuireClient['installDictionaryArchive']>[0]) =>
+      libraryWrite((client) => client.installDictionaryArchive(input), (result) => result.dictionary),
+    installDictionaryPair: (input: Parameters<QuireClient['installDictionaryPair']>[0]) =>
+      libraryWrite((client) => client.installDictionaryPair(input), (result) => result.dictionary),
+    removeDictionary: (id: string) =>
+      libraryWrite((client) => client.removeDictionary(id), (result) => result.id),
+    refreshAcceptedWords,
+    acceptWords: (words: string[], version: number) => changeAcceptedWords('acceptWords', words, version),
+    removeAcceptedWords: (words: string[], version: number) => changeAcceptedWords('removeAcceptedWords', words, version),
+  };
+}

@@ -201,6 +201,7 @@ export function createProjectLifecycleSlice(
     bookshelfOpen: false,
     exportPreflight: null,
     editTool: initialEditToolState(),
+    acceptedWords: null,
     splitTool: initialSplitToolState(),
     pendingCombineFiles: null,
   });

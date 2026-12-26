@@ -1,3 +1,4 @@
+import { BROWSER_DICTIONARIES_DB_NAME, closeBrowserDictionaryDb } from './browserDictionaryStore';
 import { BROWSER_ASSETS_DB_NAME, closeBrowserAssetDb } from './browserAssetStore';
 import { closeBrowserDraftDb, DRAFT_DB_NAME, releaseAllBrowserDocLocks } from './draftStore';
 
@@ -28,13 +29,13 @@ function safeStorage(getter: () => Storage): Storage | null {
 
 /**
  * Best-effort last-resort browser storage reset invoked from the Studio error boundary:
- * deletes Quire's browser draft and asset IndexedDB databases and clears `quire.*` keys
+ * deletes Quire's browser draft, dictionary and asset IndexedDB databases and clears `quire.*` keys
  * from `localStorage` and `sessionStorage`.
  */
 export async function resetQuireBrowserStorage(): Promise<void> {
   releaseAllBrowserDocLocks();
-  await Promise.all([closeBrowserDraftDb(), closeBrowserAssetDb()]);
-  await Promise.all([deleteIndexedDb(DRAFT_DB_NAME), deleteIndexedDb(BROWSER_ASSETS_DB_NAME)]);
+  await Promise.all([closeBrowserDraftDb(), closeBrowserAssetDb(), closeBrowserDictionaryDb()]);
+  await Promise.all([deleteIndexedDb(DRAFT_DB_NAME), deleteIndexedDb(BROWSER_ASSETS_DB_NAME), deleteIndexedDb(BROWSER_DICTIONARIES_DB_NAME)]);
   if (typeof window === 'undefined') return;
   for (const storage of [
     safeStorage(() => window.localStorage),

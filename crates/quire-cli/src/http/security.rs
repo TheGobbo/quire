@@ -56,11 +56,10 @@ pub(super) fn body_policy_for_route(method: &str, path: &str) -> RouteBodyPolicy
         ) => required(4 * 1024),
         // A scope may list every node of the largest book.
         ("POST", "/api/chapter-breaks" | "/api/set-nodes-excluded") => required(256 * 1024),
-        ("POST", "/api/review-words" | "/api/word-occurrences" | "/api/accepted-words") => {
-            required(512 * 1024)
-        }
+        ("POST", "/api/review-words" | "/api/word-occurrences") => required(512 * 1024),
         // Holds up to MAX_ACCEPTED_WORDS (10,000) * MAX_ACCEPTED_WORD_BYTES (128) with worst-case JSON escaping.
-        ("POST", "/api/accept-words" | "/api/remove-accepted-words") => required(4 * 1024 * 1024),
+        ("POST" | "DELETE", "/api/accepted-words")
+        | ("POST", "/api/accept-words" | "/api/remove-accepted-words") => required(4 * 1024 * 1024),
         // Accepts raw .zip/.oxt dictionary packs (<= 16 MiB) or base64 JSON .aff+.dic pairs (up to 8+16 MiB raw).
         ("POST", "/api/dictionaries") => required(34 * 1024 * 1024),
         // 5,000 split points of about 50 bytes each.

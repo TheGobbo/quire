@@ -84,6 +84,7 @@ export type UiSliceActions = Pick<
   | 'setGroupNodesOpen'
   | 'setPageDesignTarget'
   | 'retargetPageDesign'
+  | 'fixReviewWord'
   | 'setProofingTool'
   | 'patchEditTool'
   | 'triggerEditToolRescan'
@@ -189,6 +190,7 @@ export function createUiSlice(
     ...(proofingToolOf(s) === 'chapters' && { splitTool: clearedSplitReview(s.splitTool) }),
     editTool: {
       ...s.editTool,
+      wordSkips: [],
       skippedKeys: [],
       skipsResetChapter: null,
       currentOccurrenceKey: null,
@@ -572,17 +574,15 @@ export function createUiSlice(
         if (!s.structure || !s.capabilities.can_typeset) return s;
         return { activeModal: { kind: 'replaceSource' }, ribbonSheetOpen: false };
       }),
-    setAssetsOpen: (
-      open: boolean,
-      options?: { returnToBookOptions?: boolean; returnToPageDesign?: PageDesignTarget },
-    ) => {
+    setAssetsOpen: (open, options) => {
       if (open) {
-        const page = options?.returnToPageDesign;
         set({
           activeModal: {
             kind: 'assets',
             returnToBookOptions: Boolean(options?.returnToBookOptions),
-            ...(page && { returnToPageDesign: page }),
+            ...(options?.returnToPageDesign && { returnToPageDesign: options.returnToPageDesign }),
+            ...(options?.initialTab && { initialTab: options.initialTab }),
+            ...(options?.returnToProofing && { returnToProofing: true }),
           },
         });
         return;
@@ -590,6 +590,10 @@ export function createUiSlice(
       const closed = closeModal('assets');
       if (!closed) return;
       // The dialog that comes back flushes any deferred preview refresh when it closes itself.
+      if (closed.returnToProofing) {
+        get().setProofingTool('words');
+        return;
+      }
       if (closed.returnToPageDesign) {
         get().setPageDesignTarget(closed.returnToPageDesign);
         return;
@@ -717,6 +721,15 @@ export function createUiSlice(
     retargetPageDesign: (target: PageDesignTarget) => {
       if (get().activeModal?.kind !== 'pageDesign') return;
       set({ activeModal: { kind: 'pageDesign', target } });
+    },
+
+    fixReviewWord: (findQuery, replaceWith) => {
+      if (proofingToolOf(get()) !== 'words' || !get().capabilities.can_edit_text) return;
+      get().patchEditTool({
+        findQuery, replaceText: replaceWith, wholeWord: true, caseSensitive: false,
+        regex: false, includeTitles: true,
+      });
+      get().setProofingTool('find');
     },
 
     setProofingTool: (tool) => {

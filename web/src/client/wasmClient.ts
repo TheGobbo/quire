@@ -1,3 +1,7 @@
+import {
+  deleteBrowserDictionary, getBrowserDictionary, listBrowserDictionaries, putBrowserDictionary,
+  type StoredBrowserDictionary,
+} from './browserDictionaryStore';
 import { assetBatchCommand, packAssetBatch } from './assetBatch';
 import { replaceTextArgs, smartTypographyArgs } from './editArgs';
 import { APP_VERSION } from './version';
@@ -24,6 +28,15 @@ import {
   parseErrorDetail,
   QuireError,
   type ActiveFontRef,
+  type AcceptedWordsReport,
+  type DictionaryArchiveInput,
+  type DictionaryArchiveResult,
+  type DictionaryInfo,
+  type DictionaryPairInput,
+  type ListWordOccurrencesArgs,
+  type WordOccurrencesReport,
+  type WordReviewOptions,
+  type WordReviewReport,
   type AppendInput,
   type ApplyReplaceManuscriptArgs,
   type AssetBatchApplyReport,
@@ -1170,6 +1183,85 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport> {
     return this.command({ edit_text: { smart_typography: smartTypographyArgs(opts) } });
+  }
+
+  // The session owns a single parsed dictionary. Keep activation and its scan indivisible
+  // even while another request is waiting for storage or removing the same pack.
+  private dictionaryQueue: Promise<unknown> = Promise.resolve();
+
+  private withDictionary<T>(run: () => Promise<T>): Promise<T> {
+    const result = this.dictionaryQueue.then(run);
+    this.dictionaryQueue = result.catch(() => undefined);
+    return result;
+  }
+
+  listDictionaries(): Promise<DictionaryInfo[]> {
+    return this.withDictionary(listBrowserDictionaries);
+  }
+
+  private installDictionary(
+    method: 'admitDictionaryPair' | 'admitDictionaryArchive',
+    input: DictionaryArchiveInput | DictionaryPairInput,
+  ): Promise<DictionaryArchiveResult> {
+    return this.withDictionary(async () => {
+      const { info, aff_utf8, dic_utf8, available_stems } = await this.call<
+        Omit<StoredBrowserDictionary, 'id'> & { available_stems: string[] }
+      >(method, [input]);
+      await putBrowserDictionary({ id: info.id, info, aff_utf8, dic_utf8 });
+      return { dictionary: info, available_stems };
+    });
+  }
+
+  installDictionaryArchive(input: DictionaryArchiveInput) {
+    return this.installDictionary('admitDictionaryArchive', input);
+  }
+
+  async installDictionaryPair(input: DictionaryPairInput) {
+    const { dictionary } = await this.installDictionary('admitDictionaryPair', input);
+    return { dictionary };
+  }
+
+  removeDictionary(raw: string) {
+    return this.withDictionary(async () => {
+      const id = await this.call<string>('canonicalDictionaryId', [raw]);
+      const removed = await deleteBrowserDictionary(id);
+      await this.call('clearActiveDictionary', [id]);
+      return { removed, id };
+    });
+  }
+
+  private async activateDictionary(raw?: string | null) {
+    if (!raw?.trim()) return this.call('clearActiveDictionary');
+    const id = await this.call<string>('canonicalDictionaryId', [raw]);
+    const row = await getBrowserDictionary(id);
+    if (!row) throw new QuireError('Dictionary not found', 'not_found');
+    return this.call('loadActiveDictionary', [row], [row.aff_utf8.buffer, row.dic_utf8.buffer]);
+  }
+
+  reviewWords(options: WordReviewOptions, dictionaryId?: string | null): Promise<WordReviewReport> {
+    return this.withDictionary(async () => {
+      await this.activateDictionary(dictionaryId);
+      return this.call('reviewWords', [options]);
+    });
+  }
+
+  listWordOccurrences(args: ListWordOccurrencesArgs, dictionaryId?: string | null): Promise<WordOccurrencesReport> {
+    return this.withDictionary(async () => {
+      await this.activateDictionary(dictionaryId);
+      return this.call('listWordOccurrences', [args]);
+    });
+  }
+
+  acceptWords(words: string[], expectedStateVersion?: number): Promise<AcceptedWordsReport> {
+    return this.call('acceptWords', [{ words, expected_state_version: expectedStateVersion }]);
+  }
+
+  removeAcceptedWords(words: string[], expectedStateVersion?: number): Promise<AcceptedWordsReport> {
+    return this.call('removeAcceptedWords', [{ words, expected_state_version: expectedStateVersion }]);
+  }
+
+  listAcceptedWords(): Promise<AcceptedWordsReport> {
+    return this.call('listAcceptedWords');
   }
 
   undo(expectedStateVersion?: number): Promise<UndoReport> {

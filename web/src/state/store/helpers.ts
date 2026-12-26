@@ -64,6 +64,7 @@ export const DEFAULT_FIND_OPTIONS = {
 
 export function initialEditToolState(): EditToolState {
   return {
+    wordSkips: [],
     findQuery: '',
     replaceText: '',
     ...DEFAULT_FIND_OPTIONS,

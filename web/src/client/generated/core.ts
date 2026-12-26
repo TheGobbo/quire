@@ -2662,6 +2662,8 @@ export type WordReviewCategory = "artifact" | "unknown_word";
 
 export type WordReviewReason = "mixed_digit" | "broken_hyphen" | "source_marker" | "unknown_word";
 
+export type SegmentScanOptions = { include_artifacts: boolean, include_source_markers: boolean, include_unknown_words: boolean, };
+
 export type WordReviewOptions = { scope_node_ids?: Array<NodeId>, include_artifacts?: boolean, include_source_markers?: boolean, include_unknown_words?: boolean, offset?: number, limit?: number, filter?: string, };
 
 export type WordReviewSample = { node_id: NodeId, chapter_title: string, block_index?: number | null, before: string, matched: string, after: string, };

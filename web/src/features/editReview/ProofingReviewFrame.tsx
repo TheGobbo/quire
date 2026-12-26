@@ -14,6 +14,7 @@ import styles from './EditReview.module.css';
 export const proofingTools = {
   find: { title: 'edit.findReplace', id: 'find-replace-dialog', rescan: 'btn-replace-dry-run' },
   smart: { title: 'edit.smartTypography', id: 'smart-typography-dialog', rescan: 'btn-smart-dry-run' },
+  words: { title: 'words.title', id: 'review-words-dialog', rescan: 'btn-words-rescan' },
   chapters: { title: 'chapterSplit.title', id: 'split-chapters-panel', rescan: 'btn-split-chapters-rescan' },
 } as const;
 
@@ -47,7 +48,7 @@ interface FrameProps extends Omit<ProofingReviewBodyProps<ProofingTool>, 'onClos
   children: ReactNode;
 }
 
-function ProofingRescanButton({ tool, refreshing, onRescan }: Pick<FrameProps, 'tool' | 'refreshing' | 'onRescan'>) {
+export function ProofingRescanButton({ tool, refreshing, onRescan }: Pick<FrameProps, 'tool' | 'refreshing' | 'onRescan'>) {
   const { t } = useI18n();
   const disabled = useStudioSelector((s) => tool === 'chapters'
     ? ruleAwaitsText(s.splitTool.rule)
@@ -66,27 +67,34 @@ function ProofingRescanButton({ tool, refreshing, onRescan }: Pick<FrameProps, '
   );
 }
 
-export function ProofingReviewFrame({
-  tool, rulesOpen, setRulesOpen, slots, refreshing, onRescan, intro, scopeNote, rules, rulesSummary,
-  primaryAction, children, preview, showingPreview, setPreview,
-}: FrameProps) {
-  const { t } = useI18n();
-  const setProofingTool = useStudioSelector((s) => s.setProofingTool);
-  const { compact, header, footer, mobileSwitcher, dialog, applying } = slots;
+export function useProofingKeys(
+  tool: ProofingTool, slots: ProofingReviewBodyProps<ProofingTool>['slots'],
+  setPreview?: (show: boolean) => void, setRulesOpen?: (show: boolean) => void,
+) {
+  const { applying } = slots;
+  const { setProofingTool, undo, redo } = useStudioShallow((s) => ({
+    setProofingTool: s.setProofingTool, undo: s.undo, redo: s.redo,
+  }));
   const body = useRef<HTMLDivElement>(null);
-  const settings = useRef<HTMLDivElement>(null);
-  const { canScrollBottom } = useVerticalScrollEdges(settings);
   useEffect(() => {
     const dialog = body.current?.closest<HTMLElement>('[role="dialog"]');
     if (!dialog) return;
     const find = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'f' || e.isComposing) return;
+      if (!(e.ctrlKey || e.metaKey) || e.isComposing || e.altKey) return;
       if (!(e.target instanceof Element) || e.target.closest('[role="dialog"],[role="alertdialog"]') !== dialog) return;
+      const key = e.key.toLowerCase();
+      // The dialog shell already prevents native undo outside fields. This pass owns book history.
+      if (tool === 'words' && (key === 'z' || key === 'y') && !e.target.closest('input,textarea,[contenteditable]')) {
+        e.preventDefault();
+        if (!applying) void (key === 'y' || e.shiftKey ? redo() : undo());
+        return;
+      }
+      if (key !== 'f' || e.defaultPrevented) return;
       e.preventDefault();
       if (applying) return;
       const showFind = () => {
-        setPreview(false);
-        setRulesOpen(true);
+        setPreview?.(false);
+        setRulesOpen?.(true);
         setProofingTool('find');
         requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#proofing-search')?.select());
       };
@@ -95,7 +103,19 @@ export function ProofingReviewFrame({
     };
     dialog.addEventListener('keydown', find);
     return () => dialog.removeEventListener('keydown', find);
-  }, [setProofingTool, setPreview, setRulesOpen, applying, tool, slots.dialog]);
+  }, [setProofingTool, setPreview, setRulesOpen, applying, tool, slots.dialog, undo, redo]);
+  return body;
+}
+
+export function ProofingReviewFrame({
+  tool, rulesOpen, setRulesOpen, slots, refreshing, onRescan, intro, scopeNote, rules, rulesSummary,
+  primaryAction, children, preview, showingPreview, setPreview,
+}: FrameProps) {
+  const { t } = useI18n();
+  const { compact, header, footer, mobileSwitcher, dialog, applying } = slots;
+  const body = useProofingKeys(tool, slots, setPreview, setRulesOpen);
+  const settings = useRef<HTMLDivElement>(null);
+  const { canScrollBottom } = useVerticalScrollEdges(settings);
 
   return (
     <>

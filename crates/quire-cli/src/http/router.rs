@@ -525,7 +525,13 @@ fn answer_request(
         ("POST", "/api/word-occurrences") => handle_word_occurrences(&mut ex, &body),
         ("POST", "/api/accept-words") => handle_accept_words(&mut ex, &body, true),
         ("POST", "/api/remove-accepted-words") => handle_accept_words(&mut ex, &body, false),
-        ("POST", "/api/accepted-words") => handle_list_accepted_words(&mut ex),
+        ("GET", "/api/accepted-words") => handle_list_accepted_words(&mut ex),
+        // Earlier clients listed spellings with an empty JSON object.
+        ("POST", "/api/accepted-words") if body.trim_ascii() == b"{}" => {
+            handle_list_accepted_words(&mut ex)
+        }
+        ("POST", "/api/accepted-words") => handle_accept_words(&mut ex, &body, true),
+        ("DELETE", "/api/accepted-words") => handle_accept_words(&mut ex, &body, false),
         ("POST", "/api/close") => handle_close(&mut ex),
         ("POST", "/api/shutdown") => {
             state.shutdown.store(true, Ordering::SeqCst);

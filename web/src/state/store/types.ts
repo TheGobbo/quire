@@ -4,6 +4,8 @@ import type { TutorialProgress } from '@/features/tutorial/progress';
 import type { BrowserDraftStore } from '@/client/draftStore';
 import type { Shelf, ShelfEntry, ShelfUsage } from '@/client/shelf';
 import type {
+  AcceptedWordsReport,
+  DictionaryInfo,
   AppendInput,
   ApplyReplaceManuscriptArgs,
   AssetBatchApplyReport,
@@ -69,8 +71,7 @@ export type RibbonTabId = 'file' | 'manuscript' | 'design' | 'print';
 export type CanvasViewMode = 'spread' | 'edit' | 'imposed';
 export type InspectorTabId = 'trailing' | 'widows' | 'images' | 'overrides' | 'warnings';
 export type LeftPaneTab = 'literary' | 'physical';
-/** The active pass in the proofing dialog: Smart Typography, Find & Replace or Split Chapters. */
-export type ProofingTool = 'smart' | 'find' | 'chapters';
+export type ProofingTool = 'smart' | 'find' | 'words' | 'chapters';
 export type AppRoute = 'studio' | 'download';
 export type BusyKind = 'structural' | 'preview';
 export type ManuscriptDownload = ManuscriptExportReport & { filename: string };
@@ -138,6 +139,13 @@ export type PageDesignTarget = (
   | { kind: 'end_page' }
 ) & { returnToBookOptions?: boolean; openTab?: 'artwork' | 'ornament' };
 
+export interface LibraryOptions {
+  initialTab?: 'fonts' | 'initials' | 'ornaments' | 'pages' | 'dictionaries';
+  returnToProofing?: boolean;
+  returnToBookOptions?: boolean;
+  returnToPageDesign?: PageDesignTarget;
+}
+
 /**
  * Workspace dialogs that never stack: opening one replaces the active one, and closing a kind
  * that is not active does nothing. Each is opened from the workspace or handed off by a dialog
@@ -153,7 +161,7 @@ export type StudioModal =
    * `returnToBookOptions` reopens Book Options when Assets closes; `returnToPageDesign` reopens
    * Book Pages on the page it left.
    */
-  | { kind: 'assets'; returnToBookOptions: boolean; returnToPageDesign?: PageDesignTarget }
+  | ({ kind: 'assets'; returnToBookOptions: boolean } & LibraryOptions)
   | { kind: 'images'; target?: { assetId: string; occurrenceKey?: string } }
   | { kind: 'bookOptions' }
   /**
@@ -214,6 +222,7 @@ export interface EditTextMark {
 }
 
 export interface EditToolState {
+  wordSkips: string[];
   findQuery: string;
   replaceText: string;
   caseSensitive: boolean;
@@ -477,6 +486,8 @@ export interface StudioState {
   /** May stack over `activeModal` when the draft-storage-full toast's "Manage" opens it. */
   bookshelfOpen: boolean;
   editTool: EditToolState;
+  dictionaries: DictionaryInfo[];
+  acceptedWords: AcceptedWordsReport | null;
   splitTool: SplitToolState;
   spotlight: SpotlightTarget | null;
   exportPreflight: ExportPreflightState | null;
@@ -690,7 +701,7 @@ export interface StudioActions {
   setReplaceSourceOpen: (open: boolean) => void;
   setAssetsOpen: (
     open: boolean,
-    options?: { returnToBookOptions?: boolean; returnToPageDesign?: PageDesignTarget },
+    options?: LibraryOptions,
   ) => void;
   /** Opening the Illustrations gallery re-reads the image list first. */
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
@@ -715,6 +726,15 @@ export interface StudioActions {
    * active dialog, so a write that finishes after it closed never reopens it over another dialog.
    */
   retargetPageDesign: (target: PageDesignTarget) => void;
+  fixReviewWord: (findQuery: string, replaceWith: string) => void;
+  refreshDictionaries: () => Promise<boolean>;
+  installDictionaryArchive: (input: Parameters<QuireClient['installDictionaryArchive']>[0]) =>
+    Promise<Awaited<ReturnType<QuireClient['installDictionaryArchive']>> | null>;
+  installDictionaryPair: (input: Parameters<QuireClient['installDictionaryPair']>[0]) => Promise<{ dictionary: DictionaryInfo } | null>;
+  removeDictionary: (id: string) => Promise<{ removed: boolean; id: string } | null>;
+  refreshAcceptedWords: () => Promise<boolean>;
+  acceptWords: (words: string[], version: number) => Promise<AcceptedWordsReport | null>;
+  removeAcceptedWords: (words: string[], version: number) => Promise<AcceptedWordsReport | null>;
   setProofingTool: (tool: ProofingTool | null) => void;
   patchEditTool: (patch: Partial<EditToolState>) => void;
   triggerEditToolRescan: (nodeId?: number | null) => void;

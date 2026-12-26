@@ -402,6 +402,7 @@ fn render_core_ts() -> String {
     export_decl::<quire_core::spell::DictionaryInfo>(&cfg, &mut out);
     export_decl::<quire_core::spell::WordReviewCategory>(&cfg, &mut out);
     export_decl::<quire_core::spell::WordReviewReason>(&cfg, &mut out);
+    export_decl::<quire_core::spell::review::SegmentScanOptions>(&cfg, &mut out);
     export_decl::<quire_core::spell::WordReviewOptions>(&cfg, &mut out);
     export_decl::<quire_core::spell::WordReviewSample>(&cfg, &mut out);
     export_decl::<quire_core::spell::WordReviewGroup>(&cfg, &mut out);

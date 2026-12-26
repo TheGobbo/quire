@@ -1,5 +1,5 @@
 import { Check, ExternalLink, Trash2, Upload } from '@/ui/icons';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_FONT_FAMILY,
   fontFileFamily,
@@ -19,7 +19,7 @@ import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import type { FontUploadItem } from '@/state/store/types';
 import { type StudioState, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QBadge, QButton, QDialog, QFilename, filenameEdges, QInput, QNumberInput, QSectionHeading, QSelect } from '@/ui';
+import { QBadge, QButton, QDialog, QFilename, filenameEdges, QInput, QNumberInput, QSectionHeading, QSelect, QPendingSpinner, QTabs, QTabsList, QTabsPanel, QTabsTab } from '@/ui';
 import localStyles from './AssetsDialog.module.css';
 import {
   canRemoveQuarantinedFont,
@@ -32,6 +32,8 @@ import { woodcutAlphabet } from './assetNames';
 import {
   activeMissingGlyphWarning, dpiSeverityLabel, imageRoleLabel, imageWarningHint,
 } from './inspectorWarnings';
+
+const DictionariesTab = lazy(() => import('./DictionariesTab'));
 
 const INITIAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
@@ -353,6 +355,7 @@ export function AssetsDialog() {
   }));
 
   const assetsOpen = assetsModal !== null;
+  const [tab, setTab] = useState(assetsModal?.initialTab === 'dictionaries' ? 'dictionaries' : 'assets');
   const samples = missingSamples?.kind === 'missing_glyphs' ? missingSamples.samples : null;
   const fontInputRef = useRef<HTMLInputElement | null>(null);
   const ornamentInputRef = useRef<HTMLInputElement | null>(null);
@@ -402,10 +405,10 @@ export function AssetsDialog() {
   const removingInUseRef = useRef(false);
 
   useEffect(() => {
-    if (assetsOpen) {
+    if (assetsOpen && tab === 'assets') {
       void refreshAssets();
     }
-  }, [assetsOpen, refreshAssets]);
+  }, [assetsOpen, tab, refreshAssets]);
 
   const isNative = runtime?.mode === 'local_native';
   const canRemove = Boolean(client?.removeLocalAsset);
@@ -873,21 +876,8 @@ export function AssetsDialog() {
     await commitInitialsUpload(items);
   };
 
-  return (
-    <>
-      <QDialog
-        open={assetsOpen}
-        onOpenChange={(open) => setAssetsOpen(open)}
-        title={t('assets.title')}
-        size="lg"
-        testId="assets-dialog"
-        dirtyGuard={dirtyGuard}
-        footer={({ requestClose }) => (
-          <QButton variant="secondary" size="sm" dialogDismiss onClick={requestClose}>
-            {t('common.close')}
-          </QButton>
-        )}
-      >
+  const assetLibrary = tab === 'assets'
+    ? (
         <div className={localStyles.library}>
           <div className={styles.assetNote}>
             {isNative ? t('assets.nativeNote') : t('assets.browserNote')}
@@ -1267,6 +1257,38 @@ export function AssetsDialog() {
             )}
           </section>
         </div>
+      )
+    : null;
+
+  return (
+    <>
+      <QDialog
+        open={assetsOpen}
+        onOpenChange={(open) => setAssetsOpen(open)}
+        title={t('file.group.library')}
+        size="lg"
+        testId="assets-dialog"
+        dirtyGuard={dirtyGuard}
+        footer={({ requestClose }) => (
+          <QButton variant="secondary" size="sm" dialogDismiss onClick={requestClose}>
+            {t('common.close')}
+          </QButton>
+        )}
+      >
+        <QTabs value={tab} onChange={setTab} className={localStyles.tabs}>
+          <QTabsList ariaLabel={t('file.group.library')} compact>
+            <QTabsTab value="assets" testId="library-assets">{t('assets.title')}</QTabsTab>
+            <QTabsTab value="dictionaries" testId="library-dictionaries">{t('dict.title')}</QTabsTab>
+          </QTabsList>
+          <QTabsPanel value="dictionaries">
+            {tab === 'dictionaries' && (
+              <Suspense fallback={<QPendingSpinner pending variant="inline" label={t('common.loading')} />}>
+                <DictionariesTab key={projectGen} />
+              </Suspense>
+            )}
+          </QTabsPanel>
+          <QTabsPanel value="assets">{assetLibrary}</QTabsPanel>
+        </QTabs>
       </QDialog>
 
       {/* Asset Removal Confirmation Dialog (in-use unlink or multi-file font family delete) */}

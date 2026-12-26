@@ -582,6 +582,15 @@ export function paletteCommands({
       },
     },
     {
+      id: 'review-words',
+      label: t('words.title'),
+      hint: t('words.hint'),
+      group: gManuscript,
+      keywords: 'proofing spelling dictionary review words scan errors OCR ebook',
+      needs: 'can_edit_text',
+      run: () => studio().setProofingTool('words'),
+    },
+    {
       id: 'find-replace',
       label: t('palette.cmd.findReplace.label'),
       hint: t('palette.cmd.findReplace.hint'),
@@ -733,6 +742,14 @@ export function paletteCommands({
       keywords: 'replace manuscript source reimport v2 revision epub docx markdown html',
       needs: 'can_typeset',
       run: () => studio().setReplaceSourceOpen(true),
+    },
+    {
+      id: 'dictionaries',
+      label: t('dict.title'),
+      hint: t('dict.formats'),
+      group: gFile,
+      keywords: 'library dictionaries hunspell spelling oxt dic aff zip',
+      run: () => studio().setAssetsOpen(true, { initialTab: 'dictionaries' }),
     },
     {
       id: 'assets',

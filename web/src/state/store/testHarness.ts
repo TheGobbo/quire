@@ -359,6 +359,22 @@ export function createMockClient(
       samples_total: 0,
       state_version: 0,
     }),
+    listDictionaries: async () => [],
+    installDictionaryArchive: async () => { throw new Error('Unexpected dictionary archive'); },
+    installDictionaryPair: async () => { throw new Error('Unexpected dictionary pair'); },
+    removeDictionary: async (id) => ({ removed: false, id }),
+    listAcceptedWords: async () => ({ words: [], total: 0, state_version: currentReport.state_version }),
+    acceptWords: async () => { throw new Error('Unexpected word acceptance'); },
+    removeAcceptedWords: async () => { throw new Error('Unexpected word restoration'); },
+    reviewWords: async () => ({
+      state_version: currentReport.state_version, groups: [], total_groups: 0, total_occurrences: 0,
+      total_words_scanned: 0, skipped_code_blocks: 0, artifact_groups: 0, unknown_groups: 0,
+      accepted_count: 0, offset: 0, limit: 10, has_more: false,
+    }),
+    listWordOccurrences: async ({ key, reason }) => ({
+      state_version: currentReport.state_version, key, reason, items: [], total: 0,
+      offset: 0, limit: 10, has_more: false,
+    }),
     applySmartTypography: async () => ({
       dry_run: true,
       substitutions: 0,

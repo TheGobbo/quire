@@ -189,6 +189,7 @@ pub struct WordOccurrencesReport {
 /// Shared category toggles used by both [`review_words`] and [`list_word_occurrences`] so
 /// classification and masking never diverge between grouped counts and occurrence listings.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct SegmentScanOptions {
     pub include_artifacts: bool,
     pub include_source_markers: bool,

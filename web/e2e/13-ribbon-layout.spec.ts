@@ -847,7 +847,7 @@ for (const locale of ALL_LOCALES) {
 const MANUSCRIPT_GROUPS = [
   ['ribbon-split-books', 'ribbon-exclude-boilerplate'],
   ['ribbon-split-chapters', 'ribbon-organize'],
-  ['ribbon-find-replace', 'ribbon-smart-typography', 'ribbon-open-images'],
+  ['ribbon-find-replace', 'ribbon-smart-typography', 'ribbon-review-words', 'ribbon-open-images'],
 ];
 
 for (const locale of ALL_LOCALES) {

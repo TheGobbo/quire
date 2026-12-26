@@ -1,4 +1,10 @@
 import type {
+  AcceptedWordsReport,
+  DictionaryInfo,
+  ListWordOccurrencesArgs,
+  WordOccurrencesReport,
+  WordReviewOptions,
+  WordReviewReport,
   AppendOptions,
   ApplyReplaceManuscriptArgs,
   AssetBatchApplyReport,
@@ -71,6 +77,19 @@ import type {
 } from './generated/core';
 
 export type {
+  AcceptedWordsReport,
+  DictionaryInfo,
+  ListWordOccurrencesArgs,
+  WordOccurrencesReport,
+  WordReviewOptions,
+  WordReviewReport,
+  AcceptWordsArgs,
+  SegmentScanOptions,
+  WordOccurrenceItem,
+  WordReviewCategory,
+  WordReviewGroup,
+  WordReviewReason,
+  WordReviewSample,
   ActiveFontRef,
   AddedPage,
   AddedPageKind,
@@ -726,6 +745,22 @@ export interface AssetBinary {
   bytes: Uint8Array;
 }
 
+type DictionaryMetadata = {
+  id: string;
+  name: string;
+  language?: string;
+  source?: string;
+  license?: string;
+};
+
+export type DictionaryArchiveInput = Partial<DictionaryMetadata> & {
+  bytes: Uint8Array;
+  preferredStem?: string;
+};
+
+export type DictionaryPairInput = DictionaryMetadata & { affBytes: Uint8Array; dicBytes: Uint8Array };
+export type DictionaryArchiveResult = { dictionary: DictionaryInfo; available_stems: string[] };
+
 export interface QuireClient {
   readonly info: RuntimeInfo;
   init(): Promise<RuntimeInfo>;
@@ -824,6 +859,16 @@ export interface QuireClient {
   deleteBlocks(nodeId: number, blockIndices: number[], expectedStateVersion?: number): Promise<number>;
   replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport>;
   applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport>;
+
+  listDictionaries(): Promise<DictionaryInfo[]>;
+  installDictionaryArchive(input: DictionaryArchiveInput): Promise<DictionaryArchiveResult>;
+  installDictionaryPair(input: DictionaryPairInput): Promise<{ dictionary: DictionaryInfo }>;
+  removeDictionary(id: string): Promise<{ removed: boolean; id: string }>;
+  reviewWords(options: WordReviewOptions, dictionaryId?: string | null): Promise<WordReviewReport>;
+  listWordOccurrences(args: ListWordOccurrencesArgs, dictionaryId?: string | null): Promise<WordOccurrencesReport>;
+  acceptWords(words: string[], expectedStateVersion?: number): Promise<AcceptedWordsReport>;
+  removeAcceptedWords(words: string[], expectedStateVersion?: number): Promise<AcceptedWordsReport>;
+  listAcceptedWords(): Promise<AcceptedWordsReport>;
 
   undo(expectedStateVersion?: number): Promise<UndoReport>;
   redo(expectedStateVersion?: number): Promise<RedoReport>;
