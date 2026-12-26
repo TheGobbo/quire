@@ -55,7 +55,7 @@ impl Importer for DocxImporter {
         ctx: &mut ImportContext<'_>,
     ) -> Result<Work, ImportError> {
         ctx.zip_budget.check_container_bytes(bytes.len() as u64)?;
-        let archive = ZipArchive::new(Cursor::new(bytes))
+        let archive = quire_core::importer::zip_io::open_zip_archive(Cursor::new(bytes))
             .map_err(|e| ImportError::InvalidArchive(format!("invalid .docx archive: {e}")))?;
         self.import_zip_archive(archive, ctx)
     }
@@ -70,7 +70,7 @@ impl Importer for DocxImporter {
         reader
             .seek(SeekFrom::Start(0))
             .map_err(|e| ImportError::InvalidArchive(format!("invalid .docx archive: {e}")))?;
-        let archive = ZipArchive::new(reader)
+        let archive = quire_core::importer::zip_io::open_zip_archive(reader)
             .map_err(|e| ImportError::InvalidArchive(format!("invalid .docx archive: {e}")))?;
         self.import_zip_archive(archive, ctx)
     }

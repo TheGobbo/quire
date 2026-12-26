@@ -105,6 +105,17 @@ it('explains the limits, scans without a dictionary and only checks spelling aft
   expect(state().dictionaries[0].id).toBe('en-us');
   expect(scans.at(-1)).toMatchObject({ include_unknown_words: true });
   expect(group('unknown_word').parentElement?.textContent).toContain('Quireling');
+  await click(button('Accept in book', group('unknown_word')));
+  await scan();
+  expect(state().acceptedWords?.words).toContain('Quireling');
+});
+
+it('hides Accept in book for URLs exceeding the accepted-word byte limit', async () => {
+  const longUrl = 'https://example.com/' + 'a'.repeat(140);
+  await mount(`Visit ${longUrl} today.`);
+  const row = group('source_marker');
+  expect(row).toBeTruthy();
+  expect(button('Accept in book', row)).toBeUndefined();
 });
 
 it('acceptance and restoration each update dirty state and create a reversible history entry', async () => {
@@ -138,6 +149,7 @@ it('inspects unsafe suggestions and hands only whole words to a literal, case-in
   await click(row.querySelector<HTMLElement>('[data-testid="word-suggestion"]')!);
   await scan();
   expect(row.textContent).toContain('Check each occurrence');
+  expect(row.querySelector('[data-testid="word-suggestion"]')).toBeNull();
   expect(button('Jump to text', row)).toBeTruthy();
   await click(button('Fix in Find & Replace', group('mixed_digit')));
   expect(state().activeModal).toMatchObject({ kind: 'proofing', tool: 'find' });

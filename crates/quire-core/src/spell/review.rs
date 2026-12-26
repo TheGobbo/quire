@@ -17,7 +17,7 @@ use crate::policy::{
     MAX_WORD_REVIEW_TOKEN_BYTES,
 };
 
-use super::dict::{LoadedDictionary, canonical_bounded_key};
+use super::dict::{LoadedDictionary, canonical_bounded_key, normalize_accepted_word};
 
 pub(crate) fn default_true() -> bool {
     true
@@ -112,9 +112,10 @@ pub struct WordReviewSample {
 }
 
 /// One grouped entry in Review Words (e.g. `Cthulhu · 47 occurrences`).
-/// `key` is the canonical lookup key used for accepting the word or listing its occurrences;
-/// `word` is the representative spelling shown to the binder; `whole_word_replaceable` indicates
-/// whether standard whole-word Find & Replace matches this exact occurrence set cleanly.
+/// `key` is the canonical lookup key used for listing occurrences; `word` is the representative
+/// spelling shown to the binder; `whole_word_replaceable` indicates whether standard whole-word
+/// Find & Replace matches this exact occurrence set cleanly; `acceptable` indicates whether the
+/// spelling satisfies accepted-word persistence bounds (`<= MAX_ACCEPTED_WORD_BYTES`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct WordReviewGroup {
@@ -126,6 +127,7 @@ pub struct WordReviewGroup {
     pub suggestions: Vec<String>,
     pub sample: WordReviewSample,
     pub whole_word_replaceable: bool,
+    pub acceptable: bool,
 }
 
 /// Paginated Review Words report returned by `CoreCommand::ReviewWords`.
@@ -1588,6 +1590,7 @@ pub fn review_words(
             {
                 suggestions = d.suggest(&display_word, 5);
             }
+            let acceptable = normalize_accepted_word(&display_word).is_ok();
             WordReviewGroup {
                 key: g.key,
                 word: display_word,
@@ -1597,6 +1600,7 @@ pub fn review_words(
                 suggestions,
                 sample,
                 whole_word_replaceable,
+                acceptable,
             }
         })
         .collect();

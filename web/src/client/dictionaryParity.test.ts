@@ -26,13 +26,13 @@ it('keeps activation and each scan together under concurrent requests, errors an
     ]);
     expect(first.groups.map((g) => g.word)).toContain('narwhal');
     expect(first.groups.map((g) => g.word)).not.toContain('quokka');
-    expect(absent).toBe('not_found');
+    expect(absent).toBe('asset_not_found');
     expect(second.groups.map((g) => g.word)).toContain('quokka');
     expect(second.groups.map((g) => g.word)).not.toContain('narwhal');
     expect(artifacts.groups).toEqual([]);
     expect(matches.total).toBe(1);
     expect(await client.removeDictionary('QuOkKa')).toEqual({ removed: true, id: 'quokka' });
-    await expect(client.reviewWords({}, 'quokka')).rejects.toMatchObject({ code: 'not_found' });
+    await expect(client.reviewWords({}, 'quokka')).rejects.toMatchObject({ code: 'asset_not_found' });
     expect((await client.listDictionaries()).map((d) => d.id)).toEqual(['narwhal']);
   } finally {
     await client.dispose();

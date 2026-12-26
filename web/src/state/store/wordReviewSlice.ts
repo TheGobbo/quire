@@ -34,6 +34,10 @@ export function createWordReviewSlice(
       const id = typeof entry === 'string' ? entry : entry.id;
       const dictionaries = get().dictionaries.filter((item) => item.id !== id);
       if (typeof entry !== 'string') dictionaries.push(entry);
+      dictionaries.sort(
+        (a, b) =>
+          a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id),
+      );
       set({ dictionaries });
       return result;
     } finally {

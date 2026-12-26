@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
+use zip::ZipArchive;
 
 use serde::{Deserialize, Serialize};
-use zip::ZipArchive;
 
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::batch_zip::sanitize_display_filename;
@@ -1375,7 +1375,7 @@ pub fn open_combine_bundle_zip(bundle_bytes: Vec<u8>) -> Result<CombineBundleStr
         }
     }
 
-    let mut archive = ZipArchive::new(Cursor::new(bundle_bytes))
+    let mut archive = crate::importer::zip_io::open_zip_archive(Cursor::new(bundle_bytes))
         .map_err(|e| SessionError::InvalidInput(format!("invalid combine batch ZIP: {e}")))?;
     if archive.len() > MAX_COMBINE_FILES + 2 {
         return Err(SessionError::InvalidInput(format!(

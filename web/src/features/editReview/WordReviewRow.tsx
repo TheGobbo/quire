@@ -101,16 +101,22 @@ export function WordReviewRow(props: RowProps) {
       {group.suggestions.length > 0 && (
         <div className={styles.row}>
           <span className={styles.note}>{t('words.suggestions')}</span>
-          {group.suggestions.map((suggestion) => (
-            <QButton key={suggestion} size="xs" variant="secondary" disabled={applying}
-              testId="word-suggestion" onClick={() => fix(suggestion)}>{suggestion}</QButton>
-          ))}
+          {group.suggestions.map((suggestion) =>
+            !group.whole_word_replaceable && expanded ? (
+              <QBadge key={suggestion} tone="neutral">{suggestion}</QBadge>
+            ) : (
+              <QButton key={suggestion} size="xs" variant="secondary" disabled={applying}
+                testId="word-suggestion" onClick={() => fix(suggestion)}>{suggestion}</QButton>
+            ),
+          )}
         </div>
       )}
       <div className={styles.row}>
-        <QButton variant="secondary" size="xs" disabled={applying} onClick={() => accept(group.key)}>
-          {t('words.accept')}
-        </QButton>
+        {group.acceptable && (
+          <QButton variant="secondary" size="xs" disabled={applying} onClick={() => accept(group.word)}>
+            {t('words.accept')}
+          </QButton>
+        )}
         {group.whole_word_replaceable && (
           <QButton variant="secondary" size="xs" disabled={applying} onClick={() => fix(group.suggestions[0] ?? '')}>
             {t('words.fix')}

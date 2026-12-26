@@ -2668,7 +2668,7 @@ export type WordReviewOptions = { scope_node_ids?: Array<NodeId>, include_artifa
 
 export type WordReviewSample = { node_id: NodeId, chapter_title: string, block_index?: number | null, before: string, matched: string, after: string, };
 
-export type WordReviewGroup = { key: string, word: string, category: WordReviewCategory, reason: WordReviewReason, count: number, suggestions: Array<string>, sample: WordReviewSample, whole_word_replaceable: boolean, };
+export type WordReviewGroup = { key: string, word: string, category: WordReviewCategory, reason: WordReviewReason, count: number, suggestions: Array<string>, sample: WordReviewSample, whole_word_replaceable: boolean, acceptable: boolean, };
 
 export type WordReviewReport = { state_version: number, book_language?: string | null, dictionary_id?: string | null, dictionary_name?: string | null, dictionary_language?: string | null, total_words_scanned: number, total_groups: number, total_occurrences: number, artifact_groups: number, unknown_groups: number, accepted_count: number, skipped_code_blocks: number, groups: Array<WordReviewGroup>, offset: number, limit: number, has_more: boolean, };
 

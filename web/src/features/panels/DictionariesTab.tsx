@@ -35,12 +35,17 @@ export default function DictionariesTab() {
     });
     if (!result) return;
     const stems = result.available_stems;
-    setVariants(stems.length > 1 ? { file, stems, selected: preferredStem ?? stems[0] } : null);
+    const matchedStem = preferredStem ??
+      stems.find((s) => s.toLowerCase() === result.dictionary.id) ??
+      stems.find((s) => s.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') === result.dictionary.id) ??
+      stems[0];
+    setVariants(stems.length > 1 ? { file, stems, selected: matchedStem } : null);
   }
 
   async function upload(files: File[]) {
     if (!files.length) return;
     setBadFiles(false);
+    setVariants(null);
     if (files.length === 1 && /\.(zip|oxt)$/i.test(files[0].name)) return archive(files[0]);
     const aff = files.find((f) => /\.aff$/i.test(f.name));
     const dic = files.find((f) => /\.dic$/i.test(f.name));
@@ -51,7 +56,7 @@ export default function DictionariesTab() {
     const name = dic.name.slice(0, -4);
     const result = await perform('upload', async (current) => {
       const [a, d] = await Promise.all([aff.arrayBuffer(), dic.arrayBuffer()]);
-      return current() ? installPair({ id: name, name, affBytes: new Uint8Array(a), dicBytes: new Uint8Array(d) }) : null;
+      return current() ? installPair({ id: '', name, affBytes: new Uint8Array(a), dicBytes: new Uint8Array(d) }) : null;
     });
     if (result) setVariants(null);
   }

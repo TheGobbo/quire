@@ -17,7 +17,6 @@
 
 use std::io::{Cursor, Read};
 
-use zip::ZipArchive;
 use zip::result::ZipError;
 
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
@@ -229,8 +228,8 @@ pub(crate) fn extract_asset_batch_zip_with_limits(
         return Err("invalid ZIP archive: missing ZIP file signature".into());
     }
 
-    let mut archive =
-        ZipArchive::new(Cursor::new(zip_bytes)).map_err(|e| format!("invalid ZIP archive: {e}"))?;
+    let mut archive = crate::importer::zip_io::open_zip_archive(Cursor::new(zip_bytes))
+        .map_err(|e| format!("invalid ZIP archive: {e}"))?;
     if archive.len() > MAX_BATCH_ZIP_ENTRIES {
         return Err(format!(
             "ZIP archive has {} entries, exceeding the maximum size limit of {MAX_BATCH_ZIP_ENTRIES} entries",

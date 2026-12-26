@@ -49,9 +49,13 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   const scan = useMemo(() => scope === null ? null : ({
     ...checks, include_unknown_words: !!dictionaryId && checks.include_unknown_words, scope_node_ids: scope,
   }), [scope, checks, dictionaryId]);
-  const query = useMemo(() => client && scan && ({
-    client, scan, dictionaryId, filter, version, pass, rescanToken, projectGen,
-  }), [client, scan, dictionaryId, filter, version, pass, rescanToken, projectGen]);
+  const query = useMemo(
+    () =>
+      client && scan && !reading
+        ? { client, scan, dictionaryId, filter, version, pass, rescanToken, projectGen }
+        : null,
+    [client, scan, reading, dictionaryId, filter, version, pass, rescanToken, projectGen],
+  );
   const { result, pending, error, loadMore } = useWordPages(query,
     (q, offset) => q.client.reviewWords({ ...q.scan, filter: q.filter, offset, limit: 20 }, q.dictionaryId),
     (page) => page.groups, filter ? 180 : 0,
@@ -78,7 +82,7 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
       if (!result && store.getState().projectGen === projectGen) rescan((n) => n + 1);
     } finally {
       writing.current = false;
-      if (store.getState().projectGen === projectGen) setApplying(false);
+      setApplying(false);
     }
   }
   const options = () => dialog.requestCloseAnd(() => {

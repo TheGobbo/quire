@@ -6,7 +6,6 @@ use std::io::{Cursor, Read};
 
 use typst::foundations::Bytes;
 use unicode_normalization::UnicodeNormalization;
-use zip::ZipArchive;
 
 use crate::library_rules::{is_windows_reserved_name, normalized_asset_key, truncate_utf8_bytes};
 use crate::policy::{MAX_FONT_ZIP_ENTRIES, MAX_SAFE_FILENAME_LEN};
@@ -119,7 +118,7 @@ fn disambiguate_font_filename(basename: &str, used_keys: &mut HashSet<String>) -
 /// bounded decompression limits, path-traversal rejection, and Google Fonts
 /// static-over-variable selection.
 pub fn extract_fonts_from_zip(zip_bytes: &[u8]) -> Result<FontZipExtraction, String> {
-    let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
+    let mut archive = crate::importer::zip_io::open_zip_archive(Cursor::new(zip_bytes))
         .map_err(|e| format!("invalid font ZIP archive: {e}"))?;
     if archive.len() > MAX_FONT_ZIP_ENTRIES {
         return Err(format!(

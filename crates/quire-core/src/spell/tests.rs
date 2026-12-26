@@ -1265,6 +1265,44 @@ fn canonical_key_idempotence_paired_caption_skip_af_budget_long_af_and_stem_disa
         .expect("expanding URL group");
     assert!(exp_url_grp.key.len() <= crate::policy::MAX_WORD_REVIEW_TOKEN_BYTES);
     assert!(exp_url_grp.sample.matched.chars().count() <= 128);
+    assert!(
+        !exp_url_grp.acceptable,
+        "URLs exceeding MAX_ACCEPTED_WORD_BYTES must report acceptable == false"
+    );
+    assert!(
+        shared_etext.acceptable,
+        "normal flagged words within MAX_ACCEPTED_WORD_BYTES must report acceptable == true"
+    );
+
+    // Pair upload with empty id derives canonical slug id and infers BCP-47 language from name.
+    let (derived_en, _) = admit_and_parse_dictionary(
+        b"SET UTF-8\n",
+        b"1\nhello\n",
+        "",
+        "en_US (1)",
+        None,
+        None,
+        None,
+    )
+    .expect("pair upload with spaces/parens in filename must derive canonical id");
+    assert_eq!(derived_en.info.id, "en-us-1");
+    assert_eq!(derived_en.info.language.as_deref(), Some("en-US"));
+    let (derived_plain_en, _) =
+        admit_and_parse_dictionary(b"SET UTF-8\n", b"1\nhello\n", "", "en_US", None, None, None)
+            .expect("plain en_US pair upload derives en-us and language en-US");
+    assert_eq!(derived_plain_en.info.id, "en-us");
+    assert_eq!(derived_plain_en.info.language.as_deref(), Some("en-US"));
+    let (derived_custom, _) = admit_and_parse_dictionary(
+        b"SET UTF-8\n",
+        b"1\nola\n",
+        "",
+        "Portugu\u{00ea}s Livro",
+        None,
+        None,
+        None,
+    )
+    .expect("pair upload with accented display name must derive ASCII slug id");
+    assert!(!derived_custom.info.id.is_empty());
     let exp_occ = edge_session
         .list_word_occurrences(
             None,

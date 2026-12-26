@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { downloadStarterDictionary, loadDictionaryCatalog, type StarterDictionaryEntry } from '@/client/dictionaryCatalog';
+import { humanizeError } from '@/client/humanizeError';
 import { QuireError } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -45,8 +46,17 @@ export function useDictionaries() {
       return current() ? result : null;
     } catch (err) {
       const code = err instanceof QuireError ? err.code : null;
-      if (current()) setFailure({ key, message: t(code === 'dictionary_checksum'
-        ? 'dict.checksumError' : code === 'network_error' ? 'dict.offline' : 'dict.writeError') });
+      if (current()) {
+        const message =
+          code === 'dictionary_checksum'
+            ? t('dict.checksumError')
+            : code === 'network_error'
+              ? t('dict.offline')
+              : code === 'invalid_input'
+                ? humanizeError(err, t).message
+                : t('dict.writeError');
+        setFailure({ key, message });
+      }
       return null;
     } finally {
       busy.current = false;

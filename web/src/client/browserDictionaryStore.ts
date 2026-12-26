@@ -54,7 +54,11 @@ export function listBrowserDictionaries(): Promise<DictionaryInfo[]> {
       };
       read(0);
     };
-    return () => entries;
+    return () =>
+      entries.sort(
+        (a, b) =>
+          a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id),
+      );
   });
 }
 

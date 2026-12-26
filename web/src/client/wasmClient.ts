@@ -168,6 +168,8 @@ function patchFontFamilies(patch: TypographyPatch): string[] {
   return families.filter((f): f is string => typeof f === 'string' && f.trim() !== '');
 }
 
+const DICTIONARY_REV_STORAGE_KEY = 'quire.dictionaries.rev';
+
 const FATAL_WASM_ERROR_CODES = new Set(['wasm_panic', 'wasm_oom']);
 const FATAL_WASM_OOM_RE =
   /WASM out of memory|out of memory|memory access out of bounds|WebAssembly\.Memory|allocation failed/i;
@@ -218,6 +220,9 @@ export class WasmWorkerQuireClient implements QuireClient {
   private coverReads: Promise<void> = Promise.resolve();
   private readonly onPageHide = () => this.abandonCompileOwners();
   private readonly onStorage = (event: StorageEvent) => {
+    if (event.key === DICTIONARY_REV_STORAGE_KEY || event.key === null) {
+      this.activeDictionaryInfo = null;
+    }
     if (this.initialized && (event.key === FONT_QUARANTINE_STORAGE_KEY || event.key === null)) {
       void this.checkLibrary().catch(() => this.reportStorageFailure('quarantine'));
     }
@@ -509,6 +514,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     this.initPromise = null;
     this.initialized = false;
     this.archiveMayHoldFonts = false;
+    this.activeDictionaryInfo = null;
     for (const entry of this.pending.values()) {
       entry.reject(reason);
     }
@@ -754,6 +760,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     this.worker = null;
     this.initPromise = null;
     this.initialized = false;
+    this.activeDictionaryInfo = null;
     this.loadedUserFonts.clear();
     this.unsavedFonts.clear();
     this.unsavedArtwork.clear();
@@ -1188,6 +1195,15 @@ export class WasmWorkerQuireClient implements QuireClient {
   // The session owns a single parsed dictionary. Keep activation and its scan indivisible
   // even while another request is waiting for storage or removing the same pack.
   private dictionaryQueue: Promise<unknown> = Promise.resolve();
+  private activeDictionaryInfo: DictionaryInfo | null = null;
+
+  private bumpDictionaryRevision(): void {
+    try {
+      window.localStorage.setItem(DICTIONARY_REV_STORAGE_KEY, `${Date.now()}:${this.seq}`);
+    } catch {
+      // Best-effort cross-tab cache invalidation.
+    }
+  }
 
   private withDictionary<T>(run: () => Promise<T>): Promise<T> {
     const result = this.dictionaryQueue.then(run);
@@ -1208,6 +1224,8 @@ export class WasmWorkerQuireClient implements QuireClient {
         Omit<StoredBrowserDictionary, 'id'> & { available_stems: string[] }
       >(method, [input]);
       await putBrowserDictionary({ id: info.id, info, aff_utf8, dic_utf8 });
+      if (this.activeDictionaryInfo?.id === info.id) this.activeDictionaryInfo = null;
+      this.bumpDictionaryRevision();
       return { dictionary: info, available_stems };
     });
   }
@@ -1225,17 +1243,27 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.withDictionary(async () => {
       const id = await this.call<string>('canonicalDictionaryId', [raw]);
       const removed = await deleteBrowserDictionary(id);
+      if (this.activeDictionaryInfo?.id === id) this.activeDictionaryInfo = null;
       await this.call('clearActiveDictionary', [id]);
+      this.bumpDictionaryRevision();
       return { removed, id };
     });
   }
 
   private async activateDictionary(raw?: string | null) {
-    if (!raw?.trim()) return this.call('clearActiveDictionary');
+    if (!raw?.trim()) {
+      if (this.activeDictionaryInfo !== null) {
+        this.activeDictionaryInfo = null;
+        await this.call('clearActiveDictionary');
+      }
+      return;
+    }
     const id = await this.call<string>('canonicalDictionaryId', [raw]);
+    if (this.activeDictionaryInfo?.id === id) return;
     const row = await getBrowserDictionary(id);
-    if (!row) throw new QuireError('Dictionary not found', 'not_found');
-    return this.call('loadActiveDictionary', [row], [row.aff_utf8.buffer, row.dic_utf8.buffer]);
+    if (!row) throw new QuireError('Dictionary not found', 'asset_not_found');
+    await this.call('loadActiveDictionary', [row], [row.aff_utf8.buffer, row.dic_utf8.buffer]);
+    this.activeDictionaryInfo = row.info;
   }
 
   reviewWords(options: WordReviewOptions, dictionaryId?: string | null): Promise<WordReviewReport> {

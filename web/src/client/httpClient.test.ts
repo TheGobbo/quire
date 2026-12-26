@@ -548,7 +548,7 @@ describe('LocalHttpQuireClient', () => {
         path: url.pathname + url.search, sid: new Headers(init?.headers).get('Mcp-Session-Id'), body: init?.body,
       });
       if (url.pathname === '/api/accepted-words') return sessionExpiredResponse();
-      if (url.pathname === '/api/review-words') return jsonResponse({ error: 'No dictionary', code: 'not_found' }, 404);
+      if (url.pathname === '/api/review-words') return jsonResponse({ error: 'No dictionary', code: 'asset_not_found' }, 400);
       return jsonResponse({ dictionaries: [] });
     });
     const client = makeClient();
@@ -562,7 +562,7 @@ describe('LocalHttpQuireClient', () => {
       expect(JSON.parse(String(deliveries[1].body))).toEqual({
         id: 'fr', name: 'Littré', aff_b64: 'AAE=', dic_b64: Buffer.from(bytes).toString('base64'),
       });
-      await expect(client.reviewWords({}, 'absent')).rejects.toMatchObject({ code: 'not_found' });
+      await expect(client.reviewWords({}, 'absent')).rejects.toMatchObject({ code: 'asset_not_found' });
       await expect(client.acceptWords(['test'], 7)).rejects.toMatchObject({ code: 'session_expired' });
       expect(JSON.parse(String(deliveries[3].body))).toEqual({ words: ['test'], expected_state_version: 7 });
       expect(await client.listDictionaries()).toEqual([]);

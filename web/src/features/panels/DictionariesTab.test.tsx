@@ -37,7 +37,7 @@ async function mount(offline = false) {
     installDictionaryArchive: async ({ id, preferredStem }) => id
       ? { dictionary: { ...legacy, ...starter }, available_stems: ['en-US'] }
       : { dictionary: { ...legacy, id: preferredStem ?? 'de' }, available_stems: ['de', 'fr'] },
-    installDictionaryPair: async ({ name, id }) => ({ dictionary: { ...legacy, name, id } }),
+    installDictionaryPair: async ({ name, id }) => ({ dictionary: { ...legacy, name, id: id || name.toLowerCase() } }),
     removeDictionary: async (id) => ({ id, removed: true }),
   });
   vi.spyOn(client, 'installDictionaryArchive');
@@ -99,7 +99,7 @@ it('allows a pair in either file order while the starter catalog is offline', as
   for (const pair of [[dic, aff], [aff, dic]]) {
     await upload(...pair);
     expect(client.installDictionaryPair).toHaveBeenCalledWith({
-      id: 'de', name: 'de', affBytes: new Uint8Array([1]), dicBytes: new Uint8Array([2]),
+      id: '', name: 'de', affBytes: new Uint8Array([1]), dicBytes: new Uint8Array([2]),
     });
     expect(byId('installed-dictionary-de')).toBeTruthy();
   }

@@ -76,8 +76,8 @@ impl Importer for EpubImporter {
         ctx.zip_budget.check_container_bytes(bytes.len() as u64)?;
         let mut cur = Cursor::new(bytes);
         let reader: &mut dyn ReadSeek = &mut cur;
-        let archive =
-            ZipArchive::new(reader).map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
+        let archive = quire_core::importer::zip_io::open_zip_archive(reader)
+            .map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
         self.import_zip_archive(archive, ctx)
     }
 
@@ -91,8 +91,8 @@ impl Importer for EpubImporter {
         reader
             .seek(SeekFrom::Start(0))
             .map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
-        let archive =
-            ZipArchive::new(reader).map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
+        let archive = quire_core::importer::zip_io::open_zip_archive(reader)
+            .map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
         self.import_zip_archive(archive, ctx)
     }
 }

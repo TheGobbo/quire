@@ -649,7 +649,7 @@ pub fn shelf_cover_png<R: Read + std::io::Seek>(reader: R) -> Option<Vec<u8>> {
         assets: AssetStore,
     }
 
-    let mut archive = ZipArchive::new(reader).ok()?;
+    let mut archive = crate::importer::zip_io::open_zip_archive(reader).ok()?;
     validate_archive_entry_paths(&archive).ok()?;
     if !archive
         .file_names()
@@ -709,7 +709,7 @@ pub(crate) fn import_project_archive_with_metadata(
 pub(crate) fn import_project_archive_from_reader<R: Read + Seek>(
     reader: R,
 ) -> Result<ImportedArchive, ArchiveError> {
-    let mut archive = ZipArchive::new(reader)?;
+    let mut archive = crate::importer::zip_io::open_zip_archive(reader)?;
     validate_archive_entry_paths(&archive)?;
     let mut remaining_total = crate::policy::runtime_max_archive_total_bytes();
 

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::error::SessionError;
-use crate::importer::zip_io::{ZipSniffError, preflight_zip_entries};
+use crate::importer::zip_io::{ZipSniffError, open_zip_archive, preflight_zip_entries};
 use crate::library_rules::is_windows_reserved_name;
 use crate::model::normalize_language_tag;
 use crate::policy::{
@@ -187,7 +187,10 @@ pub fn normalize_accepted_word(raw: &str) -> Result<String, SessionError> {
 
 fn infer_language_tag_from_segment(seg: &str) -> Option<String> {
     let base = seg.trim().trim_end_matches(".aff").trim_end_matches(".dic");
-    let parts: Vec<&str> = base.split(['_', '-']).filter(|s| !s.is_empty()).collect();
+    let parts: Vec<&str> = base
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
     let first = *parts.first()?;
     if parts.len() >= 2 {
         let second = parts[1];
@@ -783,7 +786,7 @@ pub fn extract_dictionary_from_zip(
             SessionError::InvalidInput("invalid dictionary archive: malformed ZIP container".into())
         }
     })?;
-    let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes))
+    let mut archive = open_zip_archive(Cursor::new(zip_bytes))
         .map_err(|e| SessionError::InvalidInput(format!("invalid dictionary archive: {e}")))?;
     // Defense in depth: re-check the entry count reported by `zip::ZipArchive` after opening.
     if archive.len() > MAX_DICTIONARY_ARCHIVE_ENTRIES {
@@ -973,7 +976,6 @@ pub fn admit_and_parse_dictionary(
     source: Option<String>,
     license: Option<String>,
 ) -> Result<(LoadedDictionary, NormalizedDictionaryFiles), SessionError> {
-    let valid_id = validate_dictionary_id(id)?;
     let display_name = name.trim();
     if display_name.is_empty() || display_name.len() > MAX_DICTIONARY_NAME_BYTES {
         return Err(SessionError::InvalidInput(format!(
@@ -985,6 +987,23 @@ pub fn admit_and_parse_dictionary(
             "dictionary name cannot contain control characters".into(),
         ));
     }
+    let derive_from_name = id.trim().is_empty();
+    let inferred_lang = derive_from_name
+        .then(|| infer_language_tag_from_stem(display_name))
+        .flatten();
+    let valid_id = if derive_from_name {
+        let slug = crate::slugify_ascii(display_name, 48);
+        let candidate = if slug.is_empty() {
+            inferred_lang
+                .clone()
+                .unwrap_or_else(|| "custom-dictionary".to_string())
+        } else {
+            slug
+        };
+        validate_dictionary_id(&candidate)?
+    } else {
+        validate_dictionary_id(id)?
+    };
     let clean_source = match source {
         Some(raw) => {
             let s = raw.trim().to_string();
@@ -1022,7 +1041,7 @@ pub fn admit_and_parse_dictionary(
                 "invalid dictionary language tag '{raw}' (expected BCP-47 such as en-US or pt-BR)"
             ))
         })?),
-        _ => None,
+        _ => inferred_lang,
     };
 
     let (declared_encoding, aff_utf8, dic_utf8) = decode_hunspell_pair(aff_raw, dic_raw)?;
