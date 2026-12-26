@@ -474,6 +474,19 @@ pub const MAX_DICTIONARY_SOURCE_BYTES: usize = 64;
 /// headroom for JSON escaping while bounding metadata reads on disk and in browser storage.
 pub const MAX_DICTIONARY_META_BYTES: usize = 64 * 1024;
 
+/// Maximum expanded flag slots across all entries in a Hunspell `.dic` (after resolving `AF`
+/// aliases) before handing input to `spellbook`.
+///
+/// Calibration: VERO `pt-BR` expands to ~1.2M flag slots and LibreOffice Hungarian to ~2.5M;
+/// 16M `u16` flag slots (~32 MiB) keeps >6x headroom while blocking multi-gigabyte `AF` bombs.
+pub const MAX_DICTIONARY_EXPANDED_FLAGS: usize = 16_000_000;
+
+/// Maximum UTF-8 byte length kept for one Review Words token/URL lookup key.
+///
+/// Calibration: real book words and printable URLs stay well under 256 bytes; capping long URLs
+/// keeps occurrence lookup payloads bounded and representable over both WASM and HTTP.
+pub const MAX_WORD_REVIEW_TOKEN_BYTES: usize = 256;
+
 /// Maximum book-specific accepted spellings persisted in a `.quire` archive.
 ///
 /// Calibration: long fantasy series glossaries reach a few hundred distinct names and coinages;

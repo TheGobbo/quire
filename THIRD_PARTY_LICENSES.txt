@@ -25,5 +25,4 @@ whose licenses require notice or source availability:
 3. Optional On-Demand Starter Dictionaries (downloaded only on explicit user request)
    Starter Hunspell dictionary packs hosted separately under `/dictionaries/` are NOT
    embedded in Quire's native executable or WebAssembly binary. Each downloaded pack
-   includes its upstream LICENSE file inside the archive and displays its attribution
-   in Quire's Library -> Dictionaries panel.
+   includes its upstream LICENSE file inside the archive.

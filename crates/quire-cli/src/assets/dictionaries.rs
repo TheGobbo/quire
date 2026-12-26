@@ -11,7 +11,7 @@ use quire_core::policy::{
 };
 use quire_core::spell::{
     DictionaryInfo, LoadedDictionary, admit_and_parse_dictionary,
-    admit_and_parse_dictionary_archive, validate_dictionary_id,
+    admit_and_parse_dictionary_archive, reload_normalized_dictionary, validate_dictionary_id,
 };
 
 use crate::host::{atomic_write, is_regular_non_symlink_file, lock_store};
@@ -210,16 +210,18 @@ impl DictionaryStore {
     }
 
     /// Publishes a content-addressed generation (`<sha16>.aff`, `<sha16>.dic`) before atomically
-    /// swapping `meta.json` last so concurrent readers and crashes never observe mixed generations.
+    /// swapping compact `meta.json` last. Requires Quire ownership before overwriting an existing
+    /// directory and only ever unlinks the exact previously owned generation files.
     fn persist_normalized(
         &self,
         info: &DictionaryInfo,
         aff_utf8: &[u8],
         dic_utf8: &[u8],
     ) -> Result<(), SessionError> {
-        let (_, dir) = self.entry_dir(&info.id)?;
+        let (canonical, dir) = self.entry_dir(&info.id)?;
         let (aff_path, dic_path) = Self::pair_paths(&dir, &info.sha256)?;
-        let meta_bytes = serde_json::to_vec_pretty(info)
+        // Serialize compact JSON identical to core admission so Native and WASM size bounds agree.
+        let meta_bytes = serde_json::to_vec(info)
             .map_err(|e| SessionError::InvalidInput(format!("failed to encode metadata: {e}")))?;
         if meta_bytes.len() > MAX_DICTIONARY_META_BYTES {
             return Err(SessionError::InvalidInput(
@@ -245,16 +247,26 @@ impl DictionaryStore {
                 "dictionaries directory must be a regular directory".into(),
             ));
         }
-        if dir.exists() && !Self::is_real_dir(&dir) {
-            return Err(SessionError::InvalidInput(
-                "dictionary folder path is not a regular directory".into(),
-            ));
-        }
-        if !dir.exists() {
+
+        // Establish ownership BEFORE writing if the target folder already exists.
+        let previous_owned: Option<(PathBuf, PathBuf)> = if dir.exists() {
+            if !Self::is_real_dir(&dir) {
+                return Err(SessionError::InvalidInput(
+                    "dictionary folder path is not a regular directory".into(),
+                ));
+            }
+            let prev = Self::read_verified_meta(&dir, &canonical)?.ok_or_else(|| {
+                SessionError::InvalidInput(format!(
+                    "directory '{canonical}' already exists and is not a Quire dictionary"
+                ))
+            })?;
+            Some(Self::pair_paths(&dir, &prev.sha256)?)
+        } else {
             fs::create_dir(&dir).map_err(|e| {
                 SessionError::InvalidInput(format!("failed to create dictionary folder: {e}"))
             })?;
-        }
+            None
+        };
 
         // Write content-addressed data files first, then commit `meta.json` atomically last.
         atomic_write(&aff_path, aff_utf8)
@@ -264,27 +276,13 @@ impl DictionaryStore {
         atomic_write(&dir.join("meta.json"), &meta_bytes)
             .map_err(|e| SessionError::InvalidInput(format!("failed to save metadata: {e}")))?;
 
-        // Best-effort cleanup of superseded generation files in this dictionary folder.
-        let keep_aff = aff_path.file_name().map(std::ffi::OsStr::to_os_string);
-        let keep_dic = dic_path.file_name().map(std::ffi::OsStr::to_os_string);
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if !is_regular_non_symlink_file(&p) {
-                    continue;
-                }
-                let fname = entry.file_name();
-                if fname == "meta.json"
-                    || keep_aff.as_deref() == Some(fname.as_os_str())
-                    || keep_dic.as_deref() == Some(fname.as_os_str())
-                {
-                    continue;
-                }
-                if let Some(s) = fname.to_str()
-                    && (s.ends_with(".aff") || s.ends_with(".dic"))
-                {
-                    let _ = fs::remove_file(&p);
-                }
+        // Remove ONLY the exact previously owned generation files (never wildcard-scanning the dir).
+        if let Some((old_aff, old_dic)) = previous_owned {
+            if old_aff != aff_path && is_regular_non_symlink_file(&old_aff) {
+                let _ = fs::remove_file(&old_aff);
+            }
+            if old_dic != dic_path && is_regular_non_symlink_file(&old_dic) {
+                let _ = fs::remove_file(&old_dic);
             }
         }
         Ok(())
@@ -300,7 +298,8 @@ impl DictionaryStore {
         Self::read_verified_meta(&dir, &canonical)
     }
 
-    /// Loads, digest-verifies, and parses an installed dictionary by ID.
+    /// Loads, digest-verifies, and parses an installed dictionary by ID while preserving its
+    /// stored metadata (`encoding`, `name`, etc.) for exact warm-cache equality.
     pub fn load(&self, id: &str) -> Result<LoadedDictionary, SessionError> {
         let (canonical, dir) = self.entry_dir(id)?;
         if !self.verify_root_if_present()? {
@@ -314,25 +313,11 @@ impl DictionaryStore {
         let (aff_path, dic_path) = Self::pair_paths(&dir, &info.sha256)?;
         let aff_bytes = read_bounded_file(&aff_path, MAX_DICTIONARY_AFF_BYTES, "dictionary .aff")?;
         let dic_bytes = read_bounded_file(&dic_path, MAX_DICTIONARY_DIC_BYTES, "dictionary .dic")?;
-        let expected_sha = info.sha256.clone();
-        let (loaded, _) = admit_and_parse_dictionary(
-            &aff_bytes,
-            &dic_bytes,
-            &info.id,
-            &info.name,
-            info.language.as_deref(),
-            info.source,
-            info.license,
-        )?;
-        if loaded.info.sha256 != expected_sha {
-            return Err(SessionError::InvalidInput(format!(
-                "stored dictionary '{canonical}' failed integrity check"
-            )));
-        }
-        Ok(loaded)
+        reload_normalized_dictionary(info, &aff_bytes, &dic_bytes)
     }
 
-    /// Removes an installed dictionary by ID without following symlinks or recursing into unknown trees.
+    /// Removes an installed dictionary by ID, unlinking ONLY its verified `meta.json` and the exact
+    /// owned `<sha16>.aff`/`<sha16>.dic` pair, followed by a non-recursive `remove_dir`.
     pub fn remove(&self, id: &str) -> Result<bool, SessionError> {
         let (canonical, dir) = self.entry_dir(id)?;
         if !self.verify_root_if_present()? {
@@ -347,31 +332,25 @@ impl DictionaryStore {
         if !Self::is_real_dir(&dir) {
             return Ok(false);
         }
-        // Verify dictionary ownership via `meta.json` before unlinking anything.
+        let info = Self::read_verified_meta(&dir, &canonical)?.ok_or_else(|| {
+            SessionError::InvalidInput(format!(
+                "refusing to delete directory '{canonical}' without valid Quire dictionary metadata"
+            ))
+        })?;
+        let (aff_path, dic_path) = Self::pair_paths(&dir, &info.sha256)?;
         let meta_path = dir.join("meta.json");
-        let meta = Self::read_verified_meta(&dir, &canonical)?;
-        if meta.is_none() && !is_regular_non_symlink_file(&meta_path) {
-            return Err(SessionError::InvalidInput(format!(
-                "refusing to delete directory '{canonical}' without dictionary metadata"
-            )));
-        }
 
-        // Unpublish `meta.json` first, then remove only known flat dictionary files, then non-recursive rmdir.
+        // Unpublish `meta.json` first, then unlink ONLY the exact owned generation files.
         if is_regular_non_symlink_file(&meta_path) {
             fs::remove_file(&meta_path).map_err(|e| {
                 SessionError::InvalidInput(format!("failed to remove dictionary metadata: {e}"))
             })?;
         }
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if is_regular_non_symlink_file(&p)
-                    && let Some(s) = entry.file_name().to_str()
-                    && (s.ends_with(".aff") || s.ends_with(".dic"))
-                {
-                    let _ = fs::remove_file(&p);
-                }
-            }
+        if is_regular_non_symlink_file(&aff_path) {
+            let _ = fs::remove_file(&aff_path);
+        }
+        if is_regular_non_symlink_file(&dic_path) {
+            let _ = fs::remove_file(&dic_path);
         }
         let _ = fs::remove_dir(&dir);
         Ok(true)
@@ -397,10 +376,33 @@ mod tests {
     }
 
     #[test]
-    fn atomic_generation_swap_and_tamper_detection() {
+    fn atomic_generation_swap_preserves_encoding_and_protects_unrelated_files() {
         let base = temp_dir("gen");
         let store = DictionaryStore::new(base.join("dictionaries"));
 
+        // 1. Pre-existing non-Quire directory with personal `.aff`/`.dic` must be refused on install.
+        let existing = base.join("dictionaries").join("en-us");
+        fs::create_dir_all(&existing).unwrap();
+        fs::write(existing.join("personal.dic"), b"mine").unwrap();
+        fs::write(existing.join("source.aff"), b"mine").unwrap();
+        assert!(
+            store
+                .install_pair(
+                    "EN-US",
+                    "English",
+                    Some("en-US"),
+                    None,
+                    None,
+                    b"SET UTF-8\n",
+                    b"1\nhello\n"
+                )
+                .is_err()
+        );
+        assert!(existing.join("personal.dic").exists());
+        assert!(existing.join("source.aff").exists());
+        fs::remove_dir_all(&existing).unwrap();
+
+        // 2. Install ISO8859-1 pair -> reload preserves `encoding == "ISO8859-1"`.
         let (info1, _) = store
             .install_pair(
                 "en-US",
@@ -408,13 +410,23 @@ mod tests {
                 Some("en-US"),
                 Some("custom".into()),
                 None,
-                b"SET UTF-8\n",
-                b"1\nhello\n",
+                b"SET ISO8859-1\n",
+                b"1\ncaf\xe9\n",
             )
             .unwrap();
         assert_eq!(info1.id, "en-us");
+        assert_eq!(info1.encoding, "ISO8859-1");
+        let reloaded1 = store.load("en-us").unwrap();
+        assert_eq!(
+            reloaded1.info, info1,
+            "reload must preserve exact DictionaryInfo for cache equality"
+        );
+        assert!(reloaded1.check("café"));
 
-        // Reinstall with new bytes -> old generation files cleaned up, new generation loads cleanly.
+        // 3. Stray file inside an owned dictionary folder is NEVER deleted on reinstall or remove.
+        let stray = base.join("dictionaries").join("en-us").join("extra.dic");
+        fs::write(&stray, b"keep me").unwrap();
+
         let (info2, _) = store
             .install_pair(
                 "EN-US",
@@ -428,21 +440,33 @@ mod tests {
             .unwrap();
         assert_eq!(info2.id, "en-us");
         assert_ne!(info1.sha256, info2.sha256);
+        assert!(
+            stray.exists(),
+            "reinstall must not delete unrelated .dic files"
+        );
 
         let loaded = store.load("en-us").unwrap();
-        assert_eq!(loaded.info.name, "English v2");
+        assert_eq!(loaded.info, info2);
         assert!(loaded.check("world"));
 
-        // Tampering with the stored .dic bytes must fail digest verification on reload.
+        // 4. Tampering with the stored .dic bytes must fail digest verification on reload.
         let dic_path = base
             .join("dictionaries")
             .join("en-us")
             .join(format!("{}.dic", &info2.sha256[..16]));
         fs::write(&dic_path, b"1\ntampered\n").unwrap();
-        let err = store.load("en-us").err().expect("tampered dic must fail");
-        assert!(err.to_string().contains("integrity"), "{err}");
+        assert!(
+            store.load("en-us").is_err(),
+            "tampered dic must fail reload"
+        );
 
-        assert!(store.remove("en-us").unwrap());
+        // Restore valid file, then remove -> unlinks owned files only and keeps stray untouched.
+        fs::write(&dic_path, b"2\nhello\nworld\n").unwrap();
+        assert!(store.remove("EN-US").unwrap());
+        assert!(
+            stray.exists(),
+            "remove must not delete unrelated .dic files"
+        );
         assert!(store.list().unwrap().is_empty());
         let _ = fs::remove_dir_all(&base);
     }

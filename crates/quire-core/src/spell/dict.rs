@@ -13,8 +13,9 @@ use crate::library_rules::is_windows_reserved_name;
 use crate::model::normalize_language_tag;
 use crate::policy::{
     MAX_ACCEPTED_WORD_BYTES, MAX_DICTIONARY_AFF_BYTES, MAX_DICTIONARY_ARCHIVE_BYTES,
-    MAX_DICTIONARY_ARCHIVE_ENTRIES, MAX_DICTIONARY_DIC_BYTES, MAX_DICTIONARY_LICENSE_BYTES,
-    MAX_DICTIONARY_META_BYTES, MAX_DICTIONARY_NAME_BYTES, MAX_DICTIONARY_SOURCE_BYTES,
+    MAX_DICTIONARY_ARCHIVE_ENTRIES, MAX_DICTIONARY_DIC_BYTES, MAX_DICTIONARY_EXPANDED_FLAGS,
+    MAX_DICTIONARY_LICENSE_BYTES, MAX_DICTIONARY_META_BYTES, MAX_DICTIONARY_NAME_BYTES,
+    MAX_DICTIONARY_SOURCE_BYTES,
 };
 use crate::sha256::{Sha256Hasher, format_sha256_hex};
 
@@ -124,16 +125,17 @@ pub fn validate_dictionary_id(raw: &str) -> Result<String, SessionError> {
     Ok(trimmed.to_ascii_lowercase())
 }
 
-/// Computes the canonical, order-independent lookup key for a reviewed word or accepted spelling
-/// (NFC normalized, soft hyphens stripped, curly apostrophe unified to `'`, Unicode lowercased).
+/// Computes the canonical, idempotent, order-independent lookup key for a reviewed word or
+/// accepted spelling (soft hyphens stripped, curly apostrophe unified to `'`, Unicode lowercased,
+/// then NFC normalized so `f(f(x)) == f(x)` even for combining sequences like `J\u{030C}`).
 pub fn canonical_word_key(raw: &str) -> String {
-    let stripped: String = raw
-        .trim()
-        .nfc()
+    raw.trim()
+        .chars()
         .filter(|&c| c != '\u{00AD}')
         .map(|c| if c == '\u{2019}' { '\'' } else { c })
-        .collect();
-    stripped.chars().flat_map(char::to_lowercase).collect()
+        .flat_map(char::to_lowercase)
+        .nfc()
+        .collect()
 }
 
 /// Validates and normalizes one book-specific accepted spelling for `.quire` persistence.
@@ -263,12 +265,19 @@ fn detect_declared_flag_mode(aff: &str) -> Option<String> {
     None
 }
 
-/// Checks whether a legacy 8-bit `FLAG long` dictionary uses non-ASCII characters as flag bytes,
-/// which `spellbook`'s UTF-8 `FlagType::Long` parser would mis-split across multi-byte UTF-8 leads.
+/// Checks whether a legacy 8-bit `FLAG long` dictionary uses non-ASCII characters anywhere in
+/// flag positions (`spellbook`'s exhaustive `AFF_PARSERS` flag directives, `AF` aliases,
+/// `PFX`/`SFX` header & continuation `/flags`, `COMPOUNDRULE`, `CHECKCOMPOUNDPATTERN`, and `.dic`
+/// `/flags`), which `spellbook`'s UTF-8 `FlagType::Long` parser would mis-split across multi-byte leads.
 fn has_non_ascii_long_flags(aff: &str, dic: &str) -> bool {
-    const FLAG_DIRECTIVES: &[&str] = &[
-        "PFX",
-        "SFX",
+    const SINGLE_FLAG_DIRECTIVES: &[&str] = &[
+        "FORBIDDENWORD",
+        "CIRCUMFIX",
+        "KEEPCASE",
+        "NEEDAFFIX",
+        "NOSUGGEST",
+        "SUBSTANDARD",
+        "WARN",
         "COMPOUNDFLAG",
         "COMPOUNDBEGIN",
         "COMPOUNDMIDDLE",
@@ -278,15 +287,6 @@ fn has_non_ascii_long_flags(aff: &str, dic: &str) -> bool {
         "COMPOUNDFORBIDFLAG",
         "COMPOUNDROOT",
         "FORCEUCASE",
-        "FORBIDDENWORD",
-        "KEEPCASE",
-        "NOSUGGEST",
-        "NEEDAFFIX",
-        "PSEUDOROOT",
-        "CIRCUMFIX",
-        "SUBSTANDARD",
-        "WARN",
-        "LEMMA_PRESENT",
     ];
     for line in aff.lines() {
         let trimmed = line.trim();
@@ -294,23 +294,140 @@ fn has_non_ascii_long_flags(aff: &str, dic: &str) -> bool {
             continue;
         }
         let mut parts = trimmed.split_whitespace();
-        if let (Some(cmd), Some(flag_tok)) = (parts.next(), parts.next())
-            && FLAG_DIRECTIVES.iter().any(|d| cmd.eq_ignore_ascii_case(d))
-            && !flag_tok.is_ascii()
+        let Some(cmd) = parts.next() else {
+            continue;
+        };
+        if SINGLE_FLAG_DIRECTIVES
+            .iter()
+            .any(|d| cmd.eq_ignore_ascii_case(d))
+            || cmd.eq_ignore_ascii_case("AF")
+            || cmd.eq_ignore_ascii_case("COMPOUNDRULE")
+        {
+            if parts.next().is_some_and(|tok| !tok.is_ascii()) {
+                return true;
+            }
+        } else if cmd.eq_ignore_ascii_case("PFX") || cmd.eq_ignore_ascii_case("SFX") {
+            if parts.next().is_some_and(|tok| !tok.is_ascii()) {
+                return true;
+            }
+            let _strip_or_cross = parts.next();
+            if let Some(add_tok) = parts.next()
+                && let Some(slash) = find_unescaped_slash(add_tok)
+                && !add_tok[slash + 1..].is_ascii()
+            {
+                return true;
+            }
+        } else if cmd.eq_ignore_ascii_case("CHECKCOMPOUNDPATTERN") {
+            for tok in parts.take(2) {
+                if let Some(slash) = find_unescaped_slash(tok)
+                    && !tok[slash + 1..].is_ascii()
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    for line in dic.lines() {
+        let entry = line.split_whitespace().next().unwrap_or("");
+        if let Some(slash_idx) = find_unescaped_slash(entry)
+            && !entry[slash_idx + 1..].is_ascii()
         {
             return true;
         }
     }
-    for line in dic.lines().skip(1) {
-        let entry = line.split_whitespace().next().unwrap_or("");
-        if let Some(slash_idx) = find_unescaped_slash(entry) {
-            let flags = &entry[slash_idx + 1..];
-            if !flags.is_ascii() {
-                return true;
+    false
+}
+
+fn count_raw_flags(flag_mode: Option<&str>, flags: &str) -> usize {
+    if flags.is_empty() {
+        return 0;
+    }
+    match flag_mode {
+        Some("num") => flags.split(',').filter(|p| !p.is_empty()).count(),
+        Some("long") => flags.len().div_ceil(2),
+        Some("utf-8") => flags.chars().count(),
+        _ => flags.len(),
+    }
+}
+
+/// Bounds total expanded flag storage (including `AF` flag-alias fan-out across `.dic` entries and
+/// `PFX`/`SFX` continuation flags) BEFORE calling `spellbook::Dictionary::new`, preventing
+/// multi-gigabyte memory amplification from small crafted dictionaries.
+fn validate_hunspell_flag_budget(aff_utf8: &str, dic_utf8: &str) -> Result<(), SessionError> {
+    let flag_mode = detect_declared_flag_mode(aff_utf8);
+    let mut af_lens: Vec<usize> = Vec::new();
+    let mut af_remaining: usize = 0;
+
+    for line in aff_utf8.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(cmd) = parts.next() else {
+            continue;
+        };
+        if cmd.eq_ignore_ascii_case("AF")
+            && let Some(val) = parts.next()
+        {
+            if af_remaining == 0 && af_lens.is_empty() {
+                if let Ok(n) = val.parse::<usize>() {
+                    af_remaining = n;
+                    af_lens.reserve(n.min(4096));
+                }
+            } else if af_remaining > 0 {
+                af_lens.push(count_raw_flags(flag_mode.as_deref(), val));
+                af_remaining -= 1;
             }
         }
     }
-    false
+
+    let resolve_len = |raw_flags: &str| -> usize {
+        if !af_lens.is_empty()
+            && let Ok(idx) = raw_flags.parse::<usize>()
+            && idx >= 1
+            && idx <= af_lens.len()
+        {
+            return af_lens[idx - 1];
+        }
+        count_raw_flags(flag_mode.as_deref(), raw_flags)
+    };
+
+    let mut total_flags: usize = af_lens.iter().copied().sum();
+    for line in aff_utf8.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(cmd) = parts.next() else {
+            continue;
+        };
+        if (cmd.eq_ignore_ascii_case("PFX") || cmd.eq_ignore_ascii_case("SFX"))
+            && let Some(add_tok) = parts.nth(2)
+            && let Some(slash) = find_unescaped_slash(add_tok)
+        {
+            total_flags = total_flags.saturating_add(resolve_len(&add_tok[slash + 1..]));
+            if total_flags > MAX_DICTIONARY_EXPANDED_FLAGS {
+                return Err(SessionError::InvalidInput(
+                    "Hunspell dictionary exceeds expanded flag memory budget".into(),
+                ));
+            }
+        }
+    }
+
+    for line in dic_utf8.lines() {
+        let entry = line.split_whitespace().next().unwrap_or("");
+        if let Some(slash) = find_unescaped_slash(entry) {
+            total_flags = total_flags.saturating_add(resolve_len(&entry[slash + 1..]));
+            if total_flags > MAX_DICTIONARY_EXPANDED_FLAGS {
+                return Err(SessionError::InvalidInput(
+                    "Hunspell dictionary exceeds expanded flag memory budget".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn find_unescaped_slash(s: &str) -> Option<usize> {
@@ -525,8 +642,15 @@ pub fn extract_dictionary_from_zip(
     })?;
     let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes))
         .map_err(|e| SessionError::InvalidInput(format!("invalid dictionary archive: {e}")))?;
+    // Defense in depth: re-check the entry count reported by `zip::ZipArchive` after opening.
+    if archive.len() > MAX_DICTIONARY_ARCHIVE_ENTRIES {
+        return Err(SessionError::InvalidInput(format!(
+            "dictionary archive contains too many entries ({}; maximum is {MAX_DICTIONARY_ARCHIVE_ENTRIES})",
+            archive.len()
+        )));
+    }
 
-    // Group matching (normalized_stem_key -> (display_relative_stem, entry_index)).
+    // Group matching (normalized_stem_key -> (full_relative_stem, entry_index)).
     let mut aff_entries: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut dic_entries: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut license_idx: Option<usize> = None;
@@ -553,18 +677,14 @@ pub fn extract_dictionary_from_zip(
         if lower.starts_with('.') || lower.starts_with("hyph_") || lower.starts_with("hyph-") {
             continue;
         }
-        let display_rel = name
-            .strip_prefix("dictionaries/")
-            .or_else(|| name.strip_prefix("Dictionaries/"))
-            .unwrap_or(name);
-        if lower.ends_with(".aff") && display_rel.len() > 4 {
-            let key = name[..name.len() - 4].to_ascii_lowercase();
-            let display_stem = display_rel[..display_rel.len() - 4].to_string();
-            aff_entries.insert(key, (display_stem, idx));
-        } else if lower.ends_with(".dic") && display_rel.len() > 4 {
-            let key = name[..name.len() - 4].to_ascii_lowercase();
-            let display_stem = display_rel[..display_rel.len() - 4].to_string();
-            dic_entries.insert(key, (display_stem, idx));
+        if lower.ends_with(".aff") && name.len() > 4 {
+            let rel_stem = &name[..name.len() - 4];
+            let key = rel_stem.to_ascii_lowercase();
+            aff_entries.insert(key, (rel_stem.to_string(), idx));
+        } else if lower.ends_with(".dic") && name.len() > 4 {
+            let rel_stem = &name[..name.len() - 4];
+            let key = rel_stem.to_ascii_lowercase();
+            dic_entries.insert(key, (rel_stem.to_string(), idx));
         } else if license_idx.is_none()
             && (lower == "license"
                 || lower == "license.txt"
@@ -575,17 +695,35 @@ pub fn extract_dictionary_from_zip(
         }
     }
 
-    let mut pairs: Vec<(String, usize, usize)> = Vec::new();
-    for (key, (display_stem, aff_i)) in &aff_entries {
+    let mut raw_pairs: Vec<(String, usize, usize)> = Vec::new();
+    for (key, (rel_stem, aff_i)) in &aff_entries {
         if let Some((_, dic_i)) = dic_entries.get(key) {
-            pairs.push((display_stem.clone(), *aff_i, *dic_i));
+            raw_pairs.push((rel_stem.clone(), *aff_i, *dic_i));
         }
     }
-    if pairs.is_empty() {
+    if raw_pairs.is_empty() {
         return Err(SessionError::InvalidInput(
             "archive does not contain a matching Hunspell .aff and .dic pair".into(),
         ));
     }
+
+    // Strip a leading `dictionaries/` prefix ONLY when every discovered pair shares it, so
+    // `en/index.*` and `dictionaries/en/index.*` in the same archive never collapse onto one stem.
+    let strip_dicts_prefix = raw_pairs.iter().all(|(s, _, _)| {
+        s.len() > "dictionaries/".len()
+            && s[.."dictionaries/".len()].eq_ignore_ascii_case("dictionaries/")
+    });
+    let pairs: Vec<(String, usize, usize)> = raw_pairs
+        .into_iter()
+        .map(|(s, a, d)| {
+            let display = if strip_dicts_prefix {
+                s["dictionaries/".len()..].to_string()
+            } else {
+                s
+            };
+            (display, a, d)
+        })
+        .collect();
 
     let available_stems: Vec<String> = pairs.iter().map(|(s, _, _)| s.clone()).collect();
     let chosen = if let Some(want) = preferred_stem {
@@ -594,12 +732,16 @@ pub fn extract_dictionary_from_zip(
             .replace('\\', "/")
             .trim_start_matches("./")
             .to_ascii_lowercase();
-        let want_clean = want_norm
-            .strip_prefix("dictionaries/")
-            .unwrap_or(&want_norm);
+        let want_target = if strip_dicts_prefix {
+            want_norm
+                .strip_prefix("dictionaries/")
+                .unwrap_or(&want_norm)
+        } else {
+            &want_norm
+        };
         pairs
             .iter()
-            .find(|(s, _, _)| s.to_ascii_lowercase() == want_clean)
+            .find(|(s, _, _)| s.to_ascii_lowercase() == want_target)
             .cloned()
             .ok_or_else(|| {
                 SessionError::InvalidInput(format!(
@@ -723,6 +865,7 @@ pub fn admit_and_parse_dictionary(
     };
 
     let (declared_encoding, aff_utf8, dic_utf8) = decode_hunspell_pair(aff_raw, dic_raw)?;
+    validate_hunspell_flag_budget(&aff_utf8, &dic_utf8)?;
 
     let mut hasher = Sha256Hasher::new();
     hasher.update(aff_utf8.as_bytes());
@@ -775,6 +918,73 @@ pub fn admit_and_parse_dictionary(
     };
     let loaded = LoadedDictionary { info, dict: parsed };
     Ok((loaded, files))
+}
+
+/// Reloads and verifies an already-normalized dictionary from Local Library or IndexedDB while
+/// preserving its stored `DictionaryInfo` (including original declared `encoding` such as
+/// `ISO8859-1`) so warm session cache equality holds identically across runtimes.
+pub fn reload_normalized_dictionary(
+    info: DictionaryInfo,
+    aff_utf8: &[u8],
+    dic_utf8: &[u8],
+) -> Result<LoadedDictionary, SessionError> {
+    let valid_id = validate_dictionary_id(&info.id)?;
+    if valid_id != info.id {
+        return Err(SessionError::InvalidInput(
+            "stored dictionary metadata id is not canonical".into(),
+        ));
+    }
+    let meta_len = serde_json::to_vec(&info)
+        .map_err(|e| {
+            SessionError::InvalidInput(format!("failed to encode dictionary metadata: {e}"))
+        })?
+        .len();
+    if meta_len > MAX_DICTIONARY_META_BYTES {
+        return Err(SessionError::InvalidInput(format!(
+            "dictionary metadata exceeds {} KiB limit",
+            MAX_DICTIONARY_META_BYTES / 1024
+        )));
+    }
+    if aff_utf8.len() != info.aff_bytes
+        || dic_utf8.len() != info.dic_bytes
+        || aff_utf8.len() > MAX_DICTIONARY_AFF_BYTES
+        || dic_utf8.len() > MAX_DICTIONARY_DIC_BYTES
+    {
+        return Err(SessionError::InvalidInput(format!(
+            "stored dictionary '{}' failed size integrity check",
+            info.id
+        )));
+    }
+    let aff_str = std::str::from_utf8(aff_utf8)
+        .map_err(|_| SessionError::InvalidInput("stored .aff is not valid UTF-8".into()))?;
+    let dic_str = std::str::from_utf8(dic_utf8)
+        .map_err(|_| SessionError::InvalidInput("stored .dic is not valid UTF-8".into()))?;
+
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(aff_utf8);
+    hasher.update(&[0]);
+    hasher.update(dic_utf8);
+    let actual_sha = format_sha256_hex(&hasher.finalize());
+    if actual_sha != info.sha256 {
+        return Err(SessionError::InvalidInput(format!(
+            "stored dictionary '{}' failed integrity check",
+            info.id
+        )));
+    }
+
+    validate_hunspell_flag_budget(aff_str, dic_str)?;
+
+    let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        spellbook::Dictionary::new(aff_str, dic_str)
+    }))
+    .map_err(|_| {
+        SessionError::InvalidInput(
+            "Hunspell dictionary parser aborted while reading stored .aff/.dic pair".into(),
+        )
+    })?
+    .map_err(|err| SessionError::InvalidInput(format!("invalid Hunspell dictionary: {err}")))?;
+
+    Ok(LoadedDictionary { info, dict: parsed })
 }
 
 /// Extracts, derives canonical metadata, validates, decodes, and parses a `.oxt` or `.zip`

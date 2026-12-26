@@ -999,9 +999,11 @@ fn handle_dictionaries(ex: &mut Exchange<'_>, body: &[u8]) -> Answer {
             ex.json(&json!({ "dictionaries": list }), ex.opts())
         }
         "DELETE" => {
-            let id = ex
+            let raw_id = ex
                 .query_param("id")
                 .ok_or_else(|| Rejection::invalid_input("missing required 'id' query parameter"))?;
+            let id = quire_core::spell::validate_dictionary_id(&raw_id)
+                .map_err(|e| Rejection::from(&e))?;
             let removed = store.remove(&id).map_err(|e| Rejection::from(&e))?;
             if removed
                 && let Some(sid) = ex.session_id

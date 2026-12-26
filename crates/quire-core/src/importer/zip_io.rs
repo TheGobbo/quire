@@ -133,6 +133,9 @@ fn locate_zip_central_directory<R: Read + Seek + ?Sized>(
                 .and_then(|n| n.checked_add(comment_len))
                 .is_some_and(|end| end <= tail_len)
             {
+                let disk_number = u16::from_le_bytes([tail[i + 4], tail[i + 5]]);
+                let disk_with_cd = u16::from_le_bytes([tail[i + 6], tail[i + 7]]);
+                let entries_on_disk = u16::from_le_bytes([tail[i + 8], tail[i + 9]]);
                 let entries_16 = u16::from_le_bytes([tail[i + 10], tail[i + 11]]);
                 let cd_size_32 =
                     u32::from_le_bytes([tail[i + 12], tail[i + 13], tail[i + 14], tail[i + 15]]);
@@ -144,7 +147,13 @@ fn locate_zip_central_directory<R: Read + Seek + ?Sized>(
                 let entries_z64 = entries_16 == u16::MAX;
                 let size_z64 = cd_size_32 == u32::MAX;
                 let off_z64 = cd_offset_32 == u32::MAX;
-                let mut ok = true;
+                let mut ok = if entries_z64 || size_z64 || off_z64 {
+                    false
+                } else {
+                    // Match `zip` reader's single-disk validation so trailing fake EOCD records
+                    // inside archive comments with non-zero disk fields are skipped by both.
+                    disk_number == 0 && disk_with_cd == 0 && entries_on_disk == entries_16
+                };
                 if entries_z64 || size_z64 || off_z64 {
                     ok = false;
                     if let Some(loc) = i.checked_sub(20)

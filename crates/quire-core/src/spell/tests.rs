@@ -839,3 +839,290 @@ fn legacy_cr_only_non_ascii_flags_and_thai_multistems_and_zip_preflight() {
         "{many_err}"
     );
 }
+
+#[test]
+fn canonical_key_idempotence_paired_caption_skip_af_budget_long_af_and_stem_disambiguation() {
+    use crate::model::{AssetId, Block, ImageSpec, Inline};
+    use crate::spell::canonical_word_key;
+    use crate::spell::review::SegmentScanOptions;
+    use std::io::Write as _;
+
+    // 1. `canonical_word_key` is idempotent on combining-mark case folds like `J\u{030C}0x` -> `ǰ0x`,
+    //    and returned keys always round-trip cleanly into `list_word_occurrences` and `accept_words`.
+    for sample in [
+        "J\u{030C}0x",
+        "j\u{030C}0x",
+        "\u{01F0}0x",
+        "I\u{0307}",
+        "e\u{00AD}text",
+        "don\u{2019}t",
+        "ΌΔΟΣ",
+        "όδος",
+    ] {
+        let once = canonical_word_key(sample);
+        let twice = canonical_word_key(&once);
+        assert_eq!(
+            once, twice,
+            "canonical_word_key not idempotent for {sample:?}"
+        );
+    }
+
+    let j_work = sample_work(vec![("Ch 1", vec![para("Found J\u{030C}0x here.")])]);
+    let mut j_session = session_with_work(j_work);
+    let j_rep = j_session
+        .review_words(&WordReviewOptions::default())
+        .unwrap();
+    let j_grp = j_rep
+        .groups
+        .iter()
+        .find(|g| g.reason == WordReviewReason::MixedDigit)
+        .expect("J+caron+0x group");
+    let j_occ = j_session
+        .list_word_occurrences(
+            None,
+            &j_grp.key,
+            j_grp.reason,
+            SegmentScanOptions {
+                include_artifacts: true,
+                include_source_markers: true,
+                include_unknown_words: true,
+            },
+            0,
+            10,
+        )
+        .unwrap();
+    assert_eq!(
+        j_occ.total, 1,
+        "returned canonical key must round-trip into occurrences"
+    );
+    j_session
+        .accept_words(std::slice::from_ref(&j_grp.key), Some(j_rep.state_version))
+        .unwrap();
+    let j_after = j_session
+        .review_words(&WordReviewOptions::default())
+        .unwrap();
+    assert!(
+        j_after.groups.is_empty(),
+        "accepting returned canonical key must dismiss original occurrence"
+    );
+
+    // 2. Suppressed paired caption paragraph (`Fig. 1. pgdp`) + preformatted `pgdp`:
+    //    - Top-level and BlockQuote suppressed paired captions are skipped by Review Words (matching ReplaceText).
+    //    - A real prose `etext` alongside a preformatted `etext` MUST have `whole_word_replaceable == false`.
+    let mut cap_work = sample_work(vec![(
+        "Ch 1",
+        vec![
+            Block::Image {
+                asset_id: AssetId("map1".into()),
+                alt: String::new(),
+                caption: None,
+            },
+            para("Fig. 1. pgdp"),
+            Block::BlockQuote(vec![
+                Block::Image {
+                    asset_id: AssetId("map2".into()),
+                    alt: String::new(),
+                    caption: None,
+                },
+                para("Fig. 2. pgdp"),
+            ]),
+            para("Visible etext in prose."),
+            Block::Preformatted {
+                content: vec![Inline::Text("let x = pgdp + etext;".into())],
+                language: None,
+            },
+        ],
+    )]);
+    cap_work.assets.items.insert(
+        AssetId("map1".into()),
+        crate::model::Asset::new("image/png", vec![1, 2, 3]),
+    );
+    cap_work.assets.items.insert(
+        AssetId("map2".into()),
+        crate::model::Asset::new("image/png", vec![4, 5, 6]),
+    );
+    let mut cap_session = session_with_work(cap_work);
+    {
+        let overrides = &mut cap_session
+            .project_mut_preserving_work()
+            .unwrap()
+            .image_overrides;
+        overrides.insert(
+            AssetId("map1".into()),
+            ImageSpec {
+                caption_override: Some("Map".into()),
+                ..Default::default()
+            },
+        );
+        overrides.insert(
+            AssetId("map2".into()),
+            ImageSpec {
+                caption_override: Some("Plan".into()),
+                ..Default::default()
+            },
+        );
+    }
+    let cap_rep = cap_session
+        .review_words(&WordReviewOptions::default())
+        .unwrap();
+    assert!(
+        !cap_rep.groups.iter().any(|g| g.key == "pgdp"),
+        "suppressed paired captions (top-level and blockquote) must be skipped: {:?}",
+        cap_rep.groups
+    );
+    let etext_grp = cap_rep
+        .groups
+        .iter()
+        .find(|g| g.key == "etext")
+        .expect("prose etext");
+    assert!(
+        !etext_grp.whole_word_replaceable,
+        "prose match alongside preformatted code match must never claim whole_word_replaceable"
+    );
+
+    // 3. Huge 300 KiB URL stays bounded in key, word, and matched snippet and round-trips occurrences.
+    let giant_url = format!("https://example.org/{}", "a".repeat(300_000));
+    let url_work = sample_work(vec![("Ch 1", vec![para(&format!("See {giant_url} now."))])]);
+    let url_session = session_with_work(url_work);
+    let url_rep = url_session
+        .review_words(&WordReviewOptions::default())
+        .unwrap();
+    let url_grp = url_rep
+        .groups
+        .iter()
+        .find(|g| g.reason == WordReviewReason::SourceMarker)
+        .expect("bounded URL group");
+    assert!(url_grp.key.len() <= crate::policy::MAX_WORD_REVIEW_TOKEN_BYTES);
+    assert!(url_grp.sample.matched.chars().count() <= 130);
+    let url_occ = url_session
+        .list_word_occurrences(
+            None,
+            &url_grp.key,
+            url_grp.reason,
+            SegmentScanOptions {
+                include_artifacts: true,
+                include_source_markers: true,
+                include_unknown_words: true,
+            },
+            0,
+            10,
+        )
+        .unwrap();
+    assert_eq!(url_occ.total, 1);
+
+    // 4. Hunspell `AF` alias expansion bomb is rejected BEFORE `spellbook::Dictionary::new`.
+    let mut bomb_aff = String::from("SET UTF-8\nFLAG num\nAF 1\nAF ");
+    for i in 1..=4096 {
+        if i > 1 {
+            bomb_aff.push(',');
+        }
+        use std::fmt::Write as _;
+        let _ = write!(&mut bomb_aff, "{i}");
+    }
+    bomb_aff.push('\n');
+    let mut bomb_dic = String::from("5000\n");
+    for i in 0..5000 {
+        use std::fmt::Write as _;
+        let _ = writeln!(&mut bomb_dic, "w{i}/1");
+    }
+    let bomb_err = admit_and_parse_dictionary(
+        bomb_aff.as_bytes(),
+        bomb_dic.as_bytes(),
+        "af-bomb",
+        "AF Bomb",
+        None,
+        None,
+        None,
+    )
+    .err()
+    .expect("AF expansion exceeding MAX_DICTIONARY_EXPANDED_FLAGS must be rejected");
+    assert!(
+        bomb_err.to_string().contains("flag memory budget"),
+        "{bomb_err}"
+    );
+
+    // 5. Legacy Latin-1 `FLAG long` with non-ASCII `AF` alias is rejected cleanly.
+    let mut bad_af = b"SET ISO8859-1\nFLAG long\nAF 1\nAF ".to_vec();
+    bad_af.extend_from_slice(&[0xE0, b'A', b'B', 0xE1, b'\n']);
+    assert!(
+        admit_and_parse_dictionary(
+            &bad_af,
+            b"1\nwalk/1\n",
+            "bad-af-long",
+            "Bad AF",
+            None,
+            None,
+            None,
+        )
+        .is_err()
+    );
+
+    // 6. `en/index.*` and `dictionaries/en/index.*` in one ZIP remain distinct selectable stems.
+    let mut dual_zip = Vec::new();
+    {
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut dual_zip));
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("en/index.aff", opts).unwrap();
+        zw.write_all(b"SET UTF-8\n").unwrap();
+        zw.start_file("en/index.dic", opts).unwrap();
+        zw.write_all(b"1\nalpha\n").unwrap();
+        zw.start_file("dictionaries/en/index.aff", opts).unwrap();
+        zw.write_all(b"SET UTF-8\n").unwrap();
+        zw.start_file("dictionaries/en/index.dic", opts).unwrap();
+        zw.write_all(b"1\nbeta\n").unwrap();
+        zw.finish().unwrap();
+    }
+    let (d1, _, stems) = crate::spell::admit_and_parse_dictionary_archive(
+        &dual_zip,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("en/index"),
+    )
+    .unwrap();
+    assert!(stems.contains(&"en/index".to_string()), "{stems:?}");
+    assert!(
+        stems.contains(&"dictionaries/en/index".to_string()),
+        "{stems:?}"
+    );
+    assert!(d1.check("alpha") && !d1.check("beta"));
+    let (d2, _, _) = crate::spell::admit_and_parse_dictionary_archive(
+        &dual_zip,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("dictionaries/en/index"),
+    )
+    .unwrap();
+    assert!(d2.check("beta") && !d2.check("alpha"));
+
+    // 7. Fake trailing EOCD with non-zero disk fields inside a 257-entry ZIP comment cannot bypass preflight.
+    let mut spoof_zip = Vec::new();
+    {
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut spoof_zip));
+        let opts = zip::write::SimpleFileOptions::default();
+        for i in 0..257 {
+            zw.start_file(format!("e{i}.txt"), opts).unwrap();
+            zw.write_all(b"x").unwrap();
+        }
+        // Build a synthetic 22-byte EOCD record with disk_number = 1 and 0 entries as comment.
+        let mut fake_eocd = [0u8; 22];
+        fake_eocd[0..4].copy_from_slice(b"PK\x05\x06");
+        fake_eocd[4..6].copy_from_slice(&1u16.to_le_bytes()); // non-zero disk_number
+        zw.set_raw_comment(fake_eocd.to_vec().into()).unwrap();
+        zw.finish().unwrap();
+    }
+    let spoof_err = crate::spell::admit_and_parse_dictionary_archive(
+        &spoof_zip, None, None, None, None, None, None,
+    )
+    .err()
+    .expect("257-entry ZIP with fake trailing EOCD must still be rejected");
+    assert!(
+        spoof_err.to_string().contains("too many entries"),
+        "{spoof_err}"
+    );
+}

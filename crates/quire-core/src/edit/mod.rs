@@ -833,7 +833,7 @@ pub(super) fn image_caption_mask(
 /// Returns the preceding image's `AssetId` and mask reason when `blocks[idx]` is a paired
 /// `"Fig. N"` caption paragraph suppressed by an active caption override on a visible image.
 /// Hiding an image leaves a heuristically paired prose paragraph untouched.
-pub(super) fn masked_paired_image_at<'a>(
+pub(crate) fn masked_paired_image_at<'a>(
     node_id: NodeId,
     path_prefix: &[usize],
     blocks: &'a [Block],

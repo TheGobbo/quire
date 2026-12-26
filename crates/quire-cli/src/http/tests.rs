@@ -4752,13 +4752,14 @@ fn dictionaries_and_review_words_http_round_trip() {
     let del_ok = send_raw_http(
         &state,
         &format!(
-            "DELETE /api/dictionaries?id=en-test HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
+            "DELETE /api/dictionaries?id=EN-TEST HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\n\r\n"
         ),
     );
     assert!(del_ok.starts_with("HTTP/1.1 200 OK\r\n"), "{del_ok}");
     let del_json: serde_json::Value =
         serde_json::from_str(del_ok.split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert_eq!(del_json["removed"], true);
+    assert_eq!(del_json["id"], "en-test");
 
     let missing_dict = send_raw_http(
         &state,

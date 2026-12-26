@@ -1238,7 +1238,7 @@ impl WasmQuireSession {
     }
 
     /// Activates an already-normalized dictionary from Browser IndexedDB (skipping re-parse only
-    /// when the full metadata and digest match, and verifying the content digest on reload).
+    /// when the full metadata and digest match, and preserving stored `encoding` on reload).
     pub fn load_active_dictionary(
         &mut self,
         info_json: &str,
@@ -1251,25 +1251,8 @@ impl WasmQuireSession {
         {
             return serde_json::to_string(active).map_err(|e| JsValue::from_str(&e.to_string()));
         }
-        let expected_sha = info.sha256.clone();
-        let (loaded, _) = quire_core::spell::admit_and_parse_dictionary(
-            aff_utf8,
-            dic_utf8,
-            &info.id,
-            &info.name,
-            info.language.as_deref(),
-            info.source,
-            info.license,
-        )
-        .map_err(session_err)?;
-        if loaded.info.sha256 != expected_sha {
-            return Err(session_err(quire_core::error::SessionError::InvalidInput(
-                format!(
-                    "stored dictionary '{}' failed integrity check",
-                    loaded.info.id
-                ),
-            )));
-        }
+        let loaded = quire_core::spell::reload_normalized_dictionary(info, aff_utf8, dic_utf8)
+            .map_err(session_err)?;
         let active_json =
             serde_json::to_string(&loaded.info).map_err(|e| JsValue::from_str(&e.to_string()))?;
         self.inner.set_active_dictionary(loaded);

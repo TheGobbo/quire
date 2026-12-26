@@ -7,10 +7,14 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::edit::replace::{ReplaceOptions, SampleWindow, search_text};
-use crate::edit::{ActiveImageCaption, active_image_caption, nodes_in_scope};
+use crate::edit::{
+    ActiveImageCaption, active_image_caption, masked_paired_image_at, nodes_in_scope,
+};
 use crate::error::SessionError;
 use crate::model::{AssetId, Block, ImageSpec, Inline, LiteraryNode, NodeId, Work};
-use crate::policy::{MAX_WORD_OCCURRENCES_PAGE, MAX_WORD_REVIEW_GROUPS_PAGE};
+use crate::policy::{
+    MAX_WORD_OCCURRENCES_PAGE, MAX_WORD_REVIEW_GROUPS_PAGE, MAX_WORD_REVIEW_TOKEN_BYTES,
+};
 
 use super::dict::{LoadedDictionary, canonical_word_key};
 
@@ -360,12 +364,29 @@ fn check_single_part(dict: &LoadedDictionary, part: &str) -> bool {
     dict.check(&lower)
 }
 
+/// Returns a bounded UTF-8 prefix of `s` at most `max_bytes` long (never splitting a scalar).
+fn bounded_token_slice(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// Builds a bounded ±40-character snippet around `(start, end)` in O(1) time without scanning
-/// the rest of the paragraph. Strips internal footnote-barrier sentinel `\u{200B}` if present.
+/// the rest of the paragraph, and caps `matched` at 128 chars. Strips internal `\u{200B}` barriers.
 fn snippet_around(text: &str, start: usize, end: usize) -> (String, String, String) {
     const CONTEXT_CHARS: usize = 40;
+    const MAX_MATCHED_CHARS: usize = 128;
     let before_raw = &text[..start];
-    let matched = text[start..end].replace('\u{200B}', "");
+    let matched_raw = &text[start..end];
+    let matched = match matched_raw.char_indices().nth(MAX_MATCHED_CHARS) {
+        Some((idx, _)) => format!("{}…", matched_raw[..idx].replace('\u{200B}', "")),
+        None => matched_raw.replace('\u{200B}', ""),
+    };
     let after_raw = &text[end..];
 
     let before = match before_raw.char_indices().rev().nth(CONTEXT_CHARS) {
@@ -414,9 +435,13 @@ fn extract_prose_from_inlines(inlines: &[Inline], out: &mut String, footnotes: &
     }
 }
 
+struct NodeRef<'a> {
+    id: NodeId,
+    title: &'a str,
+}
+
 struct ScopedSegment {
-    node_id: NodeId,
-    chapter_title: String,
+    node_idx: usize,
     block_index: Option<usize>,
     text: String,
 }
@@ -424,7 +449,7 @@ struct ScopedSegment {
 #[allow(clippy::too_many_arguments)]
 fn collect_block_prose(
     node_id: NodeId,
-    chapter_title: &str,
+    node_idx: usize,
     top_block_index: usize,
     block: &Block,
     path: &mut Vec<usize>,
@@ -436,8 +461,7 @@ fn collect_block_prose(
     let mut push_seg = |text: String| {
         if !text.trim().is_empty() {
             out.push(ScopedSegment {
-                node_id,
-                chapter_title: chapter_title.to_string(),
+                node_idx,
                 block_index: Some(top_block_index),
                 text,
             });
@@ -455,10 +479,13 @@ fn collect_block_prose(
         }
         Block::BlockQuote(inner) => {
             for (ci, child) in inner.iter().enumerate() {
+                if masked_paired_image_at(node_id, path, inner, ci, image_overrides).is_some() {
+                    continue;
+                }
                 path.push(ci);
                 collect_block_prose(
                     node_id,
-                    chapter_title,
+                    node_idx,
                     top_block_index,
                     child,
                     path,
@@ -521,33 +548,41 @@ fn collect_block_prose(
     }
 }
 
-fn collect_scoped_segments(
-    work: &Work,
+fn collect_scoped_segments<'a>(
+    work: &'a Work,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     scope_node_ids: Option<&[NodeId]>,
     excluded_node_ids: &BTreeSet<NodeId>,
-) -> Result<(Vec<ScopedSegment>, usize), SessionError> {
+) -> Result<(Vec<NodeRef<'a>>, Vec<ScopedSegment>, usize), SessionError> {
     let scoped_nodes = collect_scoped_nodes(work, scope_node_ids, excluded_node_ids)?;
+    let mut node_refs = Vec::with_capacity(scoped_nodes.len());
     let mut segments = Vec::new();
     let mut skipped_code_blocks = 0usize;
     let mut handled_overrides: HashSet<AssetId> = HashSet::new();
     let mut path = Vec::with_capacity(4);
 
     for node in scoped_nodes {
+        let node_idx = node_refs.len();
+        node_refs.push(NodeRef {
+            id: node.id,
+            title: node.title.as_str(),
+        });
         if !node.title.trim().is_empty() {
             segments.push(ScopedSegment {
-                node_id: node.id,
-                chapter_title: node.title.clone(),
+                node_idx,
                 block_index: None,
                 text: node.title.clone(),
             });
         }
         for (bidx, block) in node.blocks.iter().enumerate() {
+            if masked_paired_image_at(node.id, &[], &node.blocks, bidx, image_overrides).is_some() {
+                continue;
+            }
             path.clear();
             path.push(bidx);
             collect_block_prose(
                 node.id,
-                &node.title,
+                node_idx,
                 bidx,
                 block,
                 &mut path,
@@ -559,7 +594,7 @@ fn collect_scoped_segments(
         }
     }
 
-    Ok((segments, skipped_code_blocks))
+    Ok((node_refs, segments, skipped_code_blocks))
 }
 
 #[derive(Debug, Clone)]
@@ -651,12 +686,13 @@ fn scan_segment(
             let abs_start = idx + rel_start;
             let abs_end = abs_start + trimmed.len();
             url_email_masks.push((abs_start, abs_end));
-            let key = canonical_word_key(trimmed);
+            let bounded = bounded_token_slice(trimmed, MAX_WORD_REVIEW_TOKEN_BYTES);
+            let key = canonical_word_key(bounded);
             if opts.include_source_markers && is_url_token(trimmed) && !accepted_keys.contains(&key)
             {
                 hits.push(Hit {
                     key,
-                    word: trimmed.to_string(),
+                    word: bounded.to_string(),
                     category: WordReviewCategory::Artifact,
                     reason: WordReviewReason::SourceMarker,
                     start: abs_start,
@@ -817,17 +853,21 @@ fn scan_segment(
         }
         *total_words_scanned += 1;
 
-        let clean_nfc: String = trimmed.nfc().filter(|&c| c != '\u{00AD}').collect();
+        let clean_nfc: String = bounded_token_slice(trimmed, MAX_WORD_REVIEW_TOKEN_BYTES)
+            .nfc()
+            .filter(|&c| c != '\u{00AD}')
+            .collect();
         let key = canonical_word_key(&clean_nfc);
         if accepted_keys.contains(&key) {
             continue;
         }
+        let word_display = bounded_token_slice(trimmed, MAX_WORD_REVIEW_TOKEN_BYTES);
 
         // Source/ebook markers (`etext`, `pgdp`, `gutenberg`, etc.)
         if opts.include_source_markers && is_source_marker_word(&key) {
             hits.push(Hit {
                 key,
-                word: trimmed.to_string(),
+                word: word_display.to_string(),
                 category: WordReviewCategory::Artifact,
                 reason: WordReviewReason::SourceMarker,
                 start,
@@ -841,7 +881,7 @@ fn scan_segment(
         if opts.include_artifacts && is_mixed_digit_artifact(&clean_nfc) {
             hits.push(Hit {
                 key,
-                word: trimmed.to_string(),
+                word: word_display.to_string(),
                 category: WordReviewCategory::Artifact,
                 reason: WordReviewReason::MixedDigit,
                 start,
@@ -867,7 +907,7 @@ fn scan_segment(
             if !check_with_dictionary(d, &clean_nfc) {
                 hits.push(Hit {
                     key,
-                    word: trimmed.to_string(),
+                    word: word_display.to_string(),
                     category: WordReviewCategory::UnknownWord,
                     reason: WordReviewReason::UnknownWord,
                     start,
@@ -977,13 +1017,112 @@ impl GroupAccum {
     }
 }
 
+/// Checks whether any `Block::Preformatted` inside the caller's scope contains a whole-word
+/// case-insensitive match for `needle`, ensuring `whole_word_replaceable` never silently targets
+/// code blocks that Review Words intentionally skipped.
+fn text_has_editor_whole_word_match(haystack: &str, needle_folded: &[char]) -> bool {
+    if needle_folded.is_empty() || haystack.is_empty() {
+        return false;
+    }
+    let chars: Vec<char> = haystack.chars().collect();
+    let mut folded: Vec<char> = Vec::with_capacity(chars.len());
+    let mut orig_idx: Vec<usize> = Vec::with_capacity(chars.len());
+    let mut is_start: Vec<bool> = Vec::with_capacity(chars.len());
+    for (ci, &ch) in chars.iter().enumerate() {
+        for (j, fc) in editor_search_lowercase(ch).enumerate() {
+            folded.push(fc);
+            orig_idx.push(ci);
+            is_start.push(j == 0);
+        }
+    }
+    if folded.len() < needle_folded.len() {
+        return false;
+    }
+    let nlen = needle_folded.len();
+    for i in 0..=folded.len() - nlen {
+        if !is_start[i] {
+            continue;
+        }
+        if i + nlen < folded.len() && !is_start[i + nlen] {
+            continue;
+        }
+        if &folded[i..i + nlen] == needle_folded {
+            let start_c = orig_idx[i];
+            let end_c = orig_idx[i + nlen - 1] + 1;
+            let before = start_c.checked_sub(1).map(|k| chars[k]);
+            let after = chars.get(end_c).copied();
+            let first = chars[start_c];
+            let last = chars[end_c - 1];
+            let joins = |edge: char, next: Option<char>| {
+                is_editor_word_char(edge) && next.is_some_and(is_editor_word_char)
+            };
+            if !joins(first, before) && !joins(last, after) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn preformatted_blocks_match(
+    work: &Work,
+    scope_node_ids: Option<&[NodeId]>,
+    needle_folded: &[char],
+) -> bool {
+    let allow: Option<HashSet<NodeId>> = nodes_in_scope(work, scope_node_ids, false)
+        .ok()
+        .flatten()
+        .map(|ids| ids.into_iter().collect());
+    fn walk_blocks(blocks: &[Block], needle_folded: &[char]) -> bool {
+        for block in blocks {
+            match block {
+                Block::Preformatted { content, .. } => {
+                    let mut text = String::new();
+                    let mut notes = Vec::new();
+                    extract_prose_from_inlines(content, &mut text, &mut notes);
+                    if text_has_editor_whole_word_match(&text, needle_folded)
+                        || notes
+                            .iter()
+                            .any(|n| text_has_editor_whole_word_match(n, needle_folded))
+                    {
+                        return true;
+                    }
+                }
+                Block::BlockQuote(inner) if walk_blocks(inner, needle_folded) => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+    fn walk_nodes(
+        nodes: &[LiteraryNode],
+        allow: Option<&HashSet<NodeId>>,
+        needle: &[char],
+    ) -> bool {
+        for node in nodes {
+            if allow.is_none_or(|set| set.contains(&node.id)) && walk_blocks(&node.blocks, needle) {
+                return true;
+            }
+            if walk_nodes(&node.children, allow, needle) {
+                return true;
+            }
+        }
+        false
+    }
+    walk_nodes(&work.tree, allow.as_ref(), needle_folded)
+}
+
 /// Verifies whether `ReplaceText` with `whole_word: true, case_sensitive: false, include_titles: true`
 /// over the caller's exact `scope_node_ids` matches this group's exact occurrences and nothing else.
+#[allow(clippy::too_many_arguments)]
 fn is_exact_whole_word_replaceable(
     work: &Work,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     scope_node_ids: Option<&[NodeId]>,
     segments: &[ScopedSegment],
+    skipped_code_blocks: usize,
     group: &GroupAccum,
     display_word: &str,
 ) -> bool {
@@ -1014,10 +1153,14 @@ fn is_exact_whole_word_replaceable(
             return false;
         }
     }
+    // Never certify whole-word replacement when any skipped preformatted code block in scope matches.
+    if skipped_code_blocks > 0 && preformatted_blocks_match(work, scope_node_ids, &display_folded) {
+        return false;
+    }
     // Now run the editor's actual literal whole-word search over the exact caller scope.
-    // Because every hit in `group.hits` is already guaranteed to match inside `search_text`,
-    // `rep.matches == group.hits.len()` proves zero missed hits and zero extra hits anywhere
-    // (no extra matches in `etext-based`, `etext's`, preformatted blocks, or excluded chapters).
+    // Because `collect_scoped_segments` shares `masked_paired_image_at` and `active_image_caption`
+    // with `edit::replace`, and preformatted code matches were ruled out above, `rep.matches ==
+    // group.hits.len()` proves zero missed hits and zero extra hits anywhere in scope.
     let search_opts = ReplaceOptions {
         case_sensitive: false,
         whole_word: true,
@@ -1095,7 +1238,7 @@ pub fn review_words(
     state_version: u64,
     options: &WordReviewOptions,
 ) -> Result<WordReviewReport, SessionError> {
-    let (segments, skipped_code_blocks) = collect_scoped_segments(
+    let (node_refs, segments, skipped_code_blocks) = collect_scoped_segments(
         work,
         image_overrides,
         options.scope_node_ids.as_deref(),
@@ -1222,10 +1365,11 @@ pub fn review_words(
             let display_word = g.pick_display_word();
             let first = g.hits[0];
             let first_seg = &segments[first.segment_idx];
+            let first_node = &node_refs[first_seg.node_idx];
             let (before, matched, after) = snippet_around(&first_seg.text, first.start, first.end);
             let sample = WordReviewSample {
-                node_id: first_seg.node_id,
-                chapter_title: first_seg.chapter_title.clone(),
+                node_id: first_node.id,
+                chapter_title: first_node.title.to_string(),
                 block_index: first_seg.block_index,
                 before,
                 matched,
@@ -1236,6 +1380,7 @@ pub fn review_words(
                 image_overrides,
                 options.scope_node_ids.as_deref(),
                 &segments,
+                skipped_code_blocks,
                 &g,
                 &display_word,
             );
@@ -1298,7 +1443,7 @@ pub fn list_word_occurrences(
     limit: usize,
 ) -> Result<WordOccurrencesReport, SessionError> {
     let want_key = canonical_word_key(key);
-    let (segments, _) =
+    let (node_refs, segments, _) =
         collect_scoped_segments(work, image_overrides, scope_node_ids, excluded_node_ids)?;
     let accepted_keys = build_accepted_key_set(accepted_words);
     let mut dummy_words = 0usize;
@@ -1327,10 +1472,11 @@ pub fn list_word_occurrences(
         .into_iter()
         .map(|loc| {
             let seg = &segments[loc.segment_idx];
+            let node_ref = &node_refs[seg.node_idx];
             let (before, matched, after) = snippet_around(&seg.text, loc.start, loc.end);
             WordOccurrenceItem {
-                node_id: seg.node_id,
-                chapter_title: seg.chapter_title.clone(),
+                node_id: node_ref.id,
+                chapter_title: node_ref.title.to_string(),
                 block_index: seg.block_index,
                 before,
                 matched,
