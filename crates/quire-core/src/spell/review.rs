@@ -6,14 +6,15 @@ use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::edit::nodes_in_scope;
+use crate::edit::replace::{ReplaceOptions, SampleWindow, search_text};
+use crate::edit::{ActiveImageCaption, active_image_caption, nodes_in_scope};
 use crate::error::SessionError;
-use crate::model::{Block, Inline, LiteraryNode, NodeId, Work};
+use crate::model::{AssetId, Block, ImageSpec, Inline, LiteraryNode, NodeId, Work};
 use crate::policy::{MAX_WORD_OCCURRENCES_PAGE, MAX_WORD_REVIEW_GROUPS_PAGE};
 
-use super::dict::LoadedDictionary;
+use super::dict::{LoadedDictionary, canonical_word_key};
 
-fn default_true() -> bool {
+pub(crate) fn default_true() -> bool {
     true
 }
 
@@ -108,7 +109,7 @@ pub struct WordReviewSample {
 /// One grouped entry in Review Words (e.g. `Cthulhu · 47 occurrences`).
 /// `key` is the canonical lookup key used for accepting the word or listing its occurrences;
 /// `word` is the representative spelling shown to the binder; `whole_word_replaceable` indicates
-/// whether standard whole-word Find & Replace matches this token cleanly.
+/// whether standard whole-word Find & Replace matches this exact occurrence set cleanly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct WordReviewGroup {
@@ -180,6 +181,15 @@ pub struct WordOccurrencesReport {
     pub items: Vec<WordOccurrenceItem>,
 }
 
+/// Shared category toggles used by both [`review_words`] and [`list_word_occurrences`] so
+/// classification and masking never diverge between grouped counts and occurrence listings.
+#[derive(Debug, Clone, Copy)]
+pub struct SegmentScanOptions {
+    pub include_artifacts: bool,
+    pub include_source_markers: bool,
+    pub include_unknown_words: bool,
+}
+
 /// Ebook/Gutenberg/digital source markers that almost never belong in a printed paper book.
 const SOURCE_MARKER_WORDS: &[&str] = &[
     "etext",
@@ -233,13 +243,13 @@ fn is_roman_numeral(word: &str) -> bool {
     word.len() >= 2
 }
 
-fn is_mixed_digit_artifact(token: &str) -> bool {
-    let has_alpha = token.chars().any(char::is_alphabetic);
-    let has_digit = token.chars().any(|c| c.is_ascii_digit());
+fn is_single_component_mixed_digit_artifact(part: &str) -> bool {
+    let has_alpha = part.chars().any(char::is_alphabetic);
+    let has_digit = part.chars().any(|c| c.is_ascii_digit());
     if !(has_alpha && has_digit) {
         return false;
     }
-    let lower = token.to_ascii_lowercase();
+    let lower: String = part.chars().flat_map(char::to_lowercase).collect();
     if ALPHA_DIGIT_ALLOWLIST.contains(&lower.as_str()) {
         return false;
     }
@@ -250,11 +260,23 @@ fn is_mixed_digit_artifact(token: &str) -> bool {
         if DIGIT_SUFFIX_ALLOWLIST.contains(&rest) {
             return false;
         }
-        // Decades/ordinals with apostrophe (`'90s`) handled by stripping leading apostrophe earlier.
     }
-    // Single letter prefix + pure digits (e.g. `p12`, `v2`, `B52`, `F1`, `M1`)? Keep `1t`, `0f`, `l0ve` flagged!
-    // Only exempt uppercase code + 2+ digits? Better to flag short lowercase OCR traps like `1t`, `l0ve`, `0f`.
     true
+}
+
+/// Checks whether a token contains fused letter+digit OCR errors (`1t`, `l0ve`, `0f`),
+/// evaluating hyphenated components individually so `21st-century` and `A4-sized` pass cleanly.
+fn is_mixed_digit_artifact(token: &str) -> bool {
+    if !token.chars().any(|c| c.is_ascii_digit()) || !token.chars().any(char::is_alphabetic) {
+        return false;
+    }
+    if token.contains('-') {
+        return token
+            .split('-')
+            .filter(|p| !p.is_empty())
+            .any(is_single_component_mixed_digit_artifact);
+    }
+    is_single_component_mixed_digit_artifact(token)
 }
 
 fn is_source_marker_word(lower: &str) -> bool {
@@ -266,37 +288,15 @@ fn is_url_token(slice: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.")
 }
 
-fn is_accepted(token_nfc: &str, accepted: &BTreeSet<String>) -> bool {
-    if accepted.is_empty() {
-        return false;
-    }
-    if accepted.contains(token_nfc) {
-        return true;
-    }
-    let lower: String = token_nfc.chars().flat_map(char::to_lowercase).collect();
-    if accepted.contains(&lower) {
-        return true;
-    }
-    // If the user accepted a Title-Case proper noun (`Cthulhu`), also accept ALL-CAPS (`CTHULHU`).
-    let is_all_caps = token_nfc.chars().any(char::is_alphabetic)
-        && token_nfc
-            .chars()
-            .filter(|c| c.is_alphabetic())
-            .all(char::is_uppercase);
-    if is_all_caps {
-        let mut chars = lower.chars();
-        if let Some(first) = chars.next() {
-            let title: String = first.to_uppercase().chain(chars).collect();
-            if accepted.contains(&title) {
-                return true;
-            }
-        }
-    }
-    false
+fn build_accepted_key_set(accepted_words: &BTreeSet<String>) -> HashSet<String> {
+    accepted_words
+        .iter()
+        .map(|w| canonical_word_key(w))
+        .collect()
 }
 
-/// Checks a single NFC-normalized word against `dict`, handling curly apostrophes (`’` -> `'`),
-/// ALL-CAPS headings, and creative literary hyphenated compounds (`moon-lit`).
+/// Checks a single NFC-normalized (soft-hyphen-free) word against `dict`, handling curly
+/// apostrophes (`’` -> `'`), ALL-CAPS headings, and hyphenated literary compounds (`moon-lit`).
 fn check_with_dictionary(dict: &LoadedDictionary, token_nfc: &str) -> bool {
     if dict.check(token_nfc) {
         return true;
@@ -332,7 +332,7 @@ fn check_with_dictionary(dict: &LoadedDictionary, token_nfc: &str) -> bool {
             }
         }
     }
-    // Hyphenated compound fallback (`pale-faced`, `moon-lit`): valid when every piece is valid.
+    // Hyphenated compound fallback (`pale-faced`, `moon-lit`, `21st-century`): valid when every piece is valid.
     if probe.contains('-') {
         let parts: Vec<&str> = probe.split('-').filter(|p| !p.is_empty()).collect();
         if parts.len() >= 2
@@ -353,39 +353,43 @@ fn check_single_part(dict: &LoadedDictionary, part: &str) -> bool {
     if part.chars().all(|c| c.is_ascii_digit()) {
         return true;
     }
+    if part.chars().any(|c| c.is_ascii_digit()) && !is_single_component_mixed_digit_artifact(part) {
+        return true;
+    }
     let lower: String = part.chars().flat_map(char::to_lowercase).collect();
     dict.check(&lower)
 }
 
+/// Builds a bounded ±40-character snippet around `(start, end)` in O(1) time without scanning
+/// the rest of the paragraph. Strips internal footnote-barrier sentinel `\u{200B}` if present.
 fn snippet_around(text: &str, start: usize, end: usize) -> (String, String, String) {
     const CONTEXT_CHARS: usize = 40;
     let before_raw = &text[..start];
-    let matched = text[start..end].to_string();
+    let matched = text[start..end].replace('\u{200B}', "");
     let after_raw = &text[end..];
 
-    let before_chars: Vec<char> = before_raw.chars().collect();
-    let before = if before_chars.len() > CONTEXT_CHARS {
-        let tail: String = before_chars[before_chars.len() - CONTEXT_CHARS..]
-            .iter()
-            .collect();
-        format!("…{tail}")
-    } else {
-        before_raw.to_string()
+    let before = match before_raw.char_indices().rev().nth(CONTEXT_CHARS) {
+        Some((idx, _)) => {
+            // Take the exact last CONTEXT_CHARS chars (one char after the CONTEXT_CHARS-th from end).
+            let mut it = before_raw[idx..].char_indices();
+            let _ = it.next();
+            let tail_start = it.next().map(|(rel, _)| idx + rel).unwrap_or(start);
+            format!("…{}", before_raw[tail_start..].replace('\u{200B}', ""))
+        }
+        None => before_raw.replace('\u{200B}', ""),
     };
 
-    let after_chars: Vec<char> = after_raw.chars().collect();
-    let after = if after_chars.len() > CONTEXT_CHARS {
-        let head: String = after_chars[..CONTEXT_CHARS].iter().collect();
-        format!("{head}…")
-    } else {
-        after_raw.to_string()
+    let after = match after_raw.char_indices().nth(CONTEXT_CHARS) {
+        Some((idx, _)) => format!("{}…", after_raw[..idx].replace('\u{200B}', "")),
+        None => after_raw.replace('\u{200B}', ""),
     };
 
     (before, matched, after)
 }
 
-/// Extracts plain prose text from inline AST, skipping `Inline::Code` and ruby `<rt>` readings
-/// (keeping base `<rb>` text), and collecting footnote text into `extra_segments`.
+/// Extracts plain prose text from inline AST, keeping ruby `<rb>` base text and separating
+/// inline footnotes onto their own segments while leaving a non-word boundary in the host text
+/// (matching `edit::run_plan`'s `NOTE_MARK` separation so adjacent tokens never glue together).
 fn extract_prose_from_inlines(inlines: &[Inline], out: &mut String, footnotes: &mut Vec<String>) {
     for inline in inlines {
         match inline {
@@ -396,6 +400,10 @@ fn extract_prose_from_inlines(inlines: &[Inline], out: &mut String, footnotes: &
             Inline::Ruby { base, .. } => out.push_str(base),
             Inline::LineBreak => out.push(' '),
             Inline::Footnote(note_inlines) => {
+                // Separate surrounding text without introducing a false `- ` broken-hyphen match.
+                if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                    out.push('\u{200B}');
+                }
                 let mut note = String::new();
                 extract_prose_from_inlines(note_inlines, &mut note, footnotes);
                 if !note.trim().is_empty() {
@@ -406,24 +414,60 @@ fn extract_prose_from_inlines(inlines: &[Inline], out: &mut String, footnotes: &
     }
 }
 
+struct ScopedSegment {
+    node_id: NodeId,
+    chapter_title: String,
+    block_index: Option<usize>,
+    text: String,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn collect_block_prose(
+    node_id: NodeId,
+    chapter_title: &str,
+    top_block_index: usize,
     block: &Block,
-    out_segments: &mut Vec<String>,
+    path: &mut Vec<usize>,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    handled_overrides: &mut HashSet<AssetId>,
+    out: &mut Vec<ScopedSegment>,
     skipped_code_blocks: &mut usize,
 ) {
+    let mut push_seg = |text: String| {
+        if !text.trim().is_empty() {
+            out.push(ScopedSegment {
+                node_id,
+                chapter_title: chapter_title.to_string(),
+                block_index: Some(top_block_index),
+                text,
+            });
+        }
+    };
     match block {
         Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
             let mut text = String::new();
             let mut notes = Vec::new();
             extract_prose_from_inlines(content, &mut text, &mut notes);
-            if !text.trim().is_empty() {
-                out_segments.push(text);
+            push_seg(text);
+            for note in notes {
+                push_seg(note);
             }
-            out_segments.extend(notes);
         }
         Block::BlockQuote(inner) => {
-            for child in inner {
-                collect_block_prose(child, out_segments, skipped_code_blocks);
+            for (ci, child) in inner.iter().enumerate() {
+                path.push(ci);
+                collect_block_prose(
+                    node_id,
+                    chapter_title,
+                    top_block_index,
+                    child,
+                    path,
+                    image_overrides,
+                    handled_overrides,
+                    out,
+                    skipped_code_blocks,
+                );
+                path.pop();
             }
         }
         Block::List { items, .. } => {
@@ -431,10 +475,10 @@ fn collect_block_prose(
                 let mut text = String::new();
                 let mut notes = Vec::new();
                 extract_prose_from_inlines(item, &mut text, &mut notes);
-                if !text.trim().is_empty() {
-                    out_segments.push(text);
+                push_seg(text);
+                for note in notes {
+                    push_seg(note);
                 }
-                out_segments.extend(notes);
             }
         }
         Block::Table { headers, rows } => {
@@ -442,25 +486,80 @@ fn collect_block_prose(
                 let mut text = String::new();
                 let mut notes = Vec::new();
                 extract_prose_from_inlines(cell, &mut text, &mut notes);
-                if !text.trim().is_empty() {
-                    out_segments.push(text);
+                push_seg(text);
+                for note in notes {
+                    push_seg(note);
                 }
-                out_segments.extend(notes);
             }
         }
         Block::Image {
-            caption: Some(caption),
-            ..
+            asset_id, caption, ..
         } => {
-            if !caption.trim().is_empty() {
-                out_segments.push(caption.clone());
+            let occ_key = ImageSpec::occurrence_key_path(node_id, path);
+            let active = active_image_caption(
+                asset_id,
+                &occ_key,
+                caption.as_deref(),
+                image_overrides,
+                handled_overrides,
+            );
+            match active {
+                ActiveImageCaption::OccurrenceOverride(text) | ActiveImageCaption::Source(text) => {
+                    push_seg(text.to_string());
+                }
+                ActiveImageCaption::Override(text) => {
+                    handled_overrides.insert(asset_id.clone());
+                    push_seg(text.to_string());
+                }
+                ActiveImageCaption::Hidden | ActiveImageCaption::None => {}
             }
         }
         Block::Preformatted { .. } => {
             *skipped_code_blocks += 1;
         }
-        Block::Image { caption: None, .. } | Block::SceneBreak => {}
+        Block::SceneBreak => {}
     }
+}
+
+fn collect_scoped_segments(
+    work: &Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    scope_node_ids: Option<&[NodeId]>,
+    excluded_node_ids: &BTreeSet<NodeId>,
+) -> Result<(Vec<ScopedSegment>, usize), SessionError> {
+    let scoped_nodes = collect_scoped_nodes(work, scope_node_ids, excluded_node_ids)?;
+    let mut segments = Vec::new();
+    let mut skipped_code_blocks = 0usize;
+    let mut handled_overrides: HashSet<AssetId> = HashSet::new();
+    let mut path = Vec::with_capacity(4);
+
+    for node in scoped_nodes {
+        if !node.title.trim().is_empty() {
+            segments.push(ScopedSegment {
+                node_id: node.id,
+                chapter_title: node.title.clone(),
+                block_index: None,
+                text: node.title.clone(),
+            });
+        }
+        for (bidx, block) in node.blocks.iter().enumerate() {
+            path.clear();
+            path.push(bidx);
+            collect_block_prose(
+                node.id,
+                &node.title,
+                bidx,
+                block,
+                &mut path,
+                image_overrides,
+                &mut handled_overrides,
+                &mut segments,
+                &mut skipped_code_blocks,
+            );
+        }
+    }
+
+    Ok((segments, skipped_code_blocks))
 }
 
 #[derive(Debug, Clone)]
@@ -469,27 +568,60 @@ struct Hit {
     word: String,
     category: WordReviewCategory,
     reason: WordReviewReason,
-    whole_word_replaceable: bool,
     start: usize,
     end: usize,
     auto_suggestion: Option<String>,
 }
 
+/// Coalesces a possibly unsorted list of half-open byte ranges into sorted disjoint ranges
+/// so ordered cursor queries run in O(1) amortized time.
+fn coalesce_ranges(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    if ranges.len() <= 1 {
+        return ranges;
+    }
+    ranges.sort_unstable_by_key(|&(s, e)| (s, e));
+    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (s, e) in ranges {
+        if let Some(last) = out.last_mut()
+            && s <= last.1
+        {
+            if e > last.1 {
+                last.1 = e;
+            }
+            continue;
+        }
+        out.push((s, e));
+    }
+    out
+}
+
+/// Advances `cursor` in O(1) amortized time over sorted disjoint `ranges` to test whether
+/// `[start, end)` overlaps any masked range.
+fn overlaps_ordered(
+    start: usize,
+    end: usize,
+    ranges: &[(usize, usize)],
+    cursor: &mut usize,
+) -> bool {
+    while *cursor < ranges.len() && ranges[*cursor].1 <= start {
+        *cursor += 1;
+    }
+    *cursor < ranges.len() && ranges[*cursor].0 < end
+}
+
 /// Scans one prose string for URLs/source markers, broken hyphens, mixed-digit OCR artifacts,
-/// and dictionary-unknown words, avoiding overlapping double-reports.
+/// and dictionary-unknown words in strictly linear O(N) time.
 fn scan_segment(
     text: &str,
     dict: Option<&LoadedDictionary>,
-    accepted: &BTreeSet<String>,
-    include_artifacts: bool,
-    include_source_markers: bool,
-    include_unknown_words: bool,
+    accepted_keys: &HashSet<String>,
+    opts: SegmentScanOptions,
     total_words_scanned: &mut usize,
 ) -> Vec<Hit> {
     let mut hits = Vec::new();
-    let mut masked: Vec<(usize, usize)> = Vec::new();
+    let mut url_email_masks: Vec<(usize, usize)> = Vec::new();
 
-    // 1. Detect bare URLs and email addresses so they never spam unknown-word fragments.
+    // 1. Detect bare URLs and email addresses in strictly increasing byte order.
     let mut idx = 0;
     while idx < text.len() {
         let rest = &text[idx..];
@@ -498,21 +630,35 @@ fn scan_segment(
         let trimmed = chunk.trim_matches(|c: char| {
             matches!(
                 c,
-                '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | '“' | '”' | '.' | ',' | ';' | ':'
+                '(' | ')'
+                    | '['
+                    | ']'
+                    | '<'
+                    | '>'
+                    | '"'
+                    | '\''
+                    | '“'
+                    | '”'
+                    | '.'
+                    | ','
+                    | ';'
+                    | ':'
+                    | '\u{200B}'
             )
         });
         if !trimmed.is_empty() && (is_url_token(trimmed) || is_email_like(trimmed)) {
             let rel_start = chunk.find(trimmed).unwrap_or(0);
             let abs_start = idx + rel_start;
             let abs_end = abs_start + trimmed.len();
-            masked.push((abs_start, abs_end));
-            if include_source_markers && is_url_token(trimmed) && !is_accepted(trimmed, accepted) {
+            url_email_masks.push((abs_start, abs_end));
+            let key = canonical_word_key(trimmed);
+            if opts.include_source_markers && is_url_token(trimmed) && !accepted_keys.contains(&key)
+            {
                 hits.push(Hit {
-                    key: trimmed.to_ascii_lowercase(),
+                    key,
                     word: trimmed.to_string(),
                     category: WordReviewCategory::Artifact,
                     reason: WordReviewReason::SourceMarker,
-                    whole_word_replaceable: false,
                     start: abs_start,
                     end: abs_end,
                     auto_suggestion: None,
@@ -530,11 +676,10 @@ fn scan_segment(
         }
     }
 
-    let is_masked =
-        |s: usize, e: usize, ranges: &[(usize, usize)]| ranges.iter().any(|&(a, b)| s < b && e > a);
-
-    // 2. Broken hyphenated line-wraps (`para- graph`).
-    if include_artifacts {
+    // 2. Broken hyphenated line-wraps (`para- graph`), using an ordered cursor over URL masks.
+    let mut broken_masks: Vec<(usize, usize)> = Vec::new();
+    if opts.include_artifacts {
+        let mut url_cursor = 0usize;
         for (dash_idx, _) in text.match_indices("- ") {
             if dash_idx == 0 || dash_idx + 2 >= text.len() {
                 continue;
@@ -557,7 +702,6 @@ fn scan_segment(
             }
             let start = dash_idx - left_len;
             let end = dash_idx + 2 + right_len;
-            // Ensure whole word boundaries on both ends.
             let left_char_before = text[..start].chars().next_back();
             let right_char_after = text[end..].chars().next();
             if left_char_before.is_some_and(|c| c.is_alphanumeric() || c == '-')
@@ -565,7 +709,7 @@ fn scan_segment(
             {
                 continue;
             }
-            if is_masked(start, end, &masked) {
+            if overlaps_ordered(start, end, &url_email_masks, &mut url_cursor) {
                 continue;
             }
             let left_word = &text[start..dash_idx];
@@ -578,8 +722,9 @@ fn scan_segment(
                 continue;
             }
             let matched = &text[start..end];
-            if is_accepted(matched, accepted) {
-                masked.push((start, end));
+            let key = canonical_word_key(matched);
+            if accepted_keys.contains(&key) {
+                broken_masks.push((start, end));
                 continue;
             }
             let joined = format!("{left_word}{right_word}");
@@ -595,9 +740,6 @@ fn scan_segment(
             } else {
                 Some(joined)
             };
-            // Only flag when either no dictionary is loaded OR the joined/hyphenated word is valid
-            // OR one of the fragments is NOT a valid standalone word (avoids flagging intentional
-            // compound lists like `twenty- five`? Wait: `twenty- five` IS a broken hyphen!).
             let left_nfc: String = left_word.nfc().collect();
             let right_nfc: String = right_word.nfc().collect();
             let suspicious = match dict {
@@ -609,14 +751,12 @@ fn scan_segment(
                 }
             };
             if suspicious {
-                masked.push((start, end));
-                let key: String = matched.nfc().flat_map(char::to_lowercase).collect();
+                broken_masks.push((start, end));
                 hits.push(Hit {
                     key,
                     word: matched.to_string(),
                     category: WordReviewCategory::Artifact,
                     reason: WordReviewReason::BrokenHyphen,
-                    whole_word_replaceable: false,
                     start,
                     end,
                     auto_suggestion,
@@ -625,20 +765,31 @@ fn scan_segment(
         }
     }
 
-    // 3. Collect Unicode words, joining internal hyphens (`well-known`, `fazê-lo`).
+    let all_masks = if broken_masks.is_empty() {
+        url_email_masks
+    } else if url_email_masks.is_empty() {
+        coalesce_ranges(broken_masks)
+    } else {
+        url_email_masks.extend(broken_masks);
+        coalesce_ranges(url_email_masks)
+    };
+
+    // 3. Collect Unicode words in O(N), joining internal hyphens (`well-known`, `fazê-lo`,
+    //    `21st-century`) and discretionary soft hyphens (`e\u{00AD}text`), using an ordered mask cursor.
     let raw_words: Vec<(usize, &str)> = text.unicode_word_indices().collect();
+    let mut mask_cursor = 0usize;
     let mut i = 0;
     while i < raw_words.len() {
         let (mut start, mut slice) = raw_words[i];
         let mut end = start + slice.len();
-        // Join adjacent word tokens connected by a single ASCII hyphen `-` with no whitespace.
         while i + 1 < raw_words.len() {
             let (next_start, next_slice) = raw_words[i + 1];
-            if next_start == end + 1
-                && text.as_bytes().get(end) == Some(&b'-')
-                && slice.chars().any(char::is_alphabetic)
-                && next_slice.chars().any(char::is_alphabetic)
-            {
+            let gap = &text[end..next_start];
+            let joins_hyphen = gap == "-"
+                && slice.chars().any(char::is_alphanumeric)
+                && next_slice.chars().any(char::is_alphanumeric);
+            let joins_soft_hyphen = !gap.is_empty() && gap.chars().all(|c| c == '\u{00AD}');
+            if joins_hyphen || joins_soft_hyphen {
                 end = next_start + next_slice.len();
                 slice = &text[start..end];
                 i += 1;
@@ -648,8 +799,9 @@ fn scan_segment(
         }
         i += 1;
 
-        // Trim leading/trailing apostrophes/hyphens/underscores.
-        let trimmed = slice.trim_matches(|c: char| matches!(c, '\'' | '\u{2019}' | '-' | '_'));
+        let trimmed = slice.trim_matches(|c: char| {
+            matches!(c, '\'' | '\u{2019}' | '-' | '_' | '\u{00AD}' | '\u{200B}')
+        });
         if trimmed.is_empty() {
             continue;
         }
@@ -657,7 +809,7 @@ fn scan_segment(
         start += rel;
         end = start + trimmed.len();
 
-        if is_masked(start, end, &masked) {
+        if overlaps_ordered(start, end, &all_masks, &mut mask_cursor) {
             continue;
         }
         if !trimmed.chars().any(char::is_alphabetic) {
@@ -665,21 +817,19 @@ fn scan_segment(
         }
         *total_words_scanned += 1;
 
-        let nfc: String = trimmed.nfc().collect();
-        if is_accepted(&nfc, accepted) {
+        let clean_nfc: String = trimmed.nfc().filter(|&c| c != '\u{00AD}').collect();
+        let key = canonical_word_key(&clean_nfc);
+        if accepted_keys.contains(&key) {
             continue;
         }
 
-        let lower: String = nfc.chars().flat_map(char::to_lowercase).collect();
-
         // Source/ebook markers (`etext`, `pgdp`, `gutenberg`, etc.)
-        if include_source_markers && is_source_marker_word(&lower) {
+        if opts.include_source_markers && is_source_marker_word(&key) {
             hits.push(Hit {
-                key: lower,
+                key,
                 word: trimmed.to_string(),
                 category: WordReviewCategory::Artifact,
                 reason: WordReviewReason::SourceMarker,
-                whole_word_replaceable: true,
                 start,
                 end,
                 auto_suggestion: None,
@@ -687,14 +837,13 @@ fn scan_segment(
             continue;
         }
 
-        // Mixed-digit OCR artifacts (`1t`, `l0ve`, `0f`)
-        if include_artifacts && is_mixed_digit_artifact(&nfc) {
+        // Mixed-digit OCR artifacts (`1t`, `l0ve`, `0f`, `l0ve-story`), excluding `21st-century`.
+        if opts.include_artifacts && is_mixed_digit_artifact(&clean_nfc) {
             hits.push(Hit {
-                key: lower,
+                key,
                 word: trimmed.to_string(),
                 category: WordReviewCategory::Artifact,
                 reason: WordReviewReason::MixedDigit,
-                whole_word_replaceable: true,
                 start,
                 end,
                 auto_suggestion: None,
@@ -703,21 +852,24 @@ fn scan_segment(
         }
 
         // Hunspell unknown words
-        if include_unknown_words && let Some(d) = dict {
-            if nfc.chars().count() < 2 || is_roman_numeral(&nfc) {
+        if opts.include_unknown_words
+            && let Some(d) = dict
+        {
+            if clean_nfc.chars().count() < 2 || is_roman_numeral(&clean_nfc) {
                 continue;
             }
-            if nfc.chars().any(|c| c.is_ascii_digit()) {
-                // Allowlisted numeric codes (`20mm`, `1st`, `A4`) should not fall through as typos.
-                continue;
+            if clean_nfc.chars().any(|c| c.is_ascii_digit()) {
+                // Allowlisted numeric codes (`20mm`, `1st`, `A4`, `21st-century`).
+                if !clean_nfc.contains('-') {
+                    continue;
+                }
             }
-            if !check_with_dictionary(d, &nfc) {
+            if !check_with_dictionary(d, &clean_nfc) {
                 hits.push(Hit {
-                    key: lower,
+                    key,
                     word: trimmed.to_string(),
                     category: WordReviewCategory::UnknownWord,
                     reason: WordReviewReason::UnknownWord,
-                    whole_word_replaceable: true,
                     start,
                     end,
                     auto_suggestion: None,
@@ -740,16 +892,41 @@ fn is_email_like(s: &str) -> bool {
     }
 }
 
-struct GroupAccum {
-    key: String,
-    reason: WordReviewReason,
-    category: WordReviewCategory,
-    count: usize,
-    all_capitalized: bool,
-    display_word: String,
-    sample: WordReviewSample,
-    whole_word_replaceable: bool,
-    auto_suggestion: Option<String>,
+/// Mirrors `edit::finder::is_word_char` / `on_word_edges` / `search_lowercase` to verify that
+/// every occurrence in a group is matched identically by literal whole-word `ReplaceText`.
+fn is_editor_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn on_editor_word_edges(seg: &str, start: usize, end: usize) -> bool {
+    let slice = &seg[start..end];
+    let (Some(first), Some(last)) = (slice.chars().next(), slice.chars().next_back()) else {
+        return false;
+    };
+    let before = seg[..start].chars().next_back();
+    let after = seg[end..].chars().next();
+    let joins = |edge: char, next: Option<char>| {
+        is_editor_word_char(edge) && next.is_some_and(is_editor_word_char)
+    };
+    !joins(first, before) && !joins(last, after)
+}
+
+fn editor_search_lowercase(ch: char) -> std::char::ToLowercase {
+    let ch = if ch == 'ς' { 'σ' } else { ch };
+    ch.to_lowercase()
+}
+
+fn is_all_caps_word(s: &str) -> bool {
+    let mut has_alpha = false;
+    for c in s.chars() {
+        if c.is_alphabetic() {
+            has_alpha = true;
+            if !c.is_uppercase() {
+                return false;
+            }
+        }
+    }
+    has_alpha
 }
 
 fn starts_uppercase(s: &str) -> bool {
@@ -758,22 +935,107 @@ fn starts_uppercase(s: &str) -> bool {
         .is_some_and(char::is_uppercase)
 }
 
-fn collect_node_segments(
-    node: &LiteraryNode,
-    skipped_code_blocks: &mut usize,
-) -> Vec<(Option<usize>, String)> {
-    let mut out = Vec::new();
-    if !node.title.trim().is_empty() {
-        out.push((None, node.title.clone()));
+#[derive(Clone, Copy)]
+struct HitLoc {
+    segment_idx: usize,
+    start: usize,
+    end: usize,
+}
+
+struct GroupAccum {
+    key: String,
+    reason: WordReviewReason,
+    category: WordReviewCategory,
+    all_capitalized: bool,
+    variants: HashMap<String, usize>,
+    hits: Vec<HitLoc>,
+    auto_suggestion: Option<String>,
+}
+
+impl GroupAccum {
+    /// Picks a deterministic, encounter-order-independent display spelling:
+    /// prefers mixed/lowercase over ALL-CAPS (when any non-all-caps form appeared),
+    /// then prefers lowercase over capitalized, then highest frequency, then lexicographic order.
+    fn pick_display_word(&self) -> String {
+        let mut best: Option<(&str, usize, bool, bool)> = None;
+        for (variant, &count) in &self.variants {
+            let all_caps = is_all_caps_word(variant);
+            let cap = starts_uppercase(variant);
+            let better = match best {
+                None => true,
+                Some((b_var, b_cnt, b_all_caps, b_cap)) => {
+                    (all_caps, cap, usize::MAX - count, variant.as_str())
+                        < (b_all_caps, b_cap, usize::MAX - b_cnt, b_var)
+                }
+            };
+            if better {
+                best = Some((variant.as_str(), count, all_caps, cap));
+            }
+        }
+        best.map(|(v, _, _, _)| v.to_string())
+            .unwrap_or_else(|| self.key.clone())
     }
-    for (bidx, block) in node.blocks.iter().enumerate() {
-        let mut segs = Vec::new();
-        collect_block_prose(block, &mut segs, skipped_code_blocks);
-        for seg in segs {
-            out.push((Some(bidx), seg));
+}
+
+/// Verifies whether `ReplaceText` with `whole_word: true, case_sensitive: false, include_titles: true`
+/// over the caller's exact `scope_node_ids` matches this group's exact occurrences and nothing else.
+fn is_exact_whole_word_replaceable(
+    work: &Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    scope_node_ids: Option<&[NodeId]>,
+    segments: &[ScopedSegment],
+    group: &GroupAccum,
+    display_word: &str,
+) -> bool {
+    if group.reason == WordReviewReason::BrokenHyphen
+        || display_word.is_empty()
+        || is_url_token(display_word)
+        || display_word.contains('\u{00AD}')
+    {
+        return false;
+    }
+    // Every occurrence in this group must be matched by literal case-insensitive whole-word search
+    // inside its segment (rejecting `_etext_`, NFD vs NFC, soft hyphens, mixed straight/curly `'`).
+    let display_folded: Vec<char> = display_word
+        .chars()
+        .flat_map(editor_search_lowercase)
+        .collect();
+    for loc in &group.hits {
+        let seg = &segments[loc.segment_idx].text;
+        let raw = &seg[loc.start..loc.end];
+        if raw.contains('\u{00AD}') || !on_editor_word_edges(seg, loc.start, loc.end) {
+            return false;
+        }
+        if !raw
+            .chars()
+            .flat_map(editor_search_lowercase)
+            .eq(display_folded.iter().copied())
+        {
+            return false;
         }
     }
-    out
+    // Now run the editor's actual literal whole-word search over the exact caller scope.
+    // Because every hit in `group.hits` is already guaranteed to match inside `search_text`,
+    // `rep.matches == group.hits.len()` proves zero missed hits and zero extra hits anywhere
+    // (no extra matches in `etext-based`, `etext's`, preformatted blocks, or excluded chapters).
+    let search_opts = ReplaceOptions {
+        case_sensitive: false,
+        whole_word: true,
+        regex: false,
+        include_titles: true,
+        samples: SampleWindow {
+            limit: 0,
+            ..Default::default()
+        },
+        caption_placements: false,
+        own_only: false,
+        skip: None,
+        only: None,
+    };
+    matches!(
+        search_text(work, image_overrides, scope_node_ids, display_word, &search_opts),
+        Ok(rep) if rep.matches == group.hits.len()
+    )
 }
 
 fn collect_scoped_nodes<'a>(
@@ -825,6 +1087,7 @@ fn collect_scoped_nodes<'a>(
 #[allow(clippy::too_many_arguments)]
 pub fn review_words(
     work: &Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
     excluded_node_ids: &BTreeSet<NodeId>,
     accepted_words: &BTreeSet<String>,
     dict: Option<&LoadedDictionary>,
@@ -832,64 +1095,64 @@ pub fn review_words(
     state_version: u64,
     options: &WordReviewOptions,
 ) -> Result<WordReviewReport, SessionError> {
-    let scoped_nodes =
-        collect_scoped_nodes(work, options.scope_node_ids.as_deref(), excluded_node_ids)?;
+    let (segments, skipped_code_blocks) = collect_scoped_segments(
+        work,
+        image_overrides,
+        options.scope_node_ids.as_deref(),
+        excluded_node_ids,
+    )?;
+    let accepted_keys = build_accepted_key_set(accepted_words);
+    let scan_opts = SegmentScanOptions {
+        include_artifacts: options.include_artifacts,
+        include_source_markers: options.include_source_markers,
+        include_unknown_words: options.include_unknown_words,
+    };
+
     let mut total_words_scanned = 0usize;
-    let mut skipped_code_blocks = 0usize;
     let mut groups: HashMap<(WordReviewReason, String), GroupAccum> = HashMap::new();
 
-    for node in scoped_nodes {
-        let segments = collect_node_segments(node, &mut skipped_code_blocks);
-        for (block_index, text) in segments {
-            let hits = scan_segment(
-                &text,
-                dict,
-                accepted_words,
-                options.include_artifacts,
-                options.include_source_markers,
-                options.include_unknown_words,
-                &mut total_words_scanned,
-            );
-            for hit in hits {
-                let gkey = (hit.reason, hit.key.clone());
-                match groups.get_mut(&gkey) {
-                    Some(acc) => {
-                        acc.count += 1;
-                        if !starts_uppercase(&hit.word) {
-                            acc.all_capitalized = false;
-                            // Prefer lowercase representative when the word appears mid-sentence.
-                            if starts_uppercase(&acc.display_word) {
-                                acc.display_word = hit.word;
-                            }
-                        }
-                        if acc.auto_suggestion.is_none() {
-                            acc.auto_suggestion = hit.auto_suggestion;
-                        }
+    for (segment_idx, seg) in segments.iter().enumerate() {
+        let hits = scan_segment(
+            &seg.text,
+            dict,
+            &accepted_keys,
+            scan_opts,
+            &mut total_words_scanned,
+        );
+        for hit in hits {
+            let gkey = (hit.reason, hit.key.clone());
+            let loc = HitLoc {
+                segment_idx,
+                start: hit.start,
+                end: hit.end,
+            };
+            match groups.get_mut(&gkey) {
+                Some(acc) => {
+                    acc.hits.push(loc);
+                    if !starts_uppercase(&hit.word) {
+                        acc.all_capitalized = false;
                     }
-                    None => {
-                        let (before, matched, after) = snippet_around(&text, hit.start, hit.end);
-                        groups.insert(
-                            gkey,
-                            GroupAccum {
-                                key: hit.key,
-                                reason: hit.reason,
-                                category: hit.category,
-                                count: 1,
-                                all_capitalized: starts_uppercase(&hit.word),
-                                display_word: hit.word,
-                                sample: WordReviewSample {
-                                    node_id: node.id,
-                                    chapter_title: node.title.clone(),
-                                    block_index,
-                                    before,
-                                    matched,
-                                    after,
-                                },
-                                whole_word_replaceable: hit.whole_word_replaceable,
-                                auto_suggestion: hit.auto_suggestion,
-                            },
-                        );
+                    *acc.variants.entry(hit.word).or_insert(0) += 1;
+                    if acc.auto_suggestion.is_none() {
+                        acc.auto_suggestion = hit.auto_suggestion;
                     }
+                }
+                None => {
+                    let mut variants = HashMap::with_capacity(2);
+                    let cap = starts_uppercase(&hit.word);
+                    variants.insert(hit.word, 1);
+                    groups.insert(
+                        gkey,
+                        GroupAccum {
+                            key: hit.key,
+                            reason: hit.reason,
+                            category: hit.category,
+                            all_capitalized: cap,
+                            variants,
+                            hits: vec![loc],
+                            auto_suggestion: hit.auto_suggestion,
+                        },
+                    );
                 }
             }
         }
@@ -900,18 +1163,16 @@ pub fn review_words(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| s.nfc().flat_map(char::to_lowercase).collect::<String>());
+        .map(canonical_word_key);
 
     let mut all_groups: Vec<GroupAccum> = groups
         .into_values()
         .filter(|g| {
             filter_lower.as_ref().is_none_or(|q| {
                 g.key.contains(q.as_str())
-                    || g.display_word
-                        .nfc()
-                        .flat_map(char::to_lowercase)
-                        .collect::<String>()
-                        .contains(q.as_str())
+                    || g.variants
+                        .keys()
+                        .any(|v| canonical_word_key(v).contains(q.as_str()))
             })
         })
         .collect();
@@ -924,21 +1185,22 @@ pub fn review_words(
     // 4: Capitalized / ALL-CAPS unknown words (descending count -> character names to accept once)
     all_groups.sort_by(|a, b| {
         let rank = |g: &GroupAccum| -> (u8, usize) {
+            let count = g.hits.len();
             match g.reason {
                 WordReviewReason::MixedDigit | WordReviewReason::BrokenHyphen => {
-                    (0, usize::MAX - g.count)
+                    (0, usize::MAX - count)
                 }
-                WordReviewReason::SourceMarker => (1, usize::MAX - g.count),
-                WordReviewReason::UnknownWord if !g.all_capitalized && g.count <= 3 => (2, g.count),
-                WordReviewReason::UnknownWord if !g.all_capitalized => (3, usize::MAX - g.count),
-                WordReviewReason::UnknownWord => (4, usize::MAX - g.count),
+                WordReviewReason::SourceMarker => (1, usize::MAX - count),
+                WordReviewReason::UnknownWord if !g.all_capitalized && count <= 3 => (2, count),
+                WordReviewReason::UnknownWord if !g.all_capitalized => (3, usize::MAX - count),
+                WordReviewReason::UnknownWord => (4, usize::MAX - count),
             }
         };
         rank(a).cmp(&rank(b)).then_with(|| a.key.cmp(&b.key))
     });
 
     let total_groups = all_groups.len();
-    let total_occurrences: usize = all_groups.iter().map(|g| g.count).sum();
+    let total_occurrences: usize = all_groups.iter().map(|g| g.hits.len()).sum();
     let artifact_groups = all_groups
         .iter()
         .filter(|g| g.category == WordReviewCategory::Artifact)
@@ -950,33 +1212,50 @@ pub fn review_words(
     let end = (offset + limit).min(total_groups);
     let has_more = end < total_groups;
 
-    // Compute suggestions ONLY for the visible paginated slice so 3,000-chapter scans stay fast.
+    // Snippets, Hunspell suggestions, and `whole_word_replaceable` editor checks run ONLY for
+    // the visible paginated slice so large books stay linear and fast.
     let page_groups = all_groups
         .into_iter()
         .skip(offset)
         .take(end - offset)
         .map(|g| {
+            let display_word = g.pick_display_word();
+            let first = g.hits[0];
+            let first_seg = &segments[first.segment_idx];
+            let (before, matched, after) = snippet_around(&first_seg.text, first.start, first.end);
+            let sample = WordReviewSample {
+                node_id: first_seg.node_id,
+                chapter_title: first_seg.chapter_title.clone(),
+                block_index: first_seg.block_index,
+                before,
+                matched,
+                after,
+            };
+            let whole_word_replaceable = is_exact_whole_word_replaceable(
+                work,
+                image_overrides,
+                options.scope_node_ids.as_deref(),
+                &segments,
+                &g,
+                &display_word,
+            );
             let mut suggestions = Vec::new();
             if let Some(auto) = g.auto_suggestion {
                 suggestions.push(auto);
             } else if g.reason == WordReviewReason::UnknownWord
                 && let Some(d) = dict
             {
-                suggestions = d.suggest(&g.display_word, 5);
+                suggestions = d.suggest(&display_word, 5);
             }
             WordReviewGroup {
-                key: if g.all_capitalized && g.reason == WordReviewReason::UnknownWord {
-                    g.display_word.clone()
-                } else {
-                    g.key
-                },
-                word: g.display_word,
+                key: g.key,
+                word: display_word,
                 category: g.category,
                 reason: g.reason,
-                count: g.count,
+                count: g.hits.len(),
                 suggestions,
-                sample: g.sample,
-                whole_word_replaceable: g.whole_word_replaceable,
+                sample,
+                whole_word_replaceable,
             }
         })
         .collect();
@@ -1001,10 +1280,12 @@ pub fn review_words(
     })
 }
 
-/// Lists paginated occurrences of one specific flagged group key/reason inside `scope_node_ids`.
+/// Lists paginated occurrences of one specific flagged group key/reason inside `scope_node_ids`,
+/// sharing the exact same segment extraction, category toggles, and canonical keys as [`review_words`].
 #[allow(clippy::too_many_arguments)]
 pub fn list_word_occurrences(
     work: &Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
     excluded_node_ids: &BTreeSet<NodeId>,
     accepted_words: &BTreeSet<String>,
     dict: Option<&LoadedDictionary>,
@@ -1012,60 +1293,56 @@ pub fn list_word_occurrences(
     scope_node_ids: Option<&[NodeId]>,
     key: &str,
     reason: WordReviewReason,
+    scan_opts: SegmentScanOptions,
     offset: usize,
     limit: usize,
 ) -> Result<WordOccurrencesReport, SessionError> {
-    let want_key: String = key.trim().nfc().flat_map(char::to_lowercase).collect();
-    let scoped_nodes = collect_scoped_nodes(work, scope_node_ids, excluded_node_ids)?;
+    let want_key = canonical_word_key(key);
+    let (segments, _) =
+        collect_scoped_segments(work, image_overrides, scope_node_ids, excluded_node_ids)?;
+    let accepted_keys = build_accepted_key_set(accepted_words);
     let mut dummy_words = 0usize;
-    let mut dummy_code = 0usize;
     let limit = limit.clamp(1, MAX_WORD_OCCURRENCES_PAGE);
     let mut total = 0usize;
-    let mut items = Vec::new();
-    let mut per_node_seen: BTreeMap<(NodeId, Option<usize>, usize), ()> = BTreeMap::new();
+    let mut page_locs: Vec<HitLoc> = Vec::with_capacity(limit.min(32));
 
-    for node in scoped_nodes {
-        let segments = collect_node_segments(node, &mut dummy_code);
-        for (block_index, text) in segments {
-            let hits = scan_segment(
-                &text,
-                dict,
-                accepted_words,
-                reason == WordReviewReason::MixedDigit || reason == WordReviewReason::BrokenHyphen,
-                reason == WordReviewReason::SourceMarker,
-                reason == WordReviewReason::UnknownWord,
-                &mut dummy_words,
-            );
-            for hit in hits {
-                if hit.reason != reason || hit.key != want_key {
-                    continue;
-                }
-                if per_node_seen
-                    .insert((node.id, block_index, hit.start), ())
-                    .is_some()
-                {
-                    continue;
-                }
-                if total >= offset && items.len() < limit {
-                    let (before, matched, after) = snippet_around(&text, hit.start, hit.end);
-                    items.push(WordOccurrenceItem {
-                        node_id: node.id,
-                        chapter_title: node.title.clone(),
-                        block_index,
-                        before,
-                        matched,
-                        after,
-                    });
-                }
-                total += 1;
+    for (segment_idx, seg) in segments.iter().enumerate() {
+        let hits = scan_segment(&seg.text, dict, &accepted_keys, scan_opts, &mut dummy_words);
+        for hit in hits {
+            if hit.reason != reason || hit.key != want_key {
+                continue;
             }
+            if total >= offset && page_locs.len() < limit {
+                page_locs.push(HitLoc {
+                    segment_idx,
+                    start: hit.start,
+                    end: hit.end,
+                });
+            }
+            total += 1;
         }
     }
+
+    let items = page_locs
+        .into_iter()
+        .map(|loc| {
+            let seg = &segments[loc.segment_idx];
+            let (before, matched, after) = snippet_around(&seg.text, loc.start, loc.end);
+            WordOccurrenceItem {
+                node_id: seg.node_id,
+                chapter_title: seg.chapter_title.clone(),
+                block_index: seg.block_index,
+                before,
+                matched,
+                after,
+            }
+        })
+        .collect::<Vec<_>>();
 
     let has_more = offset + items.len() < total;
     Ok(WordOccurrencesReport {
         state_version,
-        key: key.to_string(),
+        key: want_key,
         reason,
         total,
         offset,

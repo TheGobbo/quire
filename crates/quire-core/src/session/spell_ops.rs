@@ -6,9 +6,11 @@ use serde::{Deserialize, Serialize};
 use crate::error::SessionError;
 use crate::model::{NodeId, SourceKind};
 use crate::policy::MAX_ACCEPTED_WORDS;
+use crate::spell::review::SegmentScanOptions;
 use crate::spell::{
     DictionaryInfo, LoadedDictionary, WordOccurrencesReport, WordReviewOptions, WordReviewReason,
-    WordReviewReport, list_word_occurrences, normalize_accepted_word, review_words,
+    WordReviewReport, canonical_word_key, list_word_occurrences, normalize_accepted_word,
+    review_words,
 };
 
 use super::{AssetDeltaSnapshot, HistoryScope, ProjectSnapshot, QuireSession, TreeSnapshot};
@@ -57,6 +59,7 @@ impl QuireSession {
             .map(str::to_string);
         review_words(
             work,
+            &project.image_overrides,
             &self.exclusions.ids,
             &project.accepted_words,
             self.active_dictionary.as_ref(),
@@ -67,11 +70,13 @@ impl QuireSession {
     }
 
     /// Lists paginated occurrences of one grouped word or artifact in scope.
+    #[allow(clippy::too_many_arguments)]
     pub fn list_word_occurrences(
         &self,
         scope_node_ids: Option<&[NodeId]>,
         key: &str,
         reason: WordReviewReason,
+        scan_opts: SegmentScanOptions,
         offset: usize,
         limit: usize,
     ) -> Result<WordOccurrencesReport, SessionError> {
@@ -82,6 +87,7 @@ impl QuireSession {
         let work = project.work().ok_or(SessionError::NoProject)?;
         list_word_occurrences(
             work,
+            &project.image_overrides,
             &self.exclusions.ids,
             &project.accepted_words,
             self.active_dictionary.as_ref(),
@@ -89,6 +95,7 @@ impl QuireSession {
             scope_node_ids,
             key,
             reason,
+            scan_opts,
             offset,
             limit,
         )
@@ -106,78 +113,76 @@ impl QuireSession {
         })
     }
 
-    /// Adds one or more spellings to this project's accepted-words list (undoable, `.quire` persisted).
+    /// Adds one or more spellings to this project's accepted-words list (undoable, capacity-checked,
+    /// revision-tracked, `.quire` persisted).
     pub fn accept_words(
         &mut self,
         words: &[String],
         expected_state_version: Option<u64>,
     ) -> Result<AcceptedWordsReport, SessionError> {
-        self.check_expected_state_version(expected_state_version)?;
-        let project = self.project()?;
-        if project.source_kind() == SourceKind::Pdf {
-            return Err(SessionError::UnsupportedForPdf("accept_words"));
-        }
-        let mut normalized = Vec::with_capacity(words.len());
-        for raw in words {
-            normalized.push(normalize_accepted_word(raw)?);
-        }
-        let mut next = project.accepted_words.clone();
-        let mut changed = false;
-        for w in normalized {
-            if next.insert(w) {
-                changed = true;
-            }
-        }
-        if next.len() > MAX_ACCEPTED_WORDS {
-            return Err(SessionError::InvalidInput(format!(
-                "accepted words list cannot exceed {MAX_ACCEPTED_WORDS} entries"
-            )));
-        }
-        if changed {
-            let prev_words = project.accepted_words.clone();
-            let snap = ProjectSnapshot {
-                action: "accept_words".into(),
-                scope: HistoryScope::default(),
-                tree: TreeSnapshot::Unchanged,
-                volumes: project.volumes.clone(),
-                image_overrides: project.image_overrides.clone(),
-                work_meta: None,
-                asset_delta: AssetDeltaSnapshot::default(),
-                replaced_asset_ids_delta: Vec::new(),
-                accepted_words: Some(prev_words),
-            };
-            self.project_mut_preserving_work()?.accepted_words = next;
-            self.push_snapshot(snap);
-        }
-        self.list_accepted_words()
+        self.mutate_accepted_words("accept_words", words, true, expected_state_version)
     }
 
-    /// Removes one or more spellings from this project's accepted-words list (undoable).
+    /// Removes one or more spellings from this project's accepted-words list (undoable,
+    /// capacity-checked, revision-tracked).
     pub fn remove_accepted_words(
         &mut self,
         words: &[String],
         expected_state_version: Option<u64>,
     ) -> Result<AcceptedWordsReport, SessionError> {
+        self.mutate_accepted_words(
+            "remove_accepted_words",
+            words,
+            false,
+            expected_state_version,
+        )
+    }
+
+    fn mutate_accepted_words(
+        &mut self,
+        action: &'static str,
+        words: &[String],
+        add: bool,
+        expected_state_version: Option<u64>,
+    ) -> Result<AcceptedWordsReport, SessionError> {
         self.check_expected_state_version(expected_state_version)?;
         let project = self.project()?;
         if project.source_kind() == SourceKind::Pdf {
-            return Err(SessionError::UnsupportedForPdf("remove_accepted_words"));
+            return Err(SessionError::UnsupportedForPdf(action));
         }
         let mut normalized = Vec::with_capacity(words.len());
         for raw in words {
             normalized.push(normalize_accepted_word(raw)?);
         }
+
         let mut next = project.accepted_words.clone();
         let mut changed = false;
-        for w in normalized {
-            if next.remove(&w) {
-                changed = true;
+        if add {
+            let mut existing_keys: std::collections::HashSet<String> =
+                next.iter().map(|w| canonical_word_key(w)).collect();
+            for w in normalized {
+                let k = canonical_word_key(&w);
+                if existing_keys.insert(k) {
+                    next.insert(w);
+                    changed = true;
+                }
             }
+            if next.len() > MAX_ACCEPTED_WORDS {
+                return Err(SessionError::InvalidInput(format!(
+                    "accepted words list cannot exceed {MAX_ACCEPTED_WORDS} entries"
+                )));
+            }
+        } else {
+            let remove_keys: std::collections::HashSet<String> =
+                normalized.iter().map(|w| canonical_word_key(w)).collect();
+            let before_len = next.len();
+            next.retain(|w| !remove_keys.contains(&canonical_word_key(w)));
+            changed = next.len() != before_len;
         }
+
         if changed {
-            let prev_words = project.accepted_words.clone();
             let snap = ProjectSnapshot {
-                action: "remove_accepted_words".into(),
+                action: action.into(),
                 scope: HistoryScope::default(),
                 tree: TreeSnapshot::Unchanged,
                 volumes: project.volumes.clone(),
@@ -185,10 +190,12 @@ impl QuireSession {
                 work_meta: None,
                 asset_delta: AssetDeltaSnapshot::default(),
                 replaced_asset_ids_delta: Vec::new(),
-                accepted_words: Some(prev_words),
+                accepted_words: Some(project.accepted_words.clone()),
             };
+            let edit = self.begin_edit(Some(snap))?;
             self.project_mut_preserving_work()?.accepted_words = next;
-            self.push_snapshot(snap);
+            self.finish_edit(edit, Ok(()))?;
+            self.bump_state_version();
         }
         self.list_accepted_words()
     }

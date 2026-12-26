@@ -8,11 +8,13 @@ use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::error::SessionError;
+use crate::importer::zip_io::{ZipSniffError, preflight_zip_entries};
 use crate::library_rules::is_windows_reserved_name;
 use crate::model::normalize_language_tag;
 use crate::policy::{
     MAX_ACCEPTED_WORD_BYTES, MAX_DICTIONARY_AFF_BYTES, MAX_DICTIONARY_ARCHIVE_BYTES,
     MAX_DICTIONARY_ARCHIVE_ENTRIES, MAX_DICTIONARY_DIC_BYTES, MAX_DICTIONARY_LICENSE_BYTES,
+    MAX_DICTIONARY_META_BYTES, MAX_DICTIONARY_NAME_BYTES, MAX_DICTIONARY_SOURCE_BYTES,
 };
 use crate::sha256::{Sha256Hasher, format_sha256_hex};
 
@@ -117,7 +119,21 @@ pub fn validate_dictionary_id(raw: &str) -> Result<String, SessionError> {
             "dictionary id '{trimmed}' is reserved on Windows"
         )));
     }
-    Ok(trimmed.to_string())
+    // Canonicalize to ASCII lowercase so case-insensitive filesystems (Windows/macOS),
+    // case-sensitive filesystems (Linux), and IndexedDB all share one storage identity.
+    Ok(trimmed.to_ascii_lowercase())
+}
+
+/// Computes the canonical, order-independent lookup key for a reviewed word or accepted spelling
+/// (NFC normalized, soft hyphens stripped, curly apostrophe unified to `'`, Unicode lowercased).
+pub fn canonical_word_key(raw: &str) -> String {
+    let stripped: String = raw
+        .trim()
+        .nfc()
+        .filter(|&c| c != '\u{00AD}')
+        .map(|c| if c == '\u{2019}' { '\'' } else { c })
+        .collect();
+    stripped.chars().flat_map(char::to_lowercase).collect()
 }
 
 /// Validates and normalizes one book-specific accepted spelling for `.quire` persistence.
@@ -141,13 +157,8 @@ pub fn normalize_accepted_word(raw: &str) -> Result<String, SessionError> {
     Ok(nfc)
 }
 
-/// Infers a canonical BCP-47 language tag from a dictionary filename stem such as `en_US`,
-/// `pt-BR`, `de_DE_frami`, `es_ANY`, or `fr-classique`.
-pub fn infer_language_tag_from_stem(stem: &str) -> Option<String> {
-    let base = stem
-        .trim()
-        .trim_end_matches(".aff")
-        .trim_end_matches(".dic");
+fn infer_language_tag_from_segment(seg: &str) -> Option<String> {
+    let base = seg.trim().trim_end_matches(".aff").trim_end_matches(".dic");
     let parts: Vec<&str> = base.split(['_', '-']).filter(|s| !s.is_empty()).collect();
     let first = *parts.first()?;
     if parts.len() >= 2 {
@@ -160,6 +171,20 @@ pub fn infer_language_tag_from_stem(stem: &str) -> Option<String> {
         }
     }
     normalize_language_tag(first)
+}
+
+/// Infers a canonical BCP-47 language tag from a dictionary filename or relative stem such as
+/// `en_US`, `pt-BR`, `de_DE_frami`, `es_ANY`, `fr-classique`, or `en/index`.
+pub fn infer_language_tag_from_stem(stem: &str) -> Option<String> {
+    for seg in stem.rsplit('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        if let Some(tag) = infer_language_tag_from_segment(seg) {
+            return Some(tag);
+        }
+    }
+    None
 }
 
 fn map_hunspell_encoding(declared: &str) -> Option<&'static encoding_rs::Encoding> {
@@ -198,10 +223,15 @@ fn map_hunspell_encoding(declared: &str) -> Option<&'static encoding_rs::Encodin
     encoding_rs::Encoding::for_label(label.as_bytes())
 }
 
-/// Scans the leading header lines of raw `.aff` bytes for a `SET <encoding>` directive.
+/// Scans the leading header lines of raw `.aff` bytes for a `SET <encoding>` directive,
+/// splitting on `\n`, `\r\n`, and standalone `\r` line endings.
 fn detect_declared_encoding(aff_raw: &[u8]) -> Option<String> {
     let body = aff_raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(aff_raw);
-    for line in body.split(|&b| b == b'\n').take(256) {
+    for line in body
+        .split(|&b| b == b'\n' || b == b'\r')
+        .filter(|l| !l.is_empty())
+        .take(256)
+    {
         let trimmed = String::from_utf8_lossy(line);
         let trimmed = trimmed.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -217,10 +247,94 @@ fn detect_declared_encoding(aff_raw: &[u8]) -> Option<String> {
     None
 }
 
+fn detect_declared_flag_mode(aff: &str) -> Option<String> {
+    for line in aff.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        if let (Some(cmd), Some(mode)) = (parts.next(), parts.next())
+            && cmd.eq_ignore_ascii_case("FLAG")
+        {
+            return Some(mode.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+/// Checks whether a legacy 8-bit `FLAG long` dictionary uses non-ASCII characters as flag bytes,
+/// which `spellbook`'s UTF-8 `FlagType::Long` parser would mis-split across multi-byte UTF-8 leads.
+fn has_non_ascii_long_flags(aff: &str, dic: &str) -> bool {
+    const FLAG_DIRECTIVES: &[&str] = &[
+        "PFX",
+        "SFX",
+        "COMPOUNDFLAG",
+        "COMPOUNDBEGIN",
+        "COMPOUNDMIDDLE",
+        "COMPOUNDEND",
+        "ONLYINCOMPOUND",
+        "COMPOUNDPERMITFLAG",
+        "COMPOUNDFORBIDFLAG",
+        "COMPOUNDROOT",
+        "FORCEUCASE",
+        "FORBIDDENWORD",
+        "KEEPCASE",
+        "NOSUGGEST",
+        "NEEDAFFIX",
+        "PSEUDOROOT",
+        "CIRCUMFIX",
+        "SUBSTANDARD",
+        "WARN",
+        "LEMMA_PRESENT",
+    ];
+    for line in aff.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        if let (Some(cmd), Some(flag_tok)) = (parts.next(), parts.next())
+            && FLAG_DIRECTIVES.iter().any(|d| cmd.eq_ignore_ascii_case(d))
+            && !flag_tok.is_ascii()
+        {
+            return true;
+        }
+    }
+    for line in dic.lines().skip(1) {
+        let entry = line.split_whitespace().next().unwrap_or("");
+        if let Some(slash_idx) = find_unescaped_slash(entry) {
+            let flags = &entry[slash_idx + 1..];
+            if !flags.is_ascii() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn find_unescaped_slash(s: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (idx, ch) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+        } else if ch == '/' {
+            return Some(idx);
+        }
+    }
+    None
+}
+
 /// Rewrites a non-UTF-8 `SET <encoding>` directive line to `SET UTF-8` after transcoding so
 /// the normalized `.aff` file stays self-consistent when stored and re-opened later.
-fn rewrite_set_utf8(aff: &str) -> String {
-    let mut out = String::with_capacity(aff.len() + 8);
+/// When `inject_utf8_flags` is true (legacy single-byte encoding with no `FLAG` directive),
+/// inserts `FLAG UTF-8` so transcoded non-ASCII single-byte flags keep distinct identities.
+fn rewrite_set_utf8(aff: &str, inject_utf8_flags: bool) -> String {
+    let mut out = String::with_capacity(aff.len() + 24);
     let mut replaced = false;
     for line in aff.split('\n') {
         if !replaced {
@@ -230,6 +344,9 @@ fn rewrite_set_utf8(aff: &str) -> String {
                 && cmd.eq_ignore_ascii_case("SET")
             {
                 out.push_str("SET UTF-8\n");
+                if inject_utf8_flags {
+                    out.push_str("FLAG UTF-8\n");
+                }
                 replaced = true;
                 continue;
             }
@@ -324,12 +441,38 @@ pub fn decode_hunspell_pair(
     }
 
     let aff_norm = normalize_newlines(&aff_decoded);
+    let dic_utf8 = normalize_newlines(&dic_decoded);
     let aff_utf8 = if encoding == encoding_rs::UTF_8 {
         aff_norm
     } else {
-        rewrite_set_utf8(&aff_norm)
+        let flag_mode = detect_declared_flag_mode(&aff_norm);
+        if flag_mode.as_deref() == Some("long") && has_non_ascii_long_flags(&aff_norm, &dic_utf8) {
+            return Err(SessionError::InvalidInput(
+                "dictionary uses non-ASCII FLAG long flags in a legacy encoding, which is not supported; convert the dictionary to UTF-8 or FLAG num".into(),
+            ));
+        }
+        // Single-byte legacy dictionaries without an explicit FLAG directive used 1 byte = 1 flag.
+        // After transcoding to UTF-8, `FLAG UTF-8` preserves a 1-to-1 flag per Unicode scalar so
+        // distinct non-ASCII single-byte flags never collapse onto the same UTF-8 leading byte.
+        let inject_utf8_flags = flag_mode.is_none();
+        rewrite_set_utf8(&aff_norm, inject_utf8_flags)
     };
-    let dic_utf8 = normalize_newlines(&dic_decoded);
+
+    // Enforce limits on the normalized UTF-8 output too so transcoding expansion can never store
+    // a file that reload would reject.
+    if aff_utf8.len() > MAX_DICTIONARY_AFF_BYTES {
+        return Err(SessionError::InvalidInput(format!(
+            "normalized dictionary .aff file exceeds maximum size of {} MiB",
+            MAX_DICTIONARY_AFF_BYTES / (1024 * 1024)
+        )));
+    }
+    if dic_utf8.len() > MAX_DICTIONARY_DIC_BYTES {
+        return Err(SessionError::InvalidInput(format!(
+            "normalized dictionary .dic file exceeds maximum size of {} MiB",
+            MAX_DICTIONARY_DIC_BYTES / (1024 * 1024)
+        )));
+    }
+
     Ok((declared, aff_utf8, dic_utf8))
 }
 
@@ -367,16 +510,23 @@ pub fn extract_dictionary_from_zip(
             MAX_DICTIONARY_ARCHIVE_BYTES / (1024 * 1024)
         )));
     }
+    // Preflight the ZIP central directory in O(1) memory BEFORE `zip::ZipArchive::new` allocates
+    // metadata, blocking spoofed EOCD counts and duplicate physical filenames past the entry cap.
+    preflight_zip_entries(zip_bytes, MAX_DICTIONARY_ARCHIVE_ENTRIES).map_err(|err| match err {
+        ZipSniffError::TooManyEntries(n) => SessionError::InvalidInput(format!(
+            "dictionary archive contains too many entries ({n}; maximum is {MAX_DICTIONARY_ARCHIVE_ENTRIES})"
+        )),
+        ZipSniffError::PathTooLong => SessionError::InvalidInput(
+            "dictionary archive contains an overly long entry path".into(),
+        ),
+        ZipSniffError::NotZip | ZipSniffError::Malformed => {
+            SessionError::InvalidInput("invalid dictionary archive: malformed ZIP container".into())
+        }
+    })?;
     let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes))
         .map_err(|e| SessionError::InvalidInput(format!("invalid dictionary archive: {e}")))?;
-    if archive.len() > MAX_DICTIONARY_ARCHIVE_ENTRIES {
-        return Err(SessionError::InvalidInput(format!(
-            "dictionary archive contains too many entries ({}; maximum is {MAX_DICTIONARY_ARCHIVE_ENTRIES})",
-            archive.len()
-        )));
-    }
 
-    // Group matching (stem_path -> (aff_index, dic_index)).
+    // Group matching (normalized_stem_key -> (display_relative_stem, entry_index)).
     let mut aff_entries: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut dic_entries: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut license_idx: Option<usize> = None;
@@ -391,30 +541,29 @@ pub fn extract_dictionary_from_zip(
         let raw_name = entry.name().map_err(|e| {
             SessionError::InvalidInput(format!("invalid entry name in dictionary archive: {e}"))
         })?;
-        let name = raw_name.replace('\\', "/");
+        let replaced = raw_name.replace('\\', "/");
+        let name = replaced.trim_start_matches("./");
         if name.starts_with('/') || name.split('/').any(|seg| seg == "..") {
             continue;
         }
-        let file_name = name.rsplit('/').next().unwrap_or(&name);
+        let file_name = name.rsplit('/').next().unwrap_or(name);
         let lower = file_name.to_ascii_lowercase();
-        if lower.starts_with('.') || lower.starts_with("hyph_") || lower.starts_with("th_") {
+        // Skip dotfiles and LibreOffice hyphenation files (`hyph_*.dic`), but NEVER skip `th_*`
+        // for `.aff`/`.dic` (Thai uses `th_TH.aff`/`th_TH.dic`; thesauri use `.dat`/`.idx`).
+        if lower.starts_with('.') || lower.starts_with("hyph_") || lower.starts_with("hyph-") {
             continue;
         }
-        if let Some(stem_full) = name.strip_suffix(".aff").or_else(|| {
-            lower
-                .ends_with(".aff")
-                .then(|| &name[..name.len().saturating_sub(4)])
-        }) {
-            let key = stem_full.to_ascii_lowercase();
-            let display_stem = file_name[..file_name.len().saturating_sub(4)].to_string();
+        let display_rel = name
+            .strip_prefix("dictionaries/")
+            .or_else(|| name.strip_prefix("Dictionaries/"))
+            .unwrap_or(name);
+        if lower.ends_with(".aff") && display_rel.len() > 4 {
+            let key = name[..name.len() - 4].to_ascii_lowercase();
+            let display_stem = display_rel[..display_rel.len() - 4].to_string();
             aff_entries.insert(key, (display_stem, idx));
-        } else if let Some(stem_full) = name.strip_suffix(".dic").or_else(|| {
-            lower
-                .ends_with(".dic")
-                .then(|| &name[..name.len().saturating_sub(4)])
-        }) {
-            let key = stem_full.to_ascii_lowercase();
-            let display_stem = file_name[..file_name.len().saturating_sub(4)].to_string();
+        } else if lower.ends_with(".dic") && display_rel.len() > 4 {
+            let key = name[..name.len() - 4].to_ascii_lowercase();
+            let display_stem = display_rel[..display_rel.len() - 4].to_string();
             dic_entries.insert(key, (display_stem, idx));
         } else if license_idx.is_none()
             && (lower == "license"
@@ -440,10 +589,17 @@ pub fn extract_dictionary_from_zip(
 
     let available_stems: Vec<String> = pairs.iter().map(|(s, _, _)| s.clone()).collect();
     let chosen = if let Some(want) = preferred_stem {
-        let want_lower = want.trim().to_ascii_lowercase();
+        let want_norm = want
+            .trim()
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_ascii_lowercase();
+        let want_clean = want_norm
+            .strip_prefix("dictionaries/")
+            .unwrap_or(&want_norm);
         pairs
             .iter()
-            .find(|(s, _, _)| s.to_ascii_lowercase() == want_lower)
+            .find(|(s, _, _)| s.to_ascii_lowercase() == want_clean)
             .cloned()
             .ok_or_else(|| {
                 SessionError::InvalidInput(format!(
@@ -456,7 +612,8 @@ pub fn extract_dictionary_from_zip(
         pairs
             .iter()
             .min_by_key(|(s, _, _)| {
-                let is_generic = s.eq_ignore_ascii_case("index");
+                let leaf = s.rsplit('/').next().unwrap_or(s);
+                let is_generic = leaf.eq_ignore_ascii_case("index");
                 (is_generic, s.len(), s.to_ascii_lowercase())
             })
             .cloned()
@@ -515,11 +672,47 @@ pub fn admit_and_parse_dictionary(
 ) -> Result<(LoadedDictionary, NormalizedDictionaryFiles), SessionError> {
     let valid_id = validate_dictionary_id(id)?;
     let display_name = name.trim();
-    if display_name.is_empty() || display_name.len() > 120 {
+    if display_name.is_empty() || display_name.len() > MAX_DICTIONARY_NAME_BYTES {
+        return Err(SessionError::InvalidInput(format!(
+            "dictionary name must be 1 to {MAX_DICTIONARY_NAME_BYTES} bytes"
+        )));
+    }
+    if display_name.chars().any(char::is_control) {
         return Err(SessionError::InvalidInput(
-            "dictionary name must be 1 to 120 characters".into(),
+            "dictionary name cannot contain control characters".into(),
         ));
     }
+    let clean_source = match source {
+        Some(raw) => {
+            let s = raw.trim().to_string();
+            if s.is_empty() {
+                None
+            } else if s.len() > MAX_DICTIONARY_SOURCE_BYTES || s.chars().any(char::is_control) {
+                return Err(SessionError::InvalidInput(format!(
+                    "dictionary source must be at most {MAX_DICTIONARY_SOURCE_BYTES} printable bytes"
+                )));
+            } else {
+                Some(s)
+            }
+        }
+        None => None,
+    };
+    let clean_license = match license {
+        Some(raw) => {
+            let s = raw.trim().to_string();
+            if s.is_empty() {
+                None
+            } else if s.len() > MAX_DICTIONARY_LICENSE_BYTES {
+                return Err(SessionError::InvalidInput(format!(
+                    "dictionary license text exceeds {} KiB limit",
+                    MAX_DICTIONARY_LICENSE_BYTES / 1024
+                )));
+            } else {
+                Some(s)
+            }
+        }
+        None => None,
+    };
     let normalized_lang = match language {
         Some(raw) if !raw.trim().is_empty() => Some(normalize_language_tag(raw).ok_or_else(|| {
             SessionError::InvalidInput(format!(
@@ -537,6 +730,8 @@ pub fn admit_and_parse_dictionary(
     hasher.update(dic_utf8.as_bytes());
     let sha256 = format_sha256_hex(&hasher.finalize());
 
+    // Isolate unexpected panics in third-party `.aff`/`.dic` parsing on unwind targets (native).
+    // On `wasm32` (`panic = abort`), the browser worker isolates any fatal trap and restarts cleanly.
     let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         spellbook::Dictionary::new(&aff_utf8, &dic_utf8)
     }))
@@ -557,9 +752,21 @@ pub fn admit_and_parse_dictionary(
         aff_bytes: aff_bytes_vec.len(),
         dic_bytes: dic_bytes_vec.len(),
         sha256,
-        source,
-        license,
+        source: clean_source,
+        license: clean_license,
     };
+
+    let meta_len = serde_json::to_vec(&info)
+        .map_err(|e| {
+            SessionError::InvalidInput(format!("failed to encode dictionary metadata: {e}"))
+        })?
+        .len();
+    if meta_len > MAX_DICTIONARY_META_BYTES {
+        return Err(SessionError::InvalidInput(format!(
+            "dictionary metadata exceeds {} KiB limit",
+            MAX_DICTIONARY_META_BYTES / 1024
+        )));
+    }
 
     let files = NormalizedDictionaryFiles {
         info: info.clone(),

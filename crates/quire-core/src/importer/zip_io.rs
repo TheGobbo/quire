@@ -92,12 +92,11 @@ fn zip_has_wordprocessingml_content_type_reader<R: Read + Seek + ?Sized>(reader:
 ///
 /// Inspects only the 4-byte magic header, trailing EOCD window, and central-directory entries
 /// one by one (skipping extra fields and entry comments via seek without materializing the full
-/// central directory in RAM) so both WASM byte slices and 1 GiB+ disk-backed archives classify
-/// identically in O(1) memory.
-pub fn sniff_zip_container_reader<R: Read + Seek + ?Sized>(
+fn locate_zip_central_directory<R: Read + Seek + ?Sized>(
     reader: &mut R,
     file_len: u64,
-) -> Result<ZipContainerKind, ZipSniffError> {
+    max_entries: usize,
+) -> Result<(u64, u64), ZipSniffError> {
     if file_len < 4 {
         return Err(ZipSniffError::NotZip);
     }
@@ -190,7 +189,7 @@ pub fn sniff_zip_container_reader<R: Read + Seek + ?Sized>(
                     }
                 }
                 if ok {
-                    if total_entries > MAX_IMPORT_ZIP_ENTRIES as u64 {
+                    if total_entries > max_entries as u64 {
                         return Err(ZipSniffError::TooManyEntries(total_entries));
                     }
                     let eocd_abs = tail_start + i as u64;
@@ -218,7 +217,77 @@ pub fn sniff_zip_container_reader<R: Read + Seek + ?Sized>(
         }
         i -= 1;
     }
-    let (cd_offset, cd_size) = found.ok_or(ZipSniffError::Malformed)?;
+    found.ok_or(ZipSniffError::Malformed)
+}
+
+/// Validates a ZIP archive's EOCD and central directory in O(1) memory before constructing a
+/// `zip::ZipArchive`, enforcing an exact cap on physical central-directory entries (including
+/// duplicate physical filenames that `zip::ZipArchive` deduplicates) and per-entry path lengths.
+pub(crate) fn preflight_zip_entries(
+    bytes: &[u8],
+    max_entries: usize,
+) -> Result<usize, ZipSniffError> {
+    let mut cursor = std::io::Cursor::new(bytes);
+    let (cd_offset, cd_size) =
+        locate_zip_central_directory(&mut cursor, bytes.len() as u64, max_entries)?;
+    if cd_size == 0 {
+        return Ok(0);
+    }
+    cursor
+        .seek(SeekFrom::Start(cd_offset))
+        .map_err(|_| ZipSniffError::Malformed)?;
+    let mut pos = 0u64;
+    let mut hdr = [0u8; 46];
+    let mut entry_count = 0usize;
+    while pos < cd_size {
+        let Some(hdr_end) = pos.checked_add(46) else {
+            return Err(ZipSniffError::Malformed);
+        };
+        if hdr_end > cd_size {
+            return Err(ZipSniffError::Malformed);
+        }
+        cursor
+            .read_exact(&mut hdr)
+            .map_err(|_| ZipSniffError::Malformed)?;
+        if &hdr[..4] != b"PK\x01\x02" {
+            return Err(ZipSniffError::Malformed);
+        }
+        entry_count += 1;
+        if entry_count > max_entries {
+            return Err(ZipSniffError::TooManyEntries(entry_count as u64));
+        }
+        let name_len = usize::from(u16::from_le_bytes([hdr[28], hdr[29]]));
+        let extra_len = u64::from(u16::from_le_bytes([hdr[30], hdr[31]]));
+        let comment_len = u64::from(u16::from_le_bytes([hdr[32], hdr[33]]));
+        if name_len > MAX_IMPORT_PATH_BYTES {
+            return Err(ZipSniffError::PathTooLong);
+        }
+        let skip_len = (name_len as u64)
+            .checked_add(extra_len)
+            .and_then(|n| n.checked_add(comment_len))
+            .ok_or(ZipSniffError::Malformed)?;
+        let next_pos = hdr_end
+            .checked_add(skip_len)
+            .ok_or(ZipSniffError::Malformed)?;
+        if next_pos > cd_size {
+            return Err(ZipSniffError::Malformed);
+        }
+        cursor
+            .seek(SeekFrom::Current(skip_len as i64))
+            .map_err(|_| ZipSniffError::Malformed)?;
+        pos = next_pos;
+    }
+    Ok(entry_count)
+}
+
+/// central directory in RAM) so both WASM byte slices and 1 GiB+ disk-backed archives classify
+/// identically in O(1) memory.
+pub fn sniff_zip_container_reader<R: Read + Seek + ?Sized>(
+    reader: &mut R,
+    file_len: u64,
+) -> Result<ZipContainerKind, ZipSniffError> {
+    let (cd_offset, cd_size) =
+        locate_zip_central_directory(reader, file_len, MAX_IMPORT_ZIP_ENTRIES)?;
 
     let mut has_project_json = false;
     let mut has_epub_container = false;

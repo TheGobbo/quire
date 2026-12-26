@@ -81,6 +81,7 @@ jobs:
           export function font_quarantine_record_oom() { return '{"state_json":"{}","promoted":[],"quarantined":[],"blocked":[]}'; }
           export function font_quarantine_reenable() { return '{"state_json":"{}","reenabled":null,"quarantined":[]}'; }
           export function font_quarantine_remove() { return '{"state_json":"{}","removed":[],"quarantined":[]}'; }
+          export function canonical_dictionary_id(raw) { return String(raw || '').trim().toLowerCase(); }
           export class WasmQuireSession {}
           EOF
           cat <<'EOF' > src/wasm-pkg/quire_wasm.d.ts
@@ -110,6 +111,7 @@ jobs:
           export function font_quarantine_record_oom(state_json: string, owner_ids_json: string): string;
           export function font_quarantine_reenable(state_json: string, query: string): string;
           export function font_quarantine_remove(state_json: string, query: string): string;
+          export function canonical_dictionary_id(raw: string): string;
           export class WasmQuireSession { [key: string]: any; }
           EOF
           pnpm build
@@ -169,6 +171,8 @@ jobs:
           cp "target/${{ matrix.target }}/release/quire" "$STAGE/quire"
           cp packaging/linux/quire.desktop "$STAGE/quire.desktop"
           cp web/public/favicon.svg "$STAGE/quire.svg"
+          cp LICENSE "$STAGE/LICENSE"
+          cp THIRD_PARTY_LICENSES.txt "$STAGE/THIRD_PARTY_LICENSES.txt"
           chmod +x "$STAGE/quire"
           tar -C dist -czf "dist/${ARCHIVE}" "$DIR"
           printf '%s\n' "$ARCHIVE" > "dist/${QUIRE_KEY}.asset"
@@ -187,6 +191,8 @@ jobs:
           APP="dist/Quire.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp "target/${{ matrix.target }}/release/quire" "$APP/Contents/MacOS/quire"
+          cp LICENSE "$APP/Contents/Resources/LICENSE"
+          cp THIRD_PARTY_LICENSES.txt "$APP/Contents/Resources/THIRD_PARTY_LICENSES.txt"
           chmod +x "$APP/Contents/MacOS/quire"
           ICONSET="$RUNNER_TEMP/Quire.iconset"
           rm -rf "$ICONSET" && mkdir -p "$ICONSET"
@@ -228,7 +234,7 @@ jobs:
           $arch = $env:QUIRE_KEY -replace '^windows_', ''
           $archive = "quire-$($env:QUIRE_VER)-windows-$arch.zip"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "target/${{ matrix.target }}/release/quire.exe" -DestinationPath "dist/$archive"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/quire.exe","LICENSE","THIRD_PARTY_LICENSES.txt" -DestinationPath "dist/$archive"
           Set-Content -NoNewline -Encoding utf8NoBOM -Path "dist/$($env:QUIRE_KEY).asset" -Value $archive
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

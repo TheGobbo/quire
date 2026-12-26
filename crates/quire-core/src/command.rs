@@ -33,7 +33,7 @@ use crate::session::{
 };
 use crate::spell::{
     WordOccurrencesReport, WordReviewOptions, WordReviewReason, WordReviewReport,
-    review::default_word_occurrences_limit,
+    review::{SegmentScanOptions, default_true, default_word_occurrences_limit},
 };
 use crate::structure::{
     ChapterBreakReport, FindChapterBreaksArgs, PhysicalSplitSpec, SplitPoint, SplitPreviewReport,
@@ -310,6 +310,15 @@ pub struct ListWordOccurrencesArgs {
     pub scope_node_ids: Option<Vec<NodeId>>,
     pub key: String,
     pub reason: WordReviewReason,
+    #[serde(default = "default_true")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub include_artifacts: bool,
+    #[serde(default = "default_true")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub include_source_markers: bool,
+    #[serde(default = "default_true")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub include_unknown_words: bool,
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub offset: usize,
@@ -1318,6 +1327,11 @@ impl QuireSession {
                     args.scope_node_ids.as_deref(),
                     &args.key,
                     args.reason,
+                    SegmentScanOptions {
+                        include_artifacts: args.include_artifacts,
+                        include_source_markers: args.include_source_markers,
+                        include_unknown_words: args.include_unknown_words,
+                    },
                     args.offset,
                     args.limit,
                 )?,

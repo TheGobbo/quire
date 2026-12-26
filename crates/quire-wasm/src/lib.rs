@@ -1168,7 +1168,8 @@ impl WasmQuireSession {
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// Validates, normalizes to UTF-8, parses, and activates a raw Hunspell `.aff` + `.dic` pair.
+    /// Validates, normalizes to UTF-8, and parses a raw Hunspell `.aff` + `.dic` pair without
+    /// mutating the active session dictionary (matching Local Native install semantics).
     #[allow(clippy::too_many_arguments)]
     pub fn admit_dictionary_pair(
         &mut self,
@@ -1180,7 +1181,7 @@ impl WasmQuireSession {
         aff_bytes: &[u8],
         dic_bytes: &[u8],
     ) -> Result<JsValue, JsValue> {
-        let (loaded, files) = quire_core::spell::admit_and_parse_dictionary(
+        let (_loaded, files) = quire_core::spell::admit_and_parse_dictionary(
             aff_bytes,
             dic_bytes,
             id,
@@ -1192,7 +1193,6 @@ impl WasmQuireSession {
         .map_err(session_err)?;
         let info_json =
             serde_json::to_string(&files.info).map_err(|e| JsValue::from_str(&e.to_string()))?;
-        self.inner.set_active_dictionary(loaded);
         Ok(create_dictionary_result(
             &info_json,
             &files.aff_utf8,
@@ -1201,7 +1201,8 @@ impl WasmQuireSession {
         ))
     }
 
-    /// Extracts, validates, normalizes to UTF-8, parses, and activates a `.oxt` or `.zip` dictionary pack.
+    /// Extracts, validates, normalizes to UTF-8, and parses a `.oxt` or `.zip` dictionary pack
+    /// without mutating the active session dictionary (matching Local Native install semantics).
     #[allow(clippy::too_many_arguments)]
     pub fn admit_dictionary_archive(
         &mut self,
@@ -1213,7 +1214,7 @@ impl WasmQuireSession {
         preferred_stem: Option<String>,
         zip_bytes: &[u8],
     ) -> Result<JsValue, JsValue> {
-        let (loaded, files, available_stems) =
+        let (_loaded, files, available_stems) =
             quire_core::spell::admit_and_parse_dictionary_archive(
                 zip_bytes,
                 id_override.as_deref(),
@@ -1228,7 +1229,6 @@ impl WasmQuireSession {
             serde_json::to_string(&files.info).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let stems_json =
             serde_json::to_string(&available_stems).unwrap_or_else(|_| "[]".to_string());
-        self.inner.set_active_dictionary(loaded);
         Ok(create_dictionary_result(
             &info_json,
             &files.aff_utf8,
@@ -1237,7 +1237,8 @@ impl WasmQuireSession {
         ))
     }
 
-    /// Activates an already-normalized dictionary from Browser IndexedDB (skipping re-parse if already active).
+    /// Activates an already-normalized dictionary from Browser IndexedDB (skipping re-parse only
+    /// when the full metadata and digest match, and verifying the content digest on reload).
     pub fn load_active_dictionary(
         &mut self,
         info_json: &str,
@@ -1246,11 +1247,11 @@ impl WasmQuireSession {
     ) -> Result<String, JsValue> {
         let info: quire_core::spell::DictionaryInfo = parse_json(info_json)?;
         if let Some(active) = self.inner.active_dictionary_info()
-            && active.id == info.id
-            && active.sha256 == info.sha256
+            && active == &info
         {
             return serde_json::to_string(active).map_err(|e| JsValue::from_str(&e.to_string()));
         }
+        let expected_sha = info.sha256.clone();
         let (loaded, _) = quire_core::spell::admit_and_parse_dictionary(
             aff_utf8,
             dic_utf8,
@@ -1261,6 +1262,14 @@ impl WasmQuireSession {
             info.license,
         )
         .map_err(session_err)?;
+        if loaded.info.sha256 != expected_sha {
+            return Err(session_err(quire_core::error::SessionError::InvalidInput(
+                format!(
+                    "stored dictionary '{}' failed integrity check",
+                    loaded.info.id
+                ),
+            )));
+        }
         let active_json =
             serde_json::to_string(&loaded.info).map_err(|e| JsValue::from_str(&e.to_string()))?;
         self.inner.set_active_dictionary(loaded);
@@ -1271,6 +1280,12 @@ impl WasmQuireSession {
     pub fn clear_active_dictionary(&mut self) {
         self.inner.clear_active_dictionary();
     }
+}
+
+/// Validates and canonicalizes a dictionary ID via core rules so Browser Mode never mirrors them.
+#[wasm_bindgen]
+pub fn canonical_dictionary_id(raw: &str) -> Result<String, JsValue> {
+    quire_core::spell::validate_dictionary_id(raw).map_err(session_err)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

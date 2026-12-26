@@ -76,6 +76,6 @@
   Cache-Control: no-cache
   Access-Control-Allow-Origin: *
 
-/dictionaries/*
+/dictionaries/packs/*
   Cache-Control: public, max-age=604800
   Access-Control-Allow-Origin: *

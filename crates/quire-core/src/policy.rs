@@ -462,6 +462,18 @@ pub const MAX_DICTIONARY_ARCHIVE_ENTRIES: usize = 256;
 /// Maximum license/README text kept alongside an installed dictionary for attribution.
 pub const MAX_DICTIONARY_LICENSE_BYTES: usize = 32 * 1024;
 
+/// Maximum UTF-8 byte length of a dictionary display name.
+pub const MAX_DICTIONARY_NAME_BYTES: usize = 128;
+
+/// Maximum UTF-8 byte length of a dictionary source tag (e.g. `"starter"`, `"custom"`).
+pub const MAX_DICTIONARY_SOURCE_BYTES: usize = 64;
+
+/// Maximum serialized `meta.json` size for one stored dictionary.
+///
+/// Calibration: license text is capped at 32 KiB plus small metadata fields; 64 KiB leaves ~2x
+/// headroom for JSON escaping while bounding metadata reads on disk and in browser storage.
+pub const MAX_DICTIONARY_META_BYTES: usize = 64 * 1024;
+
 /// Maximum book-specific accepted spellings persisted in a `.quire` archive.
 ///
 /// Calibration: long fantasy series glossaries reach a few hundred distinct names and coinages;

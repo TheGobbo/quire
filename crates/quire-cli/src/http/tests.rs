@@ -4553,8 +4553,71 @@ fn dictionaries_and_review_words_http_round_trip() {
     assert!(zip_resp.starts_with("HTTP/1.1 200 OK\r\n"), "{zip_resp}");
     let zip_json: serde_json::Value =
         serde_json::from_str(zip_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-    assert_eq!(zip_json["dictionary"]["id"], "de-DE");
+    assert_eq!(zip_json["dictionary"]["id"], "de-de");
     assert_eq!(zip_json["dictionary"]["license"], "MIT License");
+
+    // 5b. Case-variant reinstall (`DE-DE`) updates canonical `de-de` in place with refreshed metadata.
+    let de_reinstall = serde_json::json!({
+        "id": "DE-DE",
+        "name": "Deutsch (Aktualisiert)",
+        "language": "de-DE",
+        "source": "custom",
+        "aff_b64": base64::engine::general_purpose::STANDARD.encode("SET UTF-8\n"),
+        "dic_b64": base64::engine::general_purpose::STANDARD.encode("2\nBuch\nWelt\n"),
+    })
+    .to_string();
+    let de_reinstall_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/dictionaries HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{de_reinstall}",
+            de_reinstall.len()
+        ),
+    );
+    assert!(
+        de_reinstall_resp.starts_with("HTTP/1.1 200 OK\r\n"),
+        "{de_reinstall_resp}"
+    );
+    let de_reinstall_json: serde_json::Value =
+        serde_json::from_str(de_reinstall_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(de_reinstall_json["dictionary"]["id"], "de-de");
+    assert_eq!(
+        de_reinstall_json["dictionary"]["name"],
+        "Deutsch (Aktualisiert)"
+    );
+    let list_after_reinstall = send_raw_http(
+        &state,
+        "GET /api/dictionaries HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+    );
+    let list_reinstall_json: serde_json::Value =
+        serde_json::from_str(list_after_reinstall.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let de_count = list_reinstall_json["dictionaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["id"] == "de-de")
+        .count();
+    assert_eq!(
+        de_count, 1,
+        "case-variant reinstall must not duplicate entries"
+    );
+
+    // 5c. Foreign directory without meta.json inside dictionaries/ is refused on DELETE.
+    let foreign_dir = tmp_root.join("dictionaries").join("foreign-folder");
+    fs::create_dir_all(&foreign_dir).unwrap();
+    fs::write(foreign_dir.join("keep.txt"), b"important").unwrap();
+    let del_foreign = send_raw_http(
+        &state,
+        "DELETE /api/dictionaries?id=foreign-folder HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n\r\n",
+    );
+    assert!(
+        del_foreign.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "{del_foreign}"
+    );
+    assert!(
+        foreign_dir.join("keep.txt").exists(),
+        "foreign folder must not be deleted"
+    );
+    let _ = fs::remove_dir_all(&foreign_dir);
 
     // 6. Review Words with en-test groups Cthulhu (2 occurrences) and suggests "typo" for "typoo".
     let rev_body = serde_json::json!({
@@ -4613,8 +4676,9 @@ fn dictionaries_and_review_words_http_round_trip() {
         serde_json::from_str(occ_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert_eq!(occ_json["total"], 2);
 
-    // 8. Accept Cthulhu -> disappears from Review Words, listed by /api/accepted-words,
-    //    restored by /api/remove-accepted-words.
+    // 8. Accept Cthulhu -> bumps state_version, disappears from Review Words, listed by
+    //    /api/accepted-words, restored by /api/remove-accepted-words.
+    let version_before_accept = rev_json["state_version"].as_u64().unwrap();
     let accept_body = serde_json::json!({ "words": ["Cthulhu"] }).to_string();
     let accept_resp = send_raw_http(
         &state,
@@ -4630,6 +4694,10 @@ fn dictionaries_and_review_words_http_round_trip() {
     let accept_json: serde_json::Value =
         serde_json::from_str(accept_resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert_eq!(accept_json["words"], serde_json::json!(["Cthulhu"]));
+    assert!(
+        accept_json["state_version"].as_u64().unwrap() > version_before_accept,
+        "accept_words must bump state_version"
+    );
 
     let rev_after = send_raw_http(
         &state,

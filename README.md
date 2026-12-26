@@ -130,4 +130,6 @@ against both the browser and the desktop app.
 
 ## License
 
-Quire is released under the [MIT License](LICENSE).
+Quire is released under the [MIT License](LICENSE). Third-party license notices and MPL-2.0 source
+availability for bundled dependencies (including `spellbook`) are listed in
+[THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).

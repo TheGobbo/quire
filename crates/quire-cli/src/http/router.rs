@@ -1028,7 +1028,7 @@ fn handle_dictionaries(ex: &mut Exchange<'_>, body: &[u8]) -> Answer {
                 let source = ex.query_param("source");
                 let license_ov = ex.query_param("license");
                 let stem = ex.query_param("stem");
-                let (info, loaded, available_stems) = store
+                let (info, _loaded, available_stems) = store
                     .install_archive(
                         id_ov.as_deref(),
                         name_ov.as_deref(),
@@ -1039,13 +1039,6 @@ fn handle_dictionaries(ex: &mut Exchange<'_>, body: &[u8]) -> Answer {
                         body,
                     )
                     .map_err(|e| Rejection::from(&e))?;
-                if let Some(sid) = ex.session_id
-                    && let Ok((srv, _guard)) = acquire_session(ex.state, sid)
-                {
-                    let _ = with_session(ex.state, sid, &srv, |server| {
-                        server.session.set_active_dictionary(loaded);
-                    });
-                }
                 ex.json(
                     &json!({ "dictionary": info, "available_stems": available_stems }),
                     ex.opts(),
@@ -1073,7 +1066,7 @@ fn handle_dictionaries(ex: &mut Exchange<'_>, body: &[u8]) -> Answer {
                 let dic_raw = base64::engine::general_purpose::STANDARD
                     .decode(req.dic_b64.trim())
                     .map_err(|e| Rejection::invalid_input(&format!("invalid dic_b64: {e}")))?;
-                let (info, loaded) = store
+                let (info, _loaded) = store
                     .install_pair(
                         &req.id,
                         &req.name,
@@ -1084,13 +1077,6 @@ fn handle_dictionaries(ex: &mut Exchange<'_>, body: &[u8]) -> Answer {
                         &dic_raw,
                     )
                     .map_err(|e| Rejection::from(&e))?;
-                if let Some(sid) = ex.session_id
-                    && let Ok((srv, _guard)) = acquire_session(ex.state, sid)
-                {
-                    let _ = with_session(ex.state, sid, &srv, |server| {
-                        server.session.set_active_dictionary(loaded);
-                    });
-                }
                 ex.json(&json!({ "dictionary": info }), ex.opts())
             }
         }
@@ -1110,11 +1096,9 @@ fn ensure_session_dictionary(
         }
         Some(id) => {
             let disk_meta = store.read_meta(id)?;
-            if let Some(active) = session.active_dictionary_info()
-                && active.id == id
-                && disk_meta
-                    .as_ref()
-                    .is_some_and(|m| m.sha256 == active.sha256)
+            if let (Some(active), Some(meta)) =
+                (session.active_dictionary_info(), disk_meta.as_ref())
+                && active == meta
             {
                 return Ok(());
             }

@@ -710,7 +710,7 @@ pub(super) enum ImageCaptionState<'a> {
 
 /// Active caption target for an image block during bulk read/validate passes (`replace_text`
 /// validation and diff-segment preview).
-pub(super) enum ActiveImageCaption<'a> {
+pub(crate) enum ActiveImageCaption<'a> {
     Hidden,
     OccurrenceOverride(&'a str),
     Override(&'a str),
@@ -748,7 +748,7 @@ pub(super) fn image_caption_state<'a>(
 
 /// Resolves the active readable caption for a `Block::Image`, applying the shared `Hidden` skip,
 /// blank-override skip, and single-visit `handled_overrides` deduplication for shared overrides.
-pub(super) fn active_image_caption<'a>(
+pub(crate) fn active_image_caption<'a>(
     asset_id: &AssetId,
     occ_key: &str,
     caption: Option<&'a str>,

@@ -840,10 +840,13 @@ pub(crate) fn import_project_archive_from_reader<R: Read + Seek>(
         .into());
     }
     let mut accepted_words = BTreeSet::new();
+    let mut seen_accepted_keys = std::collections::HashSet::new();
     for raw in manifest.accepted_words {
         let normalized = crate::spell::normalize_accepted_word(&raw)
             .map_err(|err| SpecError::Settings(format!("invalid accepted_words entry: {err}")))?;
-        accepted_words.insert(normalized);
+        if seen_accepted_keys.insert(crate::spell::canonical_word_key(&normalized)) {
+            accepted_words.insert(normalized);
+        }
     }
 
     let mut project = Project {

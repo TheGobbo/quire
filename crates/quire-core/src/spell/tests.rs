@@ -20,11 +20,12 @@ SFX S 0 s .
 ";
 
 const MINI_EN_DIC: &str = "\
-18
+19
 book/S
 chapter/S
 paragraph/S
 ghost/S
+century
 moon
 lit
 blood
@@ -179,7 +180,7 @@ fn oxt_zip_extraction_ignores_hyphenation_and_thesaurus_and_rejects_traversal() 
     );
     assert!(validate_dictionary_id("CON").is_err());
     assert!(validate_dictionary_id("../bad").is_err());
-    assert_eq!(validate_dictionary_id("en-US").unwrap(), "en-US");
+    assert_eq!(validate_dictionary_id("en-US").unwrap(), "en-us");
 }
 
 #[test]
@@ -272,7 +273,7 @@ fn review_words_with_hunspell_ranks_typos_above_names_accepts_once_and_roundtrip
     let report = session
         .review_words(&WordReviewOptions::default())
         .expect("review with dict");
-    assert_eq!(report.dictionary_id.as_deref(), Some("en-US"));
+    assert_eq!(report.dictionary_id.as_deref(), Some("en-us"));
 
     // `etext` is in MINI_EN_DIC, yet STILL caught as a SourceMarker!
     assert!(
@@ -324,6 +325,9 @@ fn review_words_with_hunspell_ranks_typos_above_names_accepts_once_and_roundtrip
             scope_node_ids: None,
             key: "Cthulhu".into(),
             reason: WordReviewReason::UnknownWord,
+            include_artifacts: true,
+            include_source_markers: true,
+            include_unknown_words: true,
             offset: 0,
             limit: 5,
         }))
@@ -427,15 +431,411 @@ fn hosted_starter_dictionary_packs_match_manifest_sha256_and_parse_cleanly() {
 
         // Spot-check real vocabulary and typo detection in each starter pack.
         let (good, bad) = match id {
-            "en-US" => ("color", "colour"),
-            "en-GB" => ("colour", "color"),
-            "pt-BR" => ("encadernação", "encadernacao"),
+            "en-us" => ("color", "colour"),
+            "en-gb" => ("colour", "color"),
+            "pt-br" => ("encadernação", "encadernacao"),
             "es" => ("encuadernación", "espanol"),
             "fr" => ("l'homme", "francais"),
-            "de-DE" => ("Buchbinderei", "Buchbindrei"),
+            "de-de" => ("Buchbinderei", "Buchbindrei"),
             other => panic!("unexpected starter pack {other}"),
         };
         assert!(loaded.check(good), "{id} should accept {good}");
         assert!(!loaded.check(bad), "{id} should reject {bad}");
     }
+
+    // Verify Cloudflare Pages `_headers` keeps `/dictionaries/manifest.json` and `/dictionaries/packs/*`
+    // completely non-overlapping (so browsers never receive duplicate `Access-Control-Allow-Origin`).
+    let headers = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/public/_headers"),
+    )
+    .expect("_headers");
+    assert!(headers.contains("/dictionaries/manifest.json"));
+    assert!(headers.contains("/dictionaries/packs/*"));
+    assert!(
+        !headers.contains("/dictionaries/*"),
+        "overlapping /dictionaries/* rule would duplicate CORS headers on manifest.json"
+    );
+
+    // Verify root and web MPL-2.0 third-party license notices exist and stay byte-identical.
+    let root_notice = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../THIRD_PARTY_LICENSES.txt"),
+    )
+    .expect("root THIRD_PARTY_LICENSES.txt");
+    let web_notice = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../web/public/THIRD_PARTY_LICENSES.txt"),
+    )
+    .expect("web THIRD_PARTY_LICENSES.txt");
+    assert_eq!(root_notice, web_notice);
+    assert!(root_notice.contains("spellbook"));
+    assert!(root_notice.contains("MPL-2.0"));
+}
+
+#[test]
+fn accepted_word_edits_bump_revision_and_stay_order_independent() {
+    let work_a = sample_work(vec![("Ch 1", vec![para("CTHULHU met Cthulhu.")])]);
+    let work_b = sample_work(vec![("Ch 1", vec![para("Cthulhu met CTHULHU.")])]);
+    let (dict_a, _) = admit_and_parse_dictionary(
+        MINI_EN_AFF.as_bytes(),
+        MINI_EN_DIC.as_bytes(),
+        "en-US",
+        "English",
+        Some("en-US"),
+        None,
+        None,
+    )
+    .unwrap();
+    let (dict_b, _) = admit_and_parse_dictionary(
+        MINI_EN_AFF.as_bytes(),
+        MINI_EN_DIC.as_bytes(),
+        "en-us",
+        "English",
+        Some("en-US"),
+        None,
+        None,
+    )
+    .unwrap();
+
+    let mut sa = session_with_work(work_a);
+    sa.set_active_dictionary(dict_a);
+    let mut sb = session_with_work(work_b);
+    sb.set_active_dictionary(dict_b);
+
+    let ra = sa.review_words(&WordReviewOptions::default()).unwrap();
+    let rb = sb.review_words(&WordReviewOptions::default()).unwrap();
+    let ga = ra
+        .groups
+        .iter()
+        .find(|g| g.key == "cthulhu")
+        .expect("cthulhu in A");
+    let gb = rb
+        .groups
+        .iter()
+        .find(|g| g.key == "cthulhu")
+        .expect("cthulhu in B");
+    assert_eq!(ga.key, gb.key);
+    assert_eq!(
+        ga.word, gb.word,
+        "display spelling must not depend on encounter order"
+    );
+
+    let v0 = ra.state_version;
+    let acc = sa
+        .accept_words(std::slice::from_ref(&ga.key), Some(v0))
+        .unwrap();
+    assert!(
+        acc.state_version > v0,
+        "accept_words must bump state_version"
+    );
+    // Stale `UndoAt(v0)` must now fail because state_version advanced!
+    let stale_err = match sa.execute(CoreCommand::UndoAt(v0)) {
+        Err(e) => e,
+        Ok(_) => panic!("expected StalePreview on UndoAt(v0)"),
+    };
+    assert!(
+        matches!(stale_err, SessionError::StalePreview { .. }),
+        "expected StalePreview on UndoAt(v0), got: {stale_err:?}"
+    );
+    // Both CTHULHU and Cthulhu vanish regardless of encounter order!
+    let after_a = sa.review_words(&WordReviewOptions::default()).unwrap();
+    assert!(!after_a.groups.iter().any(|g| g.key == "cthulhu"));
+}
+
+#[test]
+fn whole_word_replaceable_matches_editor_boundaries_and_occurrences_match_group_counts() {
+    use crate::model::{AssetId, Block, ImageSpec, Inline};
+    use crate::spell::review::SegmentScanOptions;
+
+    let mut work = sample_work(vec![(
+        "Ch 1",
+        vec![
+            // Underscore-wrapped token -> whole_word ReplaceText finds 0 matches!
+            para("_etext_"),
+            // Hyphenated & apostrophe variants -> whole_word ReplaceText finds 3 matches, review finds 1!
+            para("pgdp pgdp-based pgdp\u{2019}s"),
+            // Plain clean typo -> whole_word ReplaceText matches exact count (2).
+            para("typoo and typoo"),
+            // Two list items both starting at offset 0 with `l0ve`!
+            Block::List {
+                ordered: false,
+                start: None,
+                list_style: None,
+                items: vec![
+                    vec![Inline::Text("l0ve first item".into())],
+                    vec![Inline::Text("l0ve second item".into())],
+                ],
+            },
+            // Footnote boundary must not glue surrounding words together!
+            Block::Paragraph {
+                content: vec![
+                    Inline::Text("book".into()),
+                    Inline::Footnote(vec![Inline::Text("note".into())]),
+                    Inline::Text("ghost".into()),
+                ],
+                align: None,
+            },
+            // Ordinal hyphenated word + soft-hyphenated source marker!
+            para("A 21st-century book with e\u{00AD}text inside."),
+            // Broken hyphen sharing a source-marker word (`kindle kindle- book`).
+            para("kindle kindle- book"),
+            // Image with source caption `transcriber` that will be overridden to `l0ve`!
+            Block::Image {
+                asset_id: AssetId("fig1".into()),
+                alt: String::new(),
+                caption: Some("transcriber".into()),
+            },
+        ],
+    )]);
+    work.assets.items.insert(
+        AssetId("fig1".into()),
+        crate::model::Asset::new("image/png", vec![1, 2, 3]),
+    );
+
+    let (dict, _) = admit_and_parse_dictionary(
+        MINI_EN_AFF.as_bytes(),
+        MINI_EN_DIC.as_bytes(),
+        "en-us",
+        "English",
+        Some("en-US"),
+        None,
+        None,
+    )
+    .unwrap();
+    let mut session = session_with_work(work);
+    session.set_active_dictionary(dict);
+    // Override image caption from `transcriber` to `ebook` so review reads the effective caption!
+    session
+        .project_mut_preserving_work()
+        .unwrap()
+        .image_overrides
+        .insert(
+            AssetId("fig1".into()),
+            ImageSpec {
+                caption_override: Some("ebook".into()),
+                ..Default::default()
+            },
+        );
+
+    let opts = WordReviewOptions::default();
+    let report = session.review_words(&opts).unwrap();
+
+    // `_etext_` and `e\u{00AD}text` -> neither is safely whole-word replaceable.
+    let etext = report
+        .groups
+        .iter()
+        .find(|g| g.key == "etext")
+        .expect("etext");
+    assert_eq!(
+        etext.count, 2,
+        "both _etext_ and soft-hyphenated e-text must be caught"
+    );
+    assert!(!etext.whole_word_replaceable);
+
+    // `pgdp` alongside `pgdp-based` & `pgdp’s` -> whole-word ReplaceText over-matches -> false!
+    let pgdp = report
+        .groups
+        .iter()
+        .find(|g| g.key == "pgdp")
+        .expect("pgdp");
+    assert_eq!(pgdp.count, 1);
+    assert!(!pgdp.whole_word_replaceable);
+
+    // `typoo` appears cleanly twice -> whole-word ReplaceText matches exact 2 -> true!
+    let typoo = report
+        .groups
+        .iter()
+        .find(|g| g.key == "typoo")
+        .expect("typoo");
+    assert_eq!(typoo.count, 2);
+    assert!(typoo.whole_word_replaceable);
+
+    // `21st-century` is NOT flagged as MixedDigit; footnote boundary does not glue `bookghost`!
+    assert!(!report.groups.iter().any(|g| g.key.contains("21st")));
+    assert!(!report.groups.iter().any(|g| g.key == "bookghost"));
+
+    // Effective image caption: `ebook` is found, superseded source `transcriber` is NOT!
+    assert!(report.groups.iter().any(|g| g.key == "ebook"));
+    assert!(!report.groups.iter().any(|g| g.key == "transcriber"));
+
+    // Occurrence listing matches grouped count for EVERY group (including dual list items `l0ve`
+    // and `kindle` beside `kindle- book`)!
+    let scan_opts = SegmentScanOptions {
+        include_artifacts: opts.include_artifacts,
+        include_source_markers: opts.include_source_markers,
+        include_unknown_words: opts.include_unknown_words,
+    };
+    for group in &report.groups {
+        let occ = session
+            .list_word_occurrences(None, &group.key, group.reason, scan_opts, 0, 100)
+            .unwrap();
+        assert_eq!(
+            occ.total, group.count,
+            "occurrence total diverged from group count for {:?} '{}'",
+            group.reason, group.key
+        );
+    }
+}
+
+#[test]
+fn review_words_scales_linearly_on_dense_artifact_paragraph_with_bounded_snippets() {
+    let mut big = String::with_capacity(400_000);
+    for i in 0..40_000 {
+        use std::fmt::Write;
+        let _ = write!(&mut big, "ocr{i} ");
+    }
+    let work = sample_work(vec![("Giant", vec![para(&big)])]);
+    let session = session_with_work(work);
+
+    let start = std::time::Instant::now();
+    let report = session
+        .review_words(&WordReviewOptions {
+            limit: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(report.total_groups, 40_000);
+    assert_eq!(report.groups.len(), 1);
+    assert!(report.has_more);
+    assert!(report.groups[0].sample.before.chars().count() <= 45);
+    assert!(report.groups[0].sample.after.chars().count() <= 45);
+    assert!(
+        elapsed.as_secs_f64() < 5.0,
+        "40k-token dense paragraph scan should stay strictly linear, took {elapsed:?}"
+    );
+}
+
+#[test]
+fn legacy_cr_only_non_ascii_flags_and_thai_multistems_and_zip_preflight() {
+    use std::io::Write as _;
+
+    // 1. CR-only `.aff` with leading comment + two distinct ISO8859-1 non-ASCII single-byte flags
+    //    (0xE0 = 'à', 0xE1 = 'á') must NOT collapse onto 0xC3 in spellbook!
+    let mut aff_cr = Vec::new();
+    aff_cr.extend_from_slice(b"# classic Mac CR-only comment\rSET ISO8859-1\rSFX ");
+    aff_cr.push(0xE0);
+    aff_cr.extend_from_slice(b" Y 1\rSFX ");
+    aff_cr.push(0xE0);
+    aff_cr.extend_from_slice(b" 0 s .\rSFX ");
+    aff_cr.push(0xE1);
+    aff_cr.extend_from_slice(b" Y 1\rSFX ");
+    aff_cr.push(0xE1);
+    aff_cr.extend_from_slice(b" 0 ed .\r");
+
+    let mut dic_cr = Vec::new();
+    dic_cr.extend_from_slice(b"1\rwalk/");
+    dic_cr.push(0xE0);
+    dic_cr.push(b'\r');
+
+    let (loaded, _) = admit_and_parse_dictionary(
+        &aff_cr,
+        &dic_cr,
+        "en-legacy",
+        "Legacy Flags",
+        Some("en"),
+        None,
+        None,
+    )
+    .expect("CR-only non-ASCII short flags must load cleanly");
+    assert!(loaded.check("walks"), "flag 0xE0 ('s') must apply");
+    assert!(
+        !loaded.check("walked"),
+        "flag 0xE1 ('ed') must NOT collide with flag 0xE0"
+    );
+
+    // 2. Non-ASCII legacy FLAG long is cleanly rejected instead of silently corrupting flags.
+    let mut aff_long = b"SET ISO8859-1\nFLAG long\nSFX ".to_vec();
+    aff_long.extend_from_slice(&[0xE0, 0xE1]);
+    aff_long.extend_from_slice(b" Y 1\nSFX ");
+    aff_long.extend_from_slice(&[0xE0, 0xE1]);
+    aff_long.extend_from_slice(b" 0 s .\n");
+    let dic_long = b"1\nwalk\n";
+    let err = admit_and_parse_dictionary(
+        &aff_long, dic_long, "bad-long", "Bad Long", None, None, None,
+    )
+    .err()
+    .expect("non-ASCII legacy FLAG long must be rejected");
+    assert!(err.to_string().contains("FLAG long"), "{err}");
+
+    // 3. `th_TH.aff` + `th_TH.dic` (Thai) is NOT dropped as a thesaurus, and `en/index.*` +
+    //    `fr/index.*` retain distinct selectable stems!
+    let mut buf = Vec::new();
+    {
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("th_TH.aff", opts).unwrap();
+        zw.write_all(b"SET UTF-8\n").unwrap();
+        zw.start_file("th_TH.dic", opts).unwrap();
+        zw.write_all(b"1\nsawasdee\n").unwrap();
+        zw.start_file("en/index.aff", opts).unwrap();
+        zw.write_all(b"SET UTF-8\n").unwrap();
+        zw.start_file("en/index.dic", opts).unwrap();
+        zw.write_all(b"1\nhello\n").unwrap();
+        zw.start_file("fr/index.aff", opts).unwrap();
+        zw.write_all(b"SET UTF-8\n").unwrap();
+        zw.start_file("fr/index.dic", opts).unwrap();
+        zw.write_all(b"1\nbonjour\n").unwrap();
+        zw.finish().unwrap();
+    }
+    let (th_dict, _, stems) = crate::spell::admit_and_parse_dictionary_archive(
+        &buf,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("th_TH"),
+    )
+    .expect("th_TH Thai dictionary must load");
+    assert!(th_dict.check("sawasdee"));
+    assert!(stems.contains(&"en/index".to_string()), "{stems:?}");
+    assert!(stems.contains(&"fr/index".to_string()), "{stems:?}");
+    let (fr_dict, _, _) = crate::spell::admit_and_parse_dictionary_archive(
+        &buf,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("fr/index"),
+    )
+    .expect("fr/index must be individually selectable");
+    assert!(fr_dict.check("bonjour"));
+    assert_eq!(fr_dict.info.language.as_deref(), Some("fr"));
+
+    // 4. Oversized metadata (70 KiB source/license) is rejected at admission time.
+    let huge_source = "x".repeat(70 * 1024);
+    assert!(
+        admit_and_parse_dictionary(
+            b"SET UTF-8\n",
+            b"1\nhello\n",
+            "meta-test",
+            "Meta Test",
+            None,
+            Some(huge_source),
+            None,
+        )
+        .is_err()
+    );
+
+    // 5. ZIP with >256 entries is rejected by central-directory preflight before ZipArchive allocation.
+    let mut many_zip = Vec::new();
+    {
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(&mut many_zip));
+        let opts = zip::write::SimpleFileOptions::default();
+        for i in 0..260 {
+            zw.start_file(format!("f{i}.txt"), opts).unwrap();
+            zw.write_all(b"a").unwrap();
+        }
+        zw.finish().unwrap();
+    }
+    let many_err = crate::spell::admit_and_parse_dictionary_archive(
+        &many_zip, None, None, None, None, None, None,
+    )
+    .err()
+    .expect("260 entries must be rejected before ZipArchive construction");
+    assert!(
+        many_err.to_string().contains("too many entries"),
+        "{many_err}"
+    );
 }

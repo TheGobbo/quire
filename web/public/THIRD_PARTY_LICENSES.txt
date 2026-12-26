@@ -1,0 +1,29 @@
+Third-Party Licenses and Source Availability Notices
+====================================================
+
+Quire itself is licensed under the MIT License (see LICENSE).
+Distributed binaries and web builds include the following third-party components
+whose licenses require notice or source availability:
+
+1. spellbook (v0.4.2)
+   License: Mozilla Public License 2.0 (MPL-2.0)
+   Copyright: Helix Editor contributors
+   Upstream source: https://github.com/helix-editor/spellbook
+   Crate release: https://crates.io/crates/spellbook/0.4.2
+   License text: https://www.mozilla.org/en-US/MPL/2.0/
+
+   Notice under MPL-2.0 Section 3.2(a):
+   The `spellbook` crate is linked unmodified as a dependency in Quire's Larger Work.
+   Its Source Code Form is publicly available at the upstream repository and crate
+   release URLs listed above (and in Quire's Cargo.lock dependency record).
+
+2. Liberation Serif (Regular, Italic, Bold, Bold Italic)
+   License: SIL Open Font License 1.1 (OFL-1.1)
+   Upstream source: https://github.com/liberationfonts/liberation-fonts
+   License text: https://openfontlicense.org/
+
+3. Optional On-Demand Starter Dictionaries (downloaded only on explicit user request)
+   Starter Hunspell dictionary packs hosted separately under `/dictionaries/` are NOT
+   embedded in Quire's native executable or WebAssembly binary. Each downloaded pack
+   includes its upstream LICENSE file inside the archive and displays its attribution
+   in Quire's Library -> Dictionaries panel.
