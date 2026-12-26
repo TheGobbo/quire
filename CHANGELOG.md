@@ -6,6 +6,11 @@ one a binder would notice. `make release` renames that heading to the version an
 release tag, which is where the GitHub release notes come from; the rest stays here as detailed
 notes.
 
+## Unreleased
+
+- **Restored the missing placard in Chapter III of the tutorial sample book.** *The Canterville
+  Ghost* now includes the "YE OTIS GHOSTE" placard after "he read these fearful words:--".
+
 ## 2026.12.24
 
 ### Highlights

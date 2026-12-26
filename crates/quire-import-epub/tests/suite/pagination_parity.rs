@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use quire_core::model::ChapterStart;
+use quire_core::model::{Block, ChapterStart, Inline, TextAlign};
 use quire_core::session::{QuireSession, TocPatch, TypographyPatch};
 use quire_core::structure::{TocPreviewEntry, estimate_volume_pagination};
 use quire_import_epub::EpubImporter;
@@ -140,4 +140,38 @@ fn sample_epub_estimate_matches_compiled_book_for_each_chapter_start() {
             assert_eq!(pages(&p.estimated_toc), pages(&p.compiled_toc));
         }
     }
+}
+
+#[test]
+fn sample_epub_preserves_chapter_three_placard() {
+    let session = sample_session();
+    let work = session.project().expect("project").work().expect("work");
+    let ch3 = work
+        .tree
+        .iter()
+        .find(|node| node.title == "Chapter III")
+        .expect("Chapter III in sample EPUB");
+    let intro_idx = ch3
+        .blocks
+        .iter()
+        .position(|block| block.plain_text().contains("he read these fearful words:"))
+        .expect("placard lead-in paragraph");
+    let placard = ch3.blocks.get(intro_idx + 1).expect("placard block");
+    let Block::Paragraph { content, align } = placard else {
+        panic!("expected centered paragraph for placard, got {placard:?}");
+    };
+    assert_eq!(*align, Some(TextAlign::Center));
+    assert_eq!(
+        content.as_slice(),
+        &[
+            Inline::Text("YE OTIS GHOSTE".into()),
+            Inline::LineBreak,
+            Inline::LineBreak,
+            Inline::Text("Ye Onlie True and Originale Spook,".into()),
+            Inline::LineBreak,
+            Inline::Text("Beware of Ye Imitationes.".into()),
+            Inline::LineBreak,
+            Inline::Text("All others are counterfeite.".into()),
+        ]
+    );
 }
