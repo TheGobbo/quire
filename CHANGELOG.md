@@ -8,6 +8,11 @@ notes.
 
 ## Unreleased
 
+- **Redesigned duplex calibration sheet.** Replaced the overlapping center grid and front box with
+  an open center bullseye, separate single-sided `BACK X` and `BACK Y` rulers (0.5 mm ticks
+  numbered every 2 mm), longer front and back crosshairs that keep crossing the scales under full
+  printer drift, and clean 1 mm corner ticks with a back-face note on reading skew versus paper
+  shrink.
 - **Restored the missing placard in Chapter III of the tutorial sample book.** *The Canterville
   Ghost* now includes the "YE OTIS GHOSTE" placard after "he read these fearful words:--".
 

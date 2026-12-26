@@ -417,10 +417,16 @@ fn calibration_labels_stay_inside_the_frame_and_clear_of_each_other() {
                 })
                 .count();
             assert_eq!(gauge_labels, if front { 8 } else { 0 }, "{w} x {h} mm");
-            for label in ["-3", "0", "+3", "FOLD"] {
+            for label in ["-3", "+3", "FOLD"] {
                 let count = words.iter().filter(|w| w.4 == label).count();
                 assert_eq!(count, if front { 2 } else { 0 }, "{w} x {h} mm: {label}");
             }
+            // Both front (two fold rulers) and back (BACK X and BACK Y rulers) print two 0 labels.
+            assert_eq!(
+                words.iter().filter(|w| w.4 == "0").count(),
+                2,
+                "{w} x {h} mm: 0"
+            );
             for (i, &(l, t, r, b, text)) in words.iter().enumerate() {
                 for &(x, y, x2, y2, other) in &words[i + 1..] {
                     assert!(
@@ -451,10 +457,12 @@ fn calibration_sheet_axes_flip_edges_and_corner_wedge() {
     assert!(front_ops.contains("FRONT TOP-LEFT"));
     assert!(back_ops.contains("BACK: MUST OVERLAP FRONT WEDGE"));
     assert!(
-        back_ops.contains("(+5mm)")
-            && back_ops.contains("(+10mm +X)")
-            && back_ops.contains("(+10mm +Y)"),
-        "graduated ±5/±10mm +X/+Y axes must live on BACK for zero mental mirroring"
+        back_ops.contains("BACK X (mm)")
+            && back_ops.contains("BACK Y (mm)")
+            && back_ops.contains("(+2)")
+            && back_ops.contains("(+10)")
+            && back_ops.contains("(-10)"),
+        "graduated ±10 mm BACK X and BACK Y scales must live on BACK for zero mental mirroring"
     );
     let dx = format!("{:.4}", 1.0 * MM_TO_PT);
     let dy = format!("{:.4}", -0.5 * MM_TO_PT);

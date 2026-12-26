@@ -102,18 +102,9 @@ const FRONT_HINTS: &[&str] = &[
 ];
 const BACK_HINTS: &[&str] = &[
     "Hold to light with the back upright.",
-    "Read the residual offset in 0.5 mm ticks.",
+    "Read the residual offset on BACK X and BACK Y (0.5 mm).",
     "ADD it to your current Back X and Y.",
-];
-const BACK_SCALE_LABELS: [(&str, f64, f64); 8] = [
-    ("+5mm", 2.8, -4.6),
-    ("+10mm +X", 10.6, -4.6),
-    ("-5mm", -9.1, 3.0),
-    ("-10mm", -18.5, 3.0),
-    ("+5mm", 3.0, 4.2),
-    ("+10mm +Y", 3.0, 9.2),
-    ("-5mm", -9.1, -5.8),
-    ("-10mm", -10.5, -10.8),
+    "Corners (1 mm): opposite = skew, symmetric = shrink.",
 ];
 
 const TITLE_SEPARATOR: &str = "  |  ";
@@ -407,15 +398,613 @@ impl YRuler {
     }
 }
 
+/// Advance width of bold Helvetica (`F2`). Digits, `+` and `-` match regular
+/// Helvetica; mixed uppercase/punctuation labels run ~4% wider, with an extra
+/// margin reserved when checking bounds.
+fn bold_text_width(text: &str, size: f64) -> f64 {
+    let factor = if text
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-'))
+    {
+        1.0
+    } else {
+        1.04
+    };
+    text_width(text, size) * factor
+}
+
+/// Geometry of the Back face's open center bullseye and non-colliding single-sided
+/// `BACK X` (below center) and `BACK Y` (right of center) millimeter scales.
+#[derive(Clone, Copy, Debug)]
+struct BackCenterScale {
+    /// Whole even millimetres each scale reaches in both directions (10, 8, 6, or 4).
+    reach_mm: i32,
+    /// Outer radius of the open center bullseye ring (mm).
+    bullseye_r_mm: f64,
+    /// Distance below `cy` to the BACK X spine (mm).
+    bar_x_off_mm: f64,
+    /// Distance right of `cx` to the BACK Y spine (mm).
+    bar_y_off_mm: f64,
+    /// Length of the 0, even-mm, odd-mm, and 0.5 mm ticks (mm).
+    tick_zero_mm: f64,
+    tick_even_mm: f64,
+    tick_odd_mm: f64,
+    tick_half_mm: f64,
+    /// Font sizes (pt) for even-mm numbers, bold `0`, and axis titles.
+    num_size: f64,
+    zero_size: f64,
+    axis_size: f64,
+    x_title: &'static str,
+    y_title: &'static str,
+}
+
+impl BackCenterScale {
+    const TIERS: [Self; 4] = [
+        Self {
+            reach_mm: 10,
+            bullseye_r_mm: 2.0,
+            bar_x_off_mm: 6.0,
+            bar_y_off_mm: 13.5,
+            tick_zero_mm: 3.2,
+            tick_even_mm: 2.5,
+            tick_odd_mm: 1.7,
+            tick_half_mm: 0.95,
+            num_size: 4.1,
+            zero_size: 4.6,
+            axis_size: 5.0,
+            x_title: "<- -X   BACK X (mm)   +X ->",
+            y_title: "<- -Y   BACK Y (mm)   +Y ->",
+        },
+        Self {
+            reach_mm: 8,
+            bullseye_r_mm: 1.8,
+            bar_x_off_mm: 5.5,
+            bar_y_off_mm: 10.8,
+            tick_zero_mm: 3.0,
+            tick_even_mm: 2.3,
+            tick_odd_mm: 1.6,
+            tick_half_mm: 0.9,
+            num_size: 4.2,
+            zero_size: 4.6,
+            axis_size: 4.4,
+            x_title: "-X  BACK X (mm)  +X",
+            y_title: "-Y  BACK Y (mm)  +Y",
+        },
+        Self {
+            reach_mm: 6,
+            bullseye_r_mm: 1.6,
+            bar_x_off_mm: 4.5,
+            bar_y_off_mm: 8.6,
+            tick_zero_mm: 2.6,
+            tick_even_mm: 2.1,
+            tick_odd_mm: 1.4,
+            tick_half_mm: 0.85,
+            num_size: 4.0,
+            zero_size: 4.4,
+            axis_size: 4.0,
+            x_title: "-X BACK X +X",
+            y_title: "-Y BACK Y +Y",
+        },
+        Self {
+            reach_mm: 4,
+            bullseye_r_mm: 1.4,
+            bar_x_off_mm: 3.5,
+            bar_y_off_mm: 6.2,
+            tick_zero_mm: 2.2,
+            tick_even_mm: 1.8,
+            tick_odd_mm: 1.25,
+            tick_half_mm: 0.75,
+            num_size: 3.8,
+            zero_size: 4.0,
+            axis_size: 3.6,
+            x_title: "BACK X",
+            y_title: "BACK Y",
+        },
+    ];
+
+    /// Distance below `cy` to the bottom of the BACK X axis title (mm).
+    fn x_band_bottom_mm(self) -> f64 {
+        let num_top = self.bar_x_off_mm + self.tick_zero_mm + 0.55;
+        let num_desc = num_top + (CAP_HEIGHT + 0.21) * self.zero_size / MM;
+        let title_top = num_desc + 0.7;
+        title_top + (CAP_HEIGHT + 0.21) * self.axis_size / MM
+    }
+
+    /// Distance right of `cx` to the right edge of the BACK Y axis title (mm).
+    fn y_band_right_mm(self) -> f64 {
+        let num_left = self.bar_y_off_mm + self.tick_zero_mm + 0.6;
+        let widest_num = bold_text_width(&ruler_label(self.reach_mm), self.num_size) / MM;
+        let title_left = num_left + widest_num + 0.9;
+        title_left + (CAP_HEIGHT + 0.21) * self.axis_size / MM
+    }
+
+    /// Distance left of `cx` covered by BACK X ticks, `-reach`, or axis title (mm).
+    fn x_band_left_mm(self) -> f64 {
+        let end_num = f64::from(self.reach_mm)
+            + bold_text_width(&ruler_label(-self.reach_mm), self.num_size) * 0.5 / MM;
+        let title_half = bold_text_width(self.x_title, self.axis_size) * 0.5 / MM;
+        end_num.max(title_half).max(self.bullseye_r_mm)
+    }
+
+    /// Distance above `cy` covered by BACK Y ticks, `+reach`, or rotated axis title (mm).
+    fn y_band_top_mm(self) -> f64 {
+        let end_num = f64::from(self.reach_mm) + 0.6 * self.num_size / MM;
+        let title_half = bold_text_width(self.y_title, self.axis_size) * 0.5 / MM;
+        end_num.max(title_half).max(self.bullseye_r_mm)
+    }
+
+    /// Distance below `cy` covered by either BACK X or BACK Y (mm).
+    fn total_down_mm(self) -> f64 {
+        self.x_band_bottom_mm().max(self.y_band_top_mm())
+    }
+
+    /// First point below `cy` where the Back vertical guide can resume past BACK X (mm).
+    fn vertical_resume_mm(self) -> f64 {
+        self.x_band_bottom_mm() + 1.0
+    }
+
+    /// First point right of `cx` where the Back horizontal guide can resume past BACK Y (mm).
+    fn horizontal_resume_mm(self) -> f64 {
+        self.y_band_right_mm() + 1.0
+    }
+
+    /// Bounding box of the Back center cluster in Back coordinates `[left, bottom, right, top]`.
+    fn bounds(self, cx: f64, cy: f64) -> [f64; 4] {
+        [
+            cx - self.x_band_left_mm() * MM,
+            cy - self.total_down_mm() * MM,
+            cx + self.y_band_right_mm() * MM,
+            cy + self.y_band_top_mm() * MM,
+        ]
+    }
+
+    /// Pick the largest readable tier that fits inside the available sheet room and
+    /// leaves the Back guides clear of the labels (falling back to the most compact tier).
+    fn choose(
+        avail_left_mm: f64,
+        avail_right_mm: f64,
+        avail_down_mm: f64,
+        avail_up_mm: f64,
+        max_arm_right_mm: f64,
+        max_arm_down_mm: f64,
+    ) -> Self {
+        let fits_box = |s: Self| {
+            s.x_band_left_mm() <= avail_left_mm
+                && s.y_band_right_mm() <= avail_right_mm
+                && s.total_down_mm() <= avail_down_mm
+                && s.y_band_top_mm() <= avail_up_mm
+        };
+        // Prefer a tier where both Front crosshair arms extend completely past the
+        // BACK X and BACK Y label bands (giving generous drift crossing AND clean stubs).
+        if let Some(tier) = Self::TIERS.into_iter().find(|&s| {
+            fits_box(s)
+                && max_arm_right_mm >= s.horizontal_resume_mm() + 0.5
+                && max_arm_down_mm >= s.vertical_resume_mm() + 0.5
+        }) {
+            return tier;
+        }
+        Self::TIERS
+            .into_iter()
+            .find(|&s| fits_box(s))
+            .unwrap_or(*Self::TIERS.last().expect("tiers"))
+    }
+}
+
+/// Asymmetric crosshair arm lengths in Back coordinates: `[left, right, down, up]` in mm.
+/// On standard stock all four equal `MAX_CENTER_ARM_MM` (30 mm). On cramped stock, each
+/// arm stops politely before whatever ruler, title, or hint borders that side, and never
+/// terminates inside a Back scale label band.
+#[derive(Clone, Copy, Debug)]
+struct CrosshairArms {
+    left_mm: f64,
+    right_mm: f64,
+    down_mm: f64,
+    up_mm: f64,
+}
+
+impl CrosshairArms {
+    /// Mirror horizontally into Front coordinates so every Front vertex registers with Back.
+    fn mirrored(self) -> Self {
+        Self {
+            left_mm: self.right_mm,
+            right_mm: self.left_mm,
+            down_mm: self.down_mm,
+            up_mm: self.up_mm,
+        }
+    }
+
+    fn segments(self, x: f64, y: f64) -> [[f64; 4]; 2] {
+        [
+            [x - self.left_mm * MM, y, x + self.right_mm * MM, y],
+            [x, y - self.down_mm * MM, x, y + self.up_mm * MM],
+        ]
+    }
+}
+
+/// Maximum half-length of the center crosshair arms when stock has room (mm).
+/// At 30 mm, even a full ±10 mm printer shift still slices cleanly past both
+/// BACK X (6..9.2 mm) and BACK Y (13.5..16.7 mm) tick bars.
+const MAX_CENTER_ARM_MM: f64 = 30.0;
+const MAX_CORNER_OUT_ARM_MM: f64 = 10.0;
+const MAX_CORNER_IN_ARM_MM: f64 = 14.0;
+
+/// Keep an arm's tip out of a scale's label band `[tick_tip, resume]` so Back's
+/// guide line never crosses a number or axis title while keeping exact registration.
+fn avoid_label_band(arm_mm: f64, tick_tip_mm: f64, resume_mm: f64) -> f64 {
+    if arm_mm > tick_tip_mm && arm_mm < resume_mm + 0.5 {
+        tick_tip_mm
+    } else {
+        arm_mm
+    }
+}
+
+/// Draw a smooth vector circle using 4 cubic Bezier segments.
+fn draw_circle(ops: &mut String, cx: f64, cy: f64, r: f64, lw: f64) {
+    let k = 0.552_284_75 * r;
+    let _ = writeln!(
+        ops,
+        "{lw:.2} w {:.3} {:.3} m {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c {:.3} {:.3} {:.3} {:.3} {:.3} {:.3} c S",
+        cx + r,
+        cy,
+        cx + r,
+        cy + k,
+        cx + k,
+        cy + r,
+        cx,
+        cy + r,
+        cx - k,
+        cy + r,
+        cx - r,
+        cy + k,
+        cx - r,
+        cy,
+        cx - r,
+        cy - k,
+        cx - k,
+        cy - r,
+        cx,
+        cy - r,
+        cx + k,
+        cy - r,
+        cx + r,
+        cy - k,
+        cx + r,
+        cy,
+    );
+}
+
+fn draw_back_center_scales(
+    ops: &mut String,
+    cx: f64,
+    cy: f64,
+    arms: CrosshairArms,
+    scale: BackCenterScale,
+) {
+    let bull_r = scale.bullseye_r_mm * MM;
+    let inner_r = (scale.bullseye_r_mm * 0.35).max(0.55) * MM;
+    let bar_x_y = cy - scale.bar_x_off_mm * MM;
+    let bar_y_x = cx + scale.bar_y_off_mm * MM;
+
+    // Open center bullseye (two crisp concentric rings, zero waffle ticks).
+    draw_circle(ops, cx, cy, bull_r, 0.55);
+    draw_circle(ops, cx, cy, inner_r, 0.35);
+
+    // Subtle dashed Back guide arms matching Front's exact outer endpoints,
+    // interrupted cleanly across the bullseye and across the BACK X / BACK Y label bands.
+    let _ = write!(ops, "0.35 w [2 2] 0 d ");
+    // Left arm (-X)
+    let _ = write!(
+        ops,
+        "{:.3} {cy:.3} m {:.3} {cy:.3} l ",
+        cx - arms.left_mm * MM,
+        cx - bull_r
+    );
+    // Top arm (+Y)
+    let _ = write!(
+        ops,
+        "{cx:.3} {:.3} m {cx:.3} {:.3} l ",
+        cy + bull_r,
+        cy + arms.up_mm * MM
+    );
+    // Right arm (+X): when the arm stops on or before the 0-tick tip, draw straight to its
+    // endpoint (lying along the 0 tick, clear of labels); otherwise stop at the BACK Y spine
+    // and resume cleanly past the BACK Y labels.
+    let right_tip = cx + arms.right_mm * MM;
+    let right_tick_tip = bar_y_x + scale.tick_zero_mm * MM;
+    let right_resume = cx + scale.horizontal_resume_mm() * MM;
+    if right_tip <= right_tick_tip + 0.01 {
+        let _ = write!(
+            ops,
+            "{:.3} {cy:.3} m {right_tip:.3} {cy:.3} l ",
+            cx + bull_r
+        );
+    } else {
+        let _ = write!(ops, "{:.3} {cy:.3} m {bar_y_x:.3} {cy:.3} l ", cx + bull_r);
+        if right_tip > right_resume + 0.1 {
+            let _ = write!(ops, "{right_resume:.3} {cy:.3} m {right_tip:.3} {cy:.3} l ");
+        }
+    }
+    // Bottom arm (-Y): same clean interruption across BACK X labels.
+    let down_tip = cy - arms.down_mm * MM;
+    let down_tick_tip = bar_x_y - scale.tick_zero_mm * MM;
+    let down_resume = cy - scale.vertical_resume_mm() * MM;
+    if down_tip >= down_tick_tip - 0.01 {
+        let _ = write!(ops, "{cx:.3} {:.3} m {cx:.3} {down_tip:.3} l ", cy - bull_r);
+    } else {
+        let _ = write!(ops, "{cx:.3} {:.3} m {cx:.3} {bar_x_y:.3} l ", cy - bull_r);
+        if down_tip < down_resume - 0.1 {
+            let _ = write!(ops, "{cx:.3} {down_resume:.3} m {cx:.3} {down_tip:.3} l ");
+        }
+    }
+    ops.push_str("S [] 0 d\n");
+
+    // --- BACK X single-sided ruler (below center, ticks hanging downward) ---
+    let reach = scale.reach_mm;
+    let span = f64::from(reach) * MM;
+    let _ = writeln!(
+        ops,
+        "0.55 w {:.3} {bar_x_y:.3} m {:.3} {bar_x_y:.3} l S",
+        cx - span - 0.6 * MM,
+        cx + span + 0.6 * MM
+    );
+    let num_base_y = bar_x_y - (scale.tick_zero_mm + 0.55) * MM - scale.zero_size * CAP_HEIGHT;
+    for half in -2 * reach..=2 * reach {
+        let x = cx + f64::from(half) * 0.5 * MM;
+        let is_zero = half == 0;
+        let is_even = half % 4 == 0;
+        let is_int = half % 2 == 0;
+        let (len, lw) = if is_zero {
+            (scale.tick_zero_mm, 0.72)
+        } else if is_even {
+            (scale.tick_even_mm, 0.52)
+        } else if is_int {
+            (scale.tick_odd_mm, 0.40)
+        } else {
+            (scale.tick_half_mm, 0.25)
+        };
+        let _ = writeln!(
+            ops,
+            "{lw:.2} w {x:.3} {bar_x_y:.3} m {x:.3} {:.3} l S",
+            bar_x_y - len * MM
+        );
+        if is_even {
+            let mm = half / 2;
+            let label = ruler_label(mm);
+            let fs = if is_zero {
+                scale.zero_size
+            } else {
+                scale.num_size
+            };
+            let w = bold_text_width(&label, fs);
+            // Offset `+10` slightly right (and `-10` slightly left) so even at 4.4 pt
+            // bold it keeps clear white space beside `+8` / `-8` in Poppler `-bbox`.
+            let lx = if mm == 10 {
+                let prev_right = cx + 8.0 * MM + bold_text_width("+8", fs) * 0.5;
+                (x - w * 0.5).max(prev_right + 0.55)
+            } else if mm == -10 {
+                let prev_left = cx - 8.0 * MM - bold_text_width("-8", fs) * 0.5;
+                (x - w * 0.5).min(prev_left - 0.55 - w)
+            } else {
+                x - w * 0.5
+            };
+            let _ = writeln!(
+                ops,
+                "BT /F2 {fs:.2} Tf {lx:.3} {num_base_y:.3} Td ({label}) Tj ET"
+            );
+        }
+    }
+    let x_title_w = bold_text_width(scale.x_title, scale.axis_size);
+    let x_title_y = num_base_y - 0.21 * scale.zero_size - 0.7 * MM - scale.axis_size * CAP_HEIGHT;
+    let _ = writeln!(
+        ops,
+        "BT /F2 {:.2} Tf {:.3} {x_title_y:.3} Td ({}) Tj ET",
+        scale.axis_size,
+        cx - x_title_w * 0.5,
+        scale.x_title
+    );
+
+    // --- BACK Y single-sided ruler (right of center, ticks extending rightward) ---
+    let _ = writeln!(
+        ops,
+        "0.55 w {bar_y_x:.3} {:.3} m {bar_y_x:.3} {:.3} l S",
+        cy - span - 0.6 * MM,
+        cy + span + 0.6 * MM
+    );
+    let num_x = bar_y_x + (scale.tick_zero_mm + 0.6) * MM;
+    for half in -2 * reach..=2 * reach {
+        let y = cy + f64::from(half) * 0.5 * MM;
+        let is_zero = half == 0;
+        let is_even = half % 4 == 0;
+        let is_int = half % 2 == 0;
+        let (len, lw) = if is_zero {
+            (scale.tick_zero_mm, 0.72)
+        } else if is_even {
+            (scale.tick_even_mm, 0.52)
+        } else if is_int {
+            (scale.tick_odd_mm, 0.40)
+        } else {
+            (scale.tick_half_mm, 0.25)
+        };
+        let _ = writeln!(
+            ops,
+            "{lw:.2} w {bar_y_x:.3} {y:.3} m {:.3} {y:.3} l S",
+            bar_y_x + len * MM
+        );
+        if is_even {
+            let mm = half / 2;
+            let label = ruler_label(mm);
+            let fs = if is_zero {
+                scale.zero_size
+            } else {
+                scale.num_size
+            };
+            let ly = y - fs * CAP_HEIGHT * 0.5;
+            let _ = writeln!(
+                ops,
+                "BT /F2 {fs:.2} Tf {num_x:.3} {ly:.3} Td ({label}) Tj ET"
+            );
+        }
+    }
+    let widest_num = bold_text_width(&ruler_label(reach), scale.num_size);
+    let y_title_x = num_x + widest_num + 0.9 * MM + scale.axis_size * CAP_HEIGHT;
+    let y_title_len = bold_text_width(scale.y_title, scale.axis_size);
+    let _ = writeln!(
+        ops,
+        "BT /F2 {:.2} Tf 0 1 -1 0 {y_title_x:.3} {:.3} Tm ({}) Tj ET",
+        scale.axis_size,
+        cy - y_title_len * 0.5,
+        scale.y_title
+    );
+}
+
+/// Geometry of a corner Back target's non-colliding single-sided 1 mm X and Y tick bars.
+#[derive(Clone, Copy, Debug)]
+struct CornerTicks {
+    reach_mm: i32,
+    bar_x_off_mm: f64,
+    bar_y_off_mm: f64,
+    tick_zero_mm: f64,
+    tick_five_mm: f64,
+    tick_one_mm: f64,
+}
+
+impl CornerTicks {
+    fn for_inward_arm(inward_mm: f64) -> Self {
+        if inward_mm >= 9.0 {
+            Self {
+                reach_mm: 5,
+                bar_x_off_mm: 3.0,
+                bar_y_off_mm: 6.0,
+                tick_zero_mm: 2.0,
+                tick_five_mm: 1.8,
+                tick_one_mm: 1.2,
+            }
+        } else {
+            Self {
+                reach_mm: 3,
+                bar_x_off_mm: 2.4,
+                bar_y_off_mm: 4.2,
+                tick_zero_mm: 1.6,
+                tick_five_mm: 1.4,
+                tick_one_mm: 1.0,
+            }
+        }
+    }
+}
+
+fn corner_arms(ix: f64, iy: f64, out_mm: f64, in_mm: f64) -> CrosshairArms {
+    CrosshairArms {
+        left_mm: if ix < 0.0 { in_mm } else { out_mm },
+        right_mm: if ix > 0.0 { in_mm } else { out_mm },
+        down_mm: if iy < 0.0 { in_mm } else { out_mm },
+        up_mm: if iy > 0.0 { in_mm } else { out_mm },
+    }
+}
+
+fn draw_back_corner_target(
+    ops: &mut String,
+    tx: f64,
+    ty: f64,
+    ix: f64,
+    iy: f64,
+    arms: CrosshairArms,
+    ticks: CornerTicks,
+) {
+    let bull_r = 1.2 * MM;
+    draw_circle(ops, tx, ty, bull_r, 0.45);
+    // Dashed Back guide crosshair stopping cleanly at the open bullseye ring while
+    // keeping Front's exact outer endpoints.
+    let _ = writeln!(
+        ops,
+        "0.35 w [2 2] 0 d {:.3} {ty:.3} m {:.3} {ty:.3} l {:.3} {ty:.3} m {:.3} {ty:.3} l {tx:.3} {:.3} m {tx:.3} {:.3} l {tx:.3} {:.3} m {tx:.3} {:.3} l S [] 0 d",
+        tx - arms.left_mm * MM,
+        tx - bull_r,
+        tx + bull_r,
+        tx + arms.right_mm * MM,
+        ty - arms.down_mm * MM,
+        ty - bull_r,
+        ty + bull_r,
+        ty + arms.up_mm * MM
+    );
+
+    let span = f64::from(ticks.reach_mm) * MM;
+    // Corner X tick bar (offset inward along Y, ticks point further inward along Y).
+    let bx_y = ty + iy * ticks.bar_x_off_mm * MM;
+    let _ = writeln!(
+        ops,
+        "0.45 w {:.3} {bx_y:.3} m {:.3} {bx_y:.3} l S",
+        tx - span,
+        tx + span
+    );
+    for mm in -ticks.reach_mm..=ticks.reach_mm {
+        let x = tx + f64::from(mm) * MM;
+        let (len, lw) = if mm == 0 {
+            (ticks.tick_zero_mm, 0.60)
+        } else if mm.abs() == ticks.reach_mm {
+            (ticks.tick_five_mm, 0.48)
+        } else {
+            (ticks.tick_one_mm, 0.32)
+        };
+        let _ = writeln!(
+            ops,
+            "{lw:.2} w {x:.3} {bx_y:.3} m {x:.3} {:.3} l S",
+            bx_y + iy * len * MM
+        );
+    }
+
+    // Corner Y tick bar (offset inward along X past X bar's span, ticks point further inward).
+    let by_x = tx + ix * ticks.bar_y_off_mm * MM;
+    let _ = writeln!(
+        ops,
+        "0.45 w {by_x:.3} {:.3} m {by_x:.3} {:.3} l S",
+        ty - span,
+        ty + span
+    );
+    for mm in -ticks.reach_mm..=ticks.reach_mm {
+        let y = ty + f64::from(mm) * MM;
+        let (len, lw) = if mm == 0 {
+            (ticks.tick_zero_mm, 0.60)
+        } else if mm.abs() == ticks.reach_mm {
+            (ticks.tick_five_mm, 0.48)
+        } else {
+            (ticks.tick_one_mm, 0.32)
+        };
+        let _ = writeln!(
+            ops,
+            "{lw:.2} w {by_x:.3} {y:.3} m {:.3} {y:.3} l S",
+            by_x + ix * len * MM
+        );
+    }
+}
+
+fn draw_front_target(ops: &mut String, tx: f64, ty: f64, arms: CrosshairArms, is_center: bool) {
+    let lw = if is_center { 0.75 } else { 0.60 };
+    let dot_r = if is_center { 0.35 * MM } else { 0.28 * MM };
+    let _ = writeln!(
+        ops,
+        "{lw:.2} w {:.3} {ty:.3} m {:.3} {ty:.3} l {tx:.3} {:.3} m {tx:.3} {:.3} l S",
+        tx - arms.left_mm * MM,
+        tx + arms.right_mm * MM,
+        ty - arms.down_mm * MM,
+        ty + arms.up_mm * MM
+    );
+    // Tiny solid center dot (re f) registers inside Back's open bullseye ring without
+    // obscuring the flanking BACK X / BACK Y scales.
+    let _ = writeln!(
+        ops,
+        "{:.3} {:.3} {:.3} {:.3} re f",
+        tx - dot_r,
+        ty - dot_r,
+        dot_r * 2.0,
+        dot_r * 2.0
+    );
+}
+
 fn segments_cross(a: [f64; 4], b: [f64; 4]) -> bool {
     a[0] <= b[2] + CLEARANCE
         && b[0] <= a[2] + CLEARANCE
         && a[1] <= b[3] + CLEARANCE
         && b[1] <= a[3] + CLEARANCE
-}
-
-fn target_arms(x: f64, y: f64, arm: f64) -> [[f64; 4]; 2] {
-    [[x - arm, y, x + arm, y], [x, y - arm, x, y + arm]]
 }
 
 fn build_calibration_side_ops(
@@ -571,8 +1160,6 @@ fn side_ops(
     let cy = half_y
         .max(bottom + RULER_CLEARANCE)
         .min(top - RULER_CLEARANCE);
-    let room_x = (cx - left).min(right - cx) / MM;
-    let room_y = (cy - bottom).min(top - cy) / MM;
 
     // Lay out in the front's frame, which mirrors X about the sheet middle.
     // Move the matching front marks with the frame so the distance to their
@@ -639,28 +1226,61 @@ fn side_ops(
     let x1 = left + 18.0 * MM;
     let x2 = right - 18.0 * MM;
     let y2 = top - 26.0 * MM;
-    // On short stock leave a gap between arms without shortening the 5 mm scales,
-    // and stop the lower arms above the hint lines.
-    let corner_arm_mm = ((y2 - y1) * 0.5 / MM - 1.0)
-        .min(10.0)
+    // On short stock leave a gap between upper/lower corner arms, and stop the
+    // lower arms above the hint lines. Outward arms stay <= 10 mm to clear frame,
+    // title and hints; inward arms reach up to 14 mm so even a full ±5 mm corner
+    // drift slices cleanly across both single-sided corner tick bars.
+    let corner_out_mm = ((y2 - y1) * 0.5 / MM - 1.0)
+        .min(MAX_CORNER_OUT_ARM_MM)
         .min((y1 - hint_top - CLEARANCE) / MM);
-    let corner_arm = corner_arm_mm * MM;
-    // Keep all four auxiliary targets clear of the fold, the central ruler
-    // labels and the fold rulers. A ruler that meets a top corner first
-    // moves below the corners if the centre target keeps its scale.
-    let clear_x = room_x - 18.0 - corner_arm_mm;
-    let clear_y = (cy - y1).min(y2 - cy) / MM - corner_arm_mm;
+    let corner_in_mm = ((y2 - y1) * 0.5 / MM - 1.0)
+        .min(MAX_CORNER_IN_ARM_MM)
+        .max(corner_out_mm);
+    let corner_ticks = CornerTicks::for_inward_arm(corner_in_mm);
     let front_corners = [x1, x2].map(|x| sheet_w - x);
+    let front_corner_specs = [
+        (front_corners[1], y1, 1.0, 1.0),
+        (front_corners[0], y1, -1.0, 1.0),
+        (front_corners[1], y2, 1.0, -1.0),
+        (front_corners[0], y2, -1.0, -1.0),
+    ];
+    let back_corner_specs = [
+        (x1, y1, 1.0, 1.0),
+        (x2, y1, -1.0, 1.0),
+        (x1, y2, 1.0, -1.0),
+        (x2, y2, -1.0, -1.0),
+    ];
     let corner_hits = |area: [f64; 4]| {
-        front_corners.iter().any(|&x| {
-            [y1, y2].iter().any(|&y| {
-                target_arms(x, y, corner_arm)
-                    .iter()
-                    .any(|&arm| segments_cross(arm, area))
-            })
+        front_corner_specs.iter().any(|&(x, y, ix, iy)| {
+            corner_arms(ix, iy, corner_out_mm, corner_in_mm)
+                .segments(x, y)
+                .iter()
+                .any(|&arm| segments_cross(arm, area))
         })
     };
+    let back_corner_box = |tx: f64, ty: f64, ix: f64, iy: f64| {
+        let arms = corner_arms(ix, iy, corner_out_mm, corner_in_mm);
+        let tick_reach = f64::from(corner_ticks.reach_mm) * MM;
+        let bar_y_outer = (corner_ticks.bar_y_off_mm + corner_ticks.tick_zero_mm) * MM;
+        let bar_x_outer = (corner_ticks.bar_x_off_mm + corner_ticks.tick_zero_mm) * MM;
+        let min_x = (tx - arms.left_mm * MM)
+            .min(tx - tick_reach)
+            .min(tx + ix * bar_y_outer);
+        let max_x = (tx + arms.right_mm * MM)
+            .max(tx + tick_reach)
+            .max(tx + ix * bar_y_outer);
+        let min_y = (ty - arms.down_mm * MM)
+            .min(ty - tick_reach)
+            .min(ty + iy * bar_x_outer);
+        let max_y = (ty + arms.up_mm * MM)
+            .max(ty + tick_reach)
+            .max(ty + iy * bar_x_outer);
+        [min_x, min_y, max_x, max_y]
+    };
     let min_centre_arm = 11.0 * MM;
+    let back_title = side_title(spec, true);
+    let back_title_fs = (inner_w / (back_title.len() as f64 * 0.61)).min(9.5);
+    let back_title_bottom = top - 14.0 * MM - 0.21 * back_title_fs;
 
     // The image shift Y ruler runs along the left edge inside the frame. Title
     // and hint lines beside it make way, and it moves past the corner
@@ -729,10 +1349,14 @@ fn side_ops(
         };
         let mut x_ruler =
             x_ruler_at(below_title - TICK_HALF[2] - RULER_GAP - LABEL_SIZE * CAP_HEIGHT);
-        let mut corners_fit = clear_x >= 1.0 && (clear_x >= 24.0 || clear_y >= 21.0);
+        let mut corners_fit = corner_out_mm >= MIN_CORNER_ARM / MM;
         if corners_fit && corner_hits(x_ruler_box(&x_ruler)) {
             let lowered = x_ruler_at(
-                y2 - corner_arm - CLEARANCE - TICK_HALF[2] - RULER_GAP - LABEL_SIZE * CAP_HEIGHT,
+                y2 - corner_in_mm * MM
+                    - CLEARANCE
+                    - TICK_HALF[2]
+                    - RULER_GAP
+                    - LABEL_SIZE * CAP_HEIGHT,
             );
             if lowered.bottom() - CLEARANCE - cy >= min_centre_arm {
                 x_ruler = lowered;
@@ -742,20 +1366,125 @@ fn side_ops(
         }
         corners_fit &= !corner_hits(y_box);
 
-        // The centre target stops short of the image shift X ruler, and of the
-        // image shift Y ruler when its horizontal arm runs beside it.
-        let mut arm_mm = 20.0_f64
-            .min(room_x - 1.5)
-            .min(room_y - 17.0)
-            .min((x_ruler.bottom() - CLEARANCE - cy) / MM);
+        // Compute directional center arm budgets in Back coordinates (Front mirrors left/right).
+        let max_arm_left = MAX_CENTER_ARM_MM.min((cx - left) / MM - 1.5);
+        let mut max_arm_right = MAX_CENTER_ARM_MM.min((right - cx) / MM - 1.5);
+        // Front's leftward arm mirrors to Back's rightward arm; keep it clear of Front's Y ruler.
         if cy > y_low - CLEARANCE && cy < y_high + CLEARANCE {
-            arm_mm = arm_mm.min((front_cx - y_box[2] - CLEARANCE) / MM);
+            max_arm_right = max_arm_right.min((front_cx - y_box[2] - CLEARANCE) / MM);
         }
+        let max_arm_down = MAX_CENTER_ARM_MM.min((cy - hint_top - CLEARANCE) / MM);
+        let max_arm_up = MAX_CENTER_ARM_MM
+            .min((back_title_bottom - cy - CLEARANCE) / MM)
+            .min((x_ruler.bottom() - CLEARANCE - cy) / MM);
+
+        // Choose the largest non-colliding BackCenterScale that fits cleanly inside the frame,
+        // above hints, below title & fold-line top, and ideally inside the horizontal/vertical arms.
+        let fold_top_room_mm = (x_ruler.bottom() - RULER_GAP - cy) / MM - 1.5;
+        let avail_left_mm = (cx - left) / MM - 2.0;
+        let avail_right_mm = (right - cx) / MM - 2.0;
+        let avail_down_mm = (cy - hint_top) / MM - 2.5;
+        let avail_up_mm = ((back_title_bottom - cy) / MM - 1.5).min(fold_top_room_mm);
+        let back_scale = BackCenterScale::choose(
+            avail_left_mm,
+            avail_right_mm,
+            avail_down_mm,
+            avail_up_mm,
+            max_arm_right,
+            max_arm_down,
+        );
+
+        let mut center_arms = CrosshairArms {
+            left_mm: max_arm_left,
+            right_mm: avoid_label_band(
+                max_arm_right,
+                back_scale.bar_y_off_mm + back_scale.tick_zero_mm,
+                back_scale.horizontal_resume_mm(),
+            ),
+            down_mm: avoid_label_band(
+                max_arm_down,
+                back_scale.bar_x_off_mm + back_scale.tick_zero_mm,
+                back_scale.vertical_resume_mm(),
+            ),
+            up_mm: max_arm_up,
+        };
+
+        // Ensure corners stay strictly clear of both the center Back scale box and center arms.
+        let scale_box = back_scale.bounds(cx, cy);
+        if corners_fit {
+            let corner_overlaps_scale = back_corner_specs.iter().any(|&(tx, ty, ix, iy)| {
+                segments_cross(back_corner_box(tx, ty, ix, iy), scale_box)
+            });
+            if corner_overlaps_scale {
+                corners_fit = false;
+            } else {
+                // If a center arm would reach a corner target (e.g. A5 Landscape), shorten only
+                // that arm slightly if it stays outside the Back scale label band; otherwise hide corners.
+                let mut check_arms = center_arms;
+                for &(tx, ty, ix, iy) in &back_corner_specs {
+                    let cbox = back_corner_box(tx, ty, ix, iy);
+                    if cy >= cbox[1] - CLEARANCE && cy <= cbox[3] + CLEARANCE {
+                        if tx < cx {
+                            check_arms.left_mm =
+                                check_arms.left_mm.min((cx - cbox[2] - CLEARANCE) / MM);
+                        } else {
+                            check_arms.right_mm =
+                                check_arms.right_mm.min((cbox[0] - cx - CLEARANCE) / MM);
+                        }
+                    }
+                    if cx >= cbox[0] - CLEARANCE && cx <= cbox[2] + CLEARANCE {
+                        if ty < cy {
+                            check_arms.down_mm =
+                                check_arms.down_mm.min((cy - cbox[3] - CLEARANCE) / MM);
+                        } else {
+                            check_arms.up_mm =
+                                check_arms.up_mm.min((cbox[1] - cy - CLEARANCE) / MM);
+                        }
+                    }
+                }
+                check_arms.right_mm = avoid_label_band(
+                    check_arms.right_mm,
+                    back_scale.bar_y_off_mm + back_scale.tick_zero_mm,
+                    back_scale.horizontal_resume_mm(),
+                );
+                check_arms.down_mm = avoid_label_band(
+                    check_arms.down_mm,
+                    back_scale.bar_x_off_mm + back_scale.tick_zero_mm,
+                    back_scale.vertical_resume_mm(),
+                );
+                let arms_still_cross_scale = check_arms.right_mm
+                    >= back_scale.bar_y_off_mm + back_scale.tick_zero_mm - 0.01
+                    && check_arms.down_mm
+                        >= back_scale.bar_x_off_mm + back_scale.tick_zero_mm - 0.01
+                    && check_arms.left_mm >= back_scale.bullseye_r_mm + 2.0
+                    && check_arms.up_mm >= back_scale.bullseye_r_mm + 2.0;
+                if arms_still_cross_scale {
+                    center_arms = check_arms;
+                } else {
+                    corners_fit = false;
+                }
+            }
+        }
+
+        let min_arm = center_arms
+            .left_mm
+            .min(center_arms.right_mm)
+            .min(center_arms.down_mm)
+            .min(center_arms.up_mm);
         let crowded = segments_cross(x_ruler_box(&x_ruler), y_box)
             || y_box[2] + CLEARANCE > mid_x
             || y_high + CLEARANCE > wedge_label_bottom
             || x_ruler.caption_size.min(y_ruler.caption_size) < MIN_TEXT_SIZE;
-        (x_ruler, y_ruler, y_box, corners_fit, arm_mm, crowded)
+        (
+            x_ruler,
+            y_ruler,
+            y_box,
+            corners_fit,
+            back_scale,
+            center_arms,
+            min_arm,
+            crowded,
+        )
     };
     // Each ruler spans the bound plus its correction. On small stock both
     // shorten together, but never below the bound, until they keep clear of
@@ -764,15 +1493,15 @@ fn side_ops(
     let bound = PRINT_OFFSET_MAX_MM as i32;
     let wanted = [spec.print_offset_x_mm, spec.print_offset_y_mm].map(ruler_reach_mm);
     let base = layout(bound, bound);
-    let (x_ruler, y_ruler, y_ruler_box, corners_fit, arm_mm, _) = (0..wanted[0].max(wanted[1])
-        - bound)
-        .map(|k| layout((wanted[0] - k).max(bound), (wanted[1] - k).max(bound)))
-        .find(|l| !l.5 && l.3 == base.3 && l.4 >= base.4)
-        .unwrap_or(base);
+    let (x_ruler, y_ruler, y_ruler_box, corners_fit, back_scale, center_arms, _, _) =
+        (0..wanted[0].max(wanted[1]) - bound)
+            .map(|k| layout((wanted[0] - k).max(bound), (wanted[1] - k).max(bound)))
+            .find(|l| !l.7 && l.3 == base.3 && l.4.reach_mm >= base.4.reach_mm && l.6 >= base.6)
+            .unwrap_or(base);
     let (y_low, y_high) = (y_ruler_box[1], y_ruler_box[3]);
 
     // Draw in this face's frame.
-    let (left, right, cx, x1, x2) = if is_back {
+    let (left, right, face_cx, x1, x2) = if is_back {
         (left, right, cx, x1, x2)
     } else {
         (
@@ -801,7 +1530,9 @@ fn side_ops(
         let _ = writeln!(ops, "1 0 0 1 {off_x:.4} {off_y:.4} cm");
     }
 
-    // Outer registration frame + center fold line (broken cleanly around header & footer text bands).
+    // Outer registration frame + center fold line (broken cleanly around header, footer,
+    // and on Back around the center BACK X / BACK Y scale cluster so dashed lines never
+    // strike through numbers or axis titles).
     let _ = writeln!(
         ops,
         "0.5 w {:.3} {:.3} {:.3} {:.3} re S",
@@ -812,6 +1543,8 @@ fn side_ops(
     );
     let fold_start = -front_y.min(back_y) + 5.5 * MM;
     let fold_end = bottom - MM;
+    let fold_lo = hint_top + CLEARANCE;
+    let fold_hi = x_ruler.bottom() - RULER_GAP;
     ops.push_str("[3 3] 0 d ");
     if fold_start < fold_end {
         let _ = write!(
@@ -819,12 +1552,30 @@ fn side_ops(
             "{mid_x:.3} {fold_start:.3} m {mid_x:.3} {fold_end:.3} l "
         );
     }
-    let _ = writeln!(
-        ops,
-        "{mid_x:.3} {:.3} m {mid_x:.3} {:.3} l S [] 0 d",
-        hint_top + CLEARANCE,
-        x_ruler.bottom() - RULER_GAP
-    );
+    if is_back {
+        let scale_box = back_scale.bounds(cx, cy);
+        if mid_x >= scale_box[0] - CLEARANCE && mid_x <= scale_box[2] + CLEARANCE {
+            let gap_lo = (scale_box[1] - CLEARANCE).max(fold_lo);
+            let gap_hi = (scale_box[3] + CLEARANCE).min(fold_hi);
+            if gap_lo > fold_lo + 0.1 {
+                let _ = write!(ops, "{mid_x:.3} {fold_lo:.3} m {mid_x:.3} {gap_lo:.3} l ");
+            }
+            if fold_hi > gap_hi + 0.1 {
+                let _ = write!(ops, "{mid_x:.3} {gap_hi:.3} m {mid_x:.3} {fold_hi:.3} l ");
+            }
+            ops.push_str("S [] 0 d\n");
+        } else {
+            let _ = writeln!(
+                ops,
+                "{mid_x:.3} {fold_lo:.3} m {mid_x:.3} {fold_hi:.3} l S [] 0 d"
+            );
+        }
+    } else {
+        let _ = writeln!(
+            ops,
+            "{mid_x:.3} {fold_lo:.3} m {mid_x:.3} {fold_hi:.3} l S [] 0 d"
+        );
+    }
 
     // Asymmetric flip-edge verification corner triangle:
     // Front places a filled wedge in TOP-LEFT; Back places a hollow outline wedge in TOP-RIGHT
@@ -886,93 +1637,31 @@ fn side_ops(
         );
     }
 
-    // Center & 4 corner crosshairs.
-    // Graduated 0.5 mm / 1.0 mm ticks and +X/+Y arrows live on BACK (reading side) so there is
-    // ZERO mental mirroring across the paper; FRONT draws the clean alignment square.
-    let targets = [
-        (cx, cy, arm_mm),
-        (x1, y1, corner_arm_mm),
-        (x2, y1, corner_arm_mm),
-        (x1, y2, corner_arm_mm),
-        (x2, y2, corner_arm_mm),
-    ];
-    for (t_idx, (tx, ty, arm_mm)) in targets.into_iter().enumerate() {
-        if t_idx != 0 && !corners_fit {
-            break;
+    // Center & 4 corner targets.
+    // Both faces carry long matching crosshairs so held to light any shift stays
+    // parallel while rotation visibly scissors. Graduated single-sided BACK X /
+    // BACK Y rulers (0.5 mm ticks) and single-sided corner ticks (1 mm) live on
+    // BACK (reading side) so there is zero mental mirroring and zero tick waffle.
+    if is_back {
+        draw_back_center_scales(&mut ops, face_cx, cy, center_arms, back_scale);
+        if corners_fit {
+            for &(tx, ty, ix, iy) in &back_corner_specs {
+                let arms = corner_arms(ix, iy, corner_out_mm, corner_in_mm);
+                draw_back_corner_target(&mut ops, tx, ty, ix, iy, arms, corner_ticks);
+            }
         }
-        let arm = arm_mm * MM;
-        let _ = writeln!(
-            ops,
-            "0.5 w {:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S",
-            tx - arm,
-            ty,
-            tx + arm,
-            ty,
-            tx,
-            ty - arm,
-            tx,
-            ty + arm
-        );
-        if is_back {
-            let max_step = if t_idx == 0 { 20i32 } else { 10i32 };
-            for step in -max_step..=max_step {
-                if step == 0 {
-                    continue;
-                }
-                let d = (step as f64) * 0.5 * MM;
-                let five_mm = step % 10 == 0;
-                let major = step % 2 == 0;
-                let lw = if five_mm {
-                    0.65
-                } else if major {
-                    0.45
-                } else {
-                    0.25
-                };
-                let tick = if five_mm {
-                    4.0
-                } else if major {
-                    2.6
-                } else {
-                    1.4
-                } * MM;
-                let _ = writeln!(
-                    ops,
-                    "{lw:.2} w {:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S",
-                    tx + d,
-                    ty - tick * 0.5,
-                    tx + d,
-                    ty + tick * 0.5,
-                    tx - tick * 0.5,
-                    ty + d,
-                    tx + tick * 0.5,
-                    ty + d
-                );
+    } else {
+        draw_front_target(&mut ops, face_cx, cy, center_arms.mirrored(), true);
+        if corners_fit {
+            for (tx, ty, ix, iy) in [
+                (x1, y1, 1.0, 1.0),
+                (x2, y1, -1.0, 1.0),
+                (x1, y2, 1.0, -1.0),
+                (x2, y2, -1.0, -1.0),
+            ] {
+                let arms = corner_arms(ix, iy, corner_out_mm, corner_in_mm);
+                draw_front_target(&mut ops, tx, ty, arms, false);
             }
-            if t_idx == 0 {
-                // Stagger the X and Y labels into separate quadrants so even the
-                // innermost pair can be read without covering a half-millimetre tick.
-                let label_scale = (room_x / 23.0).min(1.0);
-                for (label, x_mm, y_mm) in BACK_SCALE_LABELS {
-                    let _ = writeln!(
-                        ops,
-                        "BT /F1 {:.2} Tf {:.3} {:.3} Td ({label}) Tj ET",
-                        6.5 * label_scale,
-                        tx + x_mm * label_scale * MM,
-                        ty + y_mm * MM
-                    );
-                }
-            }
-        } else {
-            let box_r = 2.0 * MM;
-            let _ = writeln!(
-                ops,
-                "0.75 w {:.3} {:.3} {:.3} {:.3} re S",
-                tx - box_r,
-                ty - box_r,
-                box_r * 2.0,
-                box_r * 2.0
-            );
         }
     }
 
@@ -1200,6 +1889,11 @@ mod tests {
                     scale *= n(0);
                 }
                 "m" | "l" => marks.push(point(n(0), n(1))),
+                "c" => {
+                    for i in 0..3 {
+                        point(n(2 * i), n(2 * i + 1));
+                    }
+                }
                 "Td" => {
                     point(n(0), n(1));
                 }
@@ -1256,11 +1950,12 @@ mod tests {
         }
     }
 
-    /// A text item's origin, angle and string as drawn in the face's own frame.
+    /// A text item's origin, angle, weight and string as drawn in the face's own frame.
     struct Text {
         x: f64,
         y: f64,
         size: f64,
+        bold: bool,
         turned: bool,
         text: String,
     }
@@ -1269,7 +1964,11 @@ mod tests {
         // Helvetica glyphs stay within 0.21 em below and 0.72 em above the baseline.
         fn bounds(&self) -> [f64; 4] {
             let (len, up, down) = (
-                text_width(&self.text, self.size),
+                if self.bold {
+                    bold_text_width(&self.text, self.size)
+                } else {
+                    text_width(&self.text, self.size)
+                },
                 CAP_HEIGHT * self.size,
                 0.21 * self.size,
             );
@@ -1284,7 +1983,8 @@ mod tests {
     fn face(ops: &str) -> (Vec<[f64; 4]>, Vec<Text>) {
         let mut segments = Vec::new();
         let mut texts = Vec::new();
-        let (mut at, mut size, mut turned, mut origin) = ((0.0, 0.0), 0.0, false, (0.0, 0.0));
+        let (mut at, mut size, mut bold, mut turned, mut origin) =
+            ((0.0, 0.0), 0.0, false, false, (0.0, 0.0));
         for op in Content::decode(ops.as_bytes()).unwrap().operations {
             let n = |i: usize| f64::from(op.operands[i].as_float().unwrap());
             match op.operator.as_str() {
@@ -1292,6 +1992,17 @@ mod tests {
                 "l" => {
                     segments.push([at.0, at.1, n(0), n(1)]);
                     at = (n(0), n(1));
+                }
+                "c" => {
+                    let xs = [at.0, n(0), n(2), n(4)];
+                    let ys = [at.1, n(1), n(3), n(5)];
+                    segments.push([
+                        xs.into_iter().fold(f64::INFINITY, f64::min),
+                        ys.into_iter().fold(f64::INFINITY, f64::min),
+                        xs.into_iter().fold(f64::NEG_INFINITY, f64::max),
+                        ys.into_iter().fold(f64::NEG_INFINITY, f64::max),
+                    ]);
+                    at = (n(4), n(5));
                 }
                 "re" => {
                     let (x, y, w, h) = (n(0), n(1), n(2), n(3));
@@ -1302,7 +2013,10 @@ mod tests {
                         [x + w, y, x + w, y + h],
                     ]);
                 }
-                "Tf" => size = n(1),
+                "Tf" => {
+                    bold = matches!(&op.operands[0], lopdf::Object::Name(name) if name == b"F2");
+                    size = n(1);
+                }
                 "Td" => (turned, origin) = (false, (n(0), n(1))),
                 "Tm" => (turned, origin) = (n(1) > 0.5, (n(4), n(5))),
                 "Tj" => {
@@ -1314,6 +2028,7 @@ mod tests {
                         x: origin.0,
                         y: origin.1,
                         size,
+                        bold,
                         turned,
                         text,
                     });
@@ -1786,5 +2501,165 @@ mod tests {
             fold_caption(false, 210., 297.)[0],
             "FOLD SHORT EDGES TOGETHER:"
         );
+    }
+
+    /// Every Back label (title, wedge, scale numbers, axis titles, hints) stays
+    /// disjoint from every other Back text and every Back stroke/circle/tick
+    /// across all stock sizes and offset extremes.
+    #[test]
+    fn back_texts_stay_clear_of_all_strokes_and_each_other() {
+        for (w, h) in SHEETS {
+            for centre in [(0., 0.), (5., 5.), (-5., -5.), (5., -5.), (-5., 5.)] {
+                for back in [
+                    (0., 0.),
+                    (15., 15.),
+                    (-15., -15.),
+                    (25., 25.),
+                    (-25., -25.),
+                    (25., -25.),
+                    (-25., 25.),
+                ] {
+                    let spec = spec(w, h, centre, back);
+                    let ctx = format!("{w} x {h}, centre {centre:?}, back {back:?}");
+                    let (lines, texts) = face(&side_ops(&spec, true, w * MM, h * MM, false));
+                    assert!(
+                        texts.iter().any(|t| t.text.contains("BACK X")),
+                        "{ctx}: missing BACK X axis title"
+                    );
+                    assert!(
+                        texts.iter().any(|t| t.text.contains("BACK Y")),
+                        "{ctx}: missing BACK Y axis title"
+                    );
+                    for (i, t) in texts.iter().enumerate() {
+                        let b = t.bounds();
+                        for l in &lines {
+                            assert!(
+                                !overlap(b, *l),
+                                "{ctx}: {:?} {b:?} overlaps stroke {l:?}",
+                                t.text
+                            );
+                        }
+                        for u in &texts[i + 1..] {
+                            assert!(
+                                !overlap(b, u.bounds()),
+                                "{ctx}: {:?} {b:?} overlaps {:?} {:?}",
+                                t.text,
+                                u.text,
+                                u.bounds()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// On standard bookbinding stock (A4 & US Letter, both orientations),
+    /// shifting Front by ANY duplex error within the full scale range
+    /// (±10 mm at center, ±5 mm at corners) still leaves Front's vertical and
+    /// horizontal lines slicing cleanly across both BACK X and BACK Y tick bars.
+    #[test]
+    fn front_crosshairs_still_slice_back_scales_under_full_scale_drift() {
+        for (w, h) in [(297., 210.), (210., 297.), (279.4, 215.9), (215.9, 279.4)] {
+            let spec = spec(w, h, (0., 0.), (0., 0.));
+            let (wm, hm) = (w * MM, h * MM);
+            let (front_lines, _) = face(&side_ops(&spec, false, wm, hm, false));
+            let (cx, cy) = (wm * 0.5, hm * 0.5);
+            // Mirror Front lines into Back's upright reading frame.
+            let mirrored: Vec<[f64; 4]> = front_lines
+                .into_iter()
+                .map(|[x0, y0, x1, y1]| {
+                    let (mx0, mx1) = (wm - x1, wm - x0);
+                    [mx0.min(mx1), y0, mx0.max(mx1), y1]
+                })
+                .collect();
+
+            // Center crosshair lines passing through (cx, cy).
+            let center_h = mirrored
+                .iter()
+                .find(|l| {
+                    (l[1] - cy).abs() < 0.01 && (l[3] - cy).abs() < 0.01 && l[2] - l[0] > 40.0 * MM
+                })
+                .expect("long center horizontal crosshair");
+            let center_v = mirrored
+                .iter()
+                .find(|l| {
+                    (l[0] - cx).abs() < 0.01 && (l[2] - cx).abs() < 0.01 && l[3] - l[1] > 40.0 * MM
+                })
+                .expect("long center vertical crosshair");
+
+            let full = BackCenterScale::TIERS[0];
+            let back_x_top = cy - full.bar_x_off_mm * MM;
+            let back_x_bot = back_x_top - full.tick_zero_mm * MM;
+            let back_y_left = cx + full.bar_y_off_mm * MM;
+            let back_y_right = back_y_left + full.tick_zero_mm * MM;
+
+            for dx in [-10.0, -5.0, 0.0, 5.0, 10.0] {
+                for dy in [-10.0, -5.0, 0.0, 5.0, 10.0] {
+                    // Shifted Front vertical line must span the entire height of BACK X ticks.
+                    let v_lo = center_v[1] + dy * MM;
+                    let v_hi = center_v[3] + dy * MM;
+                    assert!(
+                        v_lo <= back_x_bot && v_hi >= back_x_top,
+                        "{w}x{h} drift ({dx}, {dy}): vertical arm [{v_lo}, {v_hi}] misses BACK X [{back_x_bot}, {back_x_top}]"
+                    );
+                    // Shifted Front horizontal line must span the entire width of BACK Y ticks.
+                    let h_lo = center_h[0] + dx * MM;
+                    let h_hi = center_h[2] + dx * MM;
+                    assert!(
+                        h_lo <= back_y_left && h_hi >= back_y_right,
+                        "{w}x{h} drift ({dx}, {dy}): horizontal arm [{h_lo}, {h_hi}] misses BACK Y [{back_y_left}, {back_y_right}]"
+                    );
+                }
+            }
+
+            // All 4 corner crosshairs must survive full ±5 mm corner drift across both corner bars.
+            let [left, right, bottom, top] = registration_frame(&spec, wm, hm);
+            let ct = CornerTicks::for_inward_arm(MAX_CORNER_IN_ARM_MM);
+            for (tx, ty, ix, iy) in [
+                (left + 18.0 * MM, bottom + 22.0 * MM, 1.0, 1.0),
+                (right - 18.0 * MM, bottom + 22.0 * MM, -1.0, 1.0),
+                (left + 18.0 * MM, top - 26.0 * MM, 1.0, -1.0),
+                (right - 18.0 * MM, top - 26.0 * MM, -1.0, -1.0),
+            ] {
+                let ch = mirrored
+                    .iter()
+                    .find(|l| {
+                        (l[1] - ty).abs() < 0.01
+                            && (l[3] - ty).abs() < 0.01
+                            && l[0] < tx
+                            && l[2] > tx
+                    })
+                    .expect("corner horizontal crosshair");
+                let cv = mirrored
+                    .iter()
+                    .find(|l| {
+                        (l[0] - tx).abs() < 0.01
+                            && (l[2] - tx).abs() < 0.01
+                            && l[1] < ty
+                            && l[3] > ty
+                    })
+                    .expect("corner vertical crosshair");
+                let cx_a = ty + iy * ct.bar_x_off_mm * MM;
+                let cx_b = ty + iy * (ct.bar_x_off_mm + ct.tick_zero_mm) * MM;
+                let (cx_lo, cx_hi) = (cx_a.min(cx_b), cx_a.max(cx_b));
+                let cy_a = tx + ix * ct.bar_y_off_mm * MM;
+                let cy_b = tx + ix * (ct.bar_y_off_mm + ct.tick_zero_mm) * MM;
+                let (cy_lo, cy_hi) = (cy_a.min(cy_b), cy_a.max(cy_b));
+
+                for dx in [-5.0, 0.0, 5.0] {
+                    for dy in [-5.0, 0.0, 5.0] {
+                        assert!(
+                            cv[1] + dy * MM <= cx_lo && cv[3] + dy * MM >= cx_hi,
+                            "{w}x{h} corner ({tx},{ty}) drift ({dx},{dy}): vertical misses corner X bar"
+                        );
+                        assert!(
+                            ch[0] + dx * MM <= cy_lo && ch[2] + dx * MM >= cy_hi,
+                            "{w}x{h} corner ({tx},{ty}) drift ({dx},{dy}): horizontal misses corner Y bar"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
