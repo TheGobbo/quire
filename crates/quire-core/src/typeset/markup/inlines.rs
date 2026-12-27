@@ -901,7 +901,7 @@ fn emit_inlines_with_state(out: &mut String, inlines: &[Inline], state: &mut Inl
             Inline::Emphasis(children) => emit_styled_span(out, "#emph[", children, state),
             Inline::Strong(children) => emit_styled_span(out, "#strong[", children, state),
             Inline::Superscript(s) => {
-                if !s.chars().any(|c| !is_collapsible_ws(c)) {
+                if !has_non_collapsible(s) {
                     if !s.is_empty() && state.ws == WsState::AfterContent {
                         state.ws = WsState::PendingSpace;
                         state.reset_run();
@@ -920,7 +920,7 @@ fn emit_inlines_with_state(out: &mut String, inlines: &[Inline], state: &mut Inl
                 out.push(']');
             }
             Inline::Subscript(s) => {
-                if !s.chars().any(|c| !is_collapsible_ws(c)) {
+                if !has_non_collapsible(s) {
                     if !s.is_empty() && state.ws == WsState::AfterContent {
                         state.ws = WsState::PendingSpace;
                         state.reset_run();

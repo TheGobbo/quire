@@ -1086,7 +1086,11 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
     // a full 32-page sheet window.
     let target_pages_clamped = max_pages.clamp(1, 32);
     let end_target = page_offset.saturating_add(target_pages_clamped);
-    let est_full_pages = crate::structure::estimate_node_raw_pages(node, &preview_book.layout);
+    let est_full_pages = crate::structure::estimate_node_raw_pages_with_images(
+        node,
+        &preview_book.layout,
+        image_overrides,
+    );
     let chapter_nested_blocks: usize = node
         .blocks
         .iter()
@@ -1159,6 +1163,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
                 (0, 0)
             } else {
                 compute_preview_slice_origin(
+                    node.id,
                     &node.blocks,
                     &preview_book.layout,
                     image_overrides,
@@ -1236,11 +1241,10 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
                     }
                     break;
                 }
-                acc_lines += effective_preview_block_lines(
+                acc_lines += crate::structure::estimate_block_lines_with_images(
                     blk,
                     &preview_book.layout,
                     image_overrides,
-                    lines_per_page,
                 );
                 acc_blocks = acc_blocks.saturating_add(blk_blocks);
                 acc_words = acc_words.saturating_add(blk_words);
@@ -2434,41 +2438,17 @@ fn count_nested_blocks(block: &crate::model::Block) -> usize {
     }
 }
 
-/// Estimates lines occupied by `block` for preview slicing, honoring `ImagePlacement::Hidden`
-/// (zero height) and `ImagePlacement::FullPagePlate` (one full page).
-fn effective_preview_block_lines(
-    block: &crate::model::Block,
-    layout: &LayoutSpec,
-    image_overrides: &BTreeMap<AssetId, ImageSpec>,
-    lines_per_page: f64,
-) -> f64 {
-    match block {
-        crate::model::Block::Image { asset_id, .. } => {
-            match image_overrides.get(asset_id).map(|s| s.placement) {
-                Some(crate::model::ImagePlacement::Hidden) => 0.0,
-                Some(crate::model::ImagePlacement::FullPagePlate) => lines_per_page,
-                _ => crate::structure::estimate_block_lines(block, layout),
-            }
-        }
-        crate::model::Block::BlockQuote(children) => children
-            .iter()
-            .map(|child| {
-                effective_preview_block_lines(child, layout, image_overrides, lines_per_page)
-            })
-            .sum(),
-        _ => crate::structure::estimate_block_lines(block, layout),
-    }
-}
-
 /// Chooses `(slice_start_idx, approx_page_base)` for a bounded mid-chapter interactive preview.
 ///
 /// Guarantees:
 /// - `approx_page_base.is_multiple_of(2)` so Typst physical recto/verso parity (`inside`/`outside`
 ///   margins and `calc.even(here().page())`) matches the unsliced chapter.
 /// - `(approx_page_base == 0) == (slice_start_idx == 0)` so a shifted slice never advertises page 0.
+/// - `slice_start_idx` never splits a visible image from its consumed paired caption paragraph.
 /// - When `slice_start_idx > 0`, `approx_page_base <= page_offset.saturating_sub(2)` and
 ///   `|skipped_lines / lines_per_page - approx_page_base| <= 0.25` (never admitting 0.5-page ties).
 fn compute_preview_slice_origin(
+    node_id: NodeId,
     blocks: &[crate::model::Block],
     layout: &LayoutSpec,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
@@ -2482,12 +2462,21 @@ fn compute_preview_slice_origin(
     let max_skip_lines = (skip_pages_goal as f64 + 0.25) * lines_per_page;
     let mut skipped_lines = 0.0f64;
     let mut best: Option<(usize, usize, f64)> = None;
-    for (i, blk) in blocks.iter().enumerate() {
-        if i + 1 == blocks.len() {
+    let mut i = 0usize;
+    while i < blocks.len() {
+        let blk = &blocks[i];
+        let consumed_caption = matches!(blk, crate::model::Block::Image { asset_id, .. }
+            if image_overrides
+                .get(asset_id)
+                .unwrap_or(ImageSpec::default_ref())
+                .printed_caption_at(node_id, &[], blocks, i)
+                .1);
+        let next_idx = i + if consumed_caption { 2 } else { 1 };
+        if next_idx >= blocks.len() {
             break;
         }
         skipped_lines +=
-            effective_preview_block_lines(blk, layout, image_overrides, lines_per_page);
+            crate::structure::estimate_block_lines_with_images(blk, layout, image_overrides);
         if skipped_lines > max_skip_lines {
             break;
         }
@@ -2502,8 +2491,9 @@ fn compute_preview_slice_origin(
                 nearest > best_page || (nearest == best_page && err < best_err)
             })
         {
-            best = Some((i + 1, nearest, err));
+            best = Some((next_idx, nearest, err));
         }
+        i = next_idx;
     }
     best.map_or((0, 0), |(start_idx, page_base, _)| (start_idx, page_base))
 }
@@ -5102,6 +5092,7 @@ mod tests {
         ] {
             for offset in 0..=20 {
                 let (start_idx, page_base) = compute_preview_slice_origin(
+                    NodeId(1),
                     blocks,
                     &layout,
                     overrides,
@@ -5126,7 +5117,9 @@ mod tests {
                     let skipped: f64 = blocks[..start_idx]
                         .iter()
                         .map(|b| {
-                            effective_preview_block_lines(b, &layout, overrides, lines_per_page)
+                            crate::structure::estimate_block_lines_with_images(
+                                b, &layout, overrides,
+                            )
                         })
                         .sum();
                     let ratio = skipped / lines_per_page;
@@ -5626,19 +5619,23 @@ mod tests {
             "short 3-dot ellipsis must stay intact inside code fitting"
         );
 
-        // Whitespace-only leading Superscript/Subscript/Ruby must not suppress chapter drop caps.
+        // Whitespace-only leading Superscript/Subscript/Ruby — both inline and as a separate
+        // leading invisible paragraph — must not suppress chapter drop caps.
         let ws_open = LiteraryNode {
             id: NodeId(2),
             kind: NodeKind::Chapter,
             title: "Two".into(),
-            blocks: vec![Block::paragraph(vec![
-                Inline::Superscript(" ".into()),
-                Inline::Ruby {
-                    base: " ".into(),
-                    annotation: " ".into(),
-                },
-                Inline::Text("Alpha".into()),
-            ])],
+            blocks: vec![
+                Block::paragraph(vec![Inline::Superscript(" ".into())]),
+                Block::paragraph(vec![
+                    Inline::Superscript(" ".into()),
+                    Inline::Ruby {
+                        base: " ".into(),
+                        annotation: " ".into(),
+                    },
+                    Inline::Text("Alpha".into()),
+                ]),
+            ],
             children: Vec::new(),
         };
         assert!(!crate::model::inlines_have_visible_content(&[
@@ -5652,9 +5649,19 @@ mod tests {
             Some("A")
         );
 
-        // 2. Completely empty tables (top-level or nested inside blockquotes) and empty-Ruby
-        //    paragraphs charge 0 estimated body lines, so 150 invisible blocks never exhaust an
-        //    interactive preview's soft line budget before real prose.
+        // Whitespace-only styled leading code line must trim cleanly without emitting phantom `~`.
+        let ws_code_lines =
+            crate::model::trim_blank_edge_lines(crate::model::split_inline_lines(&[
+                Inline::Superscript(" ".into()),
+                Inline::LineBreak,
+                Inline::Text("x".into()),
+            ]));
+        assert_eq!(ws_code_lines.len(), 1);
+        assert_eq!(ws_code_lines[0], vec![Inline::Text("x".into())]);
+
+        // 2. Invisible blocks (empty tables top-level/quoted, empty-Ruby paragraphs, invisible
+        //    headings, empty preformatted blocks, and hidden quoted images) charge 0 estimated
+        //    body lines, never starving interactive previews or inflating compile page ceilings.
         let empty_tbl = Block::Table {
             headers: Vec::new(),
             rows: Vec::new(),
@@ -5664,23 +5671,111 @@ mod tests {
             base: String::new(),
             annotation: String::new(),
         }]);
+        let empty_heading = Block::heading(2, vec![Inline::Text("   ".into())]);
+        let empty_quoted_heading = Block::BlockQuote(vec![empty_heading.clone()]);
+        let empty_code = Block::Preformatted {
+            content: vec![Inline::Superscript(" ".into()), Inline::LineBreak],
+            language: None,
+        };
+        let empty_overrides = BTreeMap::new();
         assert_eq!(
-            crate::structure::estimate_block_lines(&empty_tbl, &book.layout),
+            crate::structure::estimate_block_lines_with_images(
+                &empty_tbl,
+                &book.layout,
+                &empty_overrides,
+            ),
             0.0
         );
         assert_eq!(
-            crate::structure::estimate_block_lines(&empty_quoted_tbl, &book.layout),
+            crate::structure::estimate_block_lines_with_images(
+                &empty_quoted_tbl,
+                &book.layout,
+                &empty_overrides,
+            ),
             0.0
         );
         assert_eq!(
-            crate::structure::estimate_block_lines(&empty_ruby_para, &book.layout),
+            crate::structure::estimate_block_lines_with_images(
+                &empty_ruby_para,
+                &book.layout,
+                &empty_overrides,
+            ),
             0.0
         );
-        let mut table_blocks = Vec::with_capacity(515);
-        for _ in 0..50 {
+        assert_eq!(
+            crate::structure::estimate_block_lines_with_images(
+                &empty_heading,
+                &book.layout,
+                &empty_overrides,
+            ),
+            0.0
+        );
+        assert_eq!(
+            crate::structure::estimate_block_lines_with_images(
+                &empty_quoted_heading,
+                &book.layout,
+                &empty_overrides,
+            ),
+            0.0
+        );
+        assert_eq!(
+            crate::structure::estimate_block_lines_with_images(
+                &empty_code,
+                &book.layout,
+                &empty_overrides,
+            ),
+            0.0
+        );
+        let mut hidden_overrides = BTreeMap::new();
+        hidden_overrides.insert(
+            AssetId("h.png".into()),
+            ImageSpec {
+                placement: crate::model::ImagePlacement::Hidden,
+                ..ImageSpec::default()
+            },
+        );
+        let hidden_quoted_imgs = Block::BlockQuote(vec![
+            Block::Image {
+                asset_id: AssetId("h.png".into()),
+                alt: String::new(),
+                caption: None,
+            };
+            3_400
+        ]);
+        assert_eq!(
+            crate::structure::estimate_block_lines_with_images(
+                &hidden_quoted_imgs,
+                &book.layout,
+                &hidden_overrides,
+            ),
+            0.0
+        );
+        let mut hidden_work = work.clone();
+        hidden_work.tree[0].blocks = vec![
+            Block::paragraph(vec![Inline::Text("Opening prose.".into())]),
+            hidden_quoted_imgs,
+        ];
+        let hidden_vol_est = crate::structure::estimate_volume_pagination_with_images(
+            &hidden_work,
+            &book,
+            1.0,
+            &BTreeSet::new(),
+            &ChapterNumbers::default(),
+            &hidden_overrides,
+        );
+        assert!(
+            hidden_vol_est.estimated_pages < 5,
+            "3,400 hidden quoted images must not inflate volume compile page guard, got {}",
+            hidden_vol_est.estimated_pages
+        );
+        let mut table_blocks = Vec::with_capacity(560);
+        for _ in 0..30 {
             table_blocks.push(empty_tbl.clone());
             table_blocks.push(empty_quoted_tbl.clone());
             table_blocks.push(empty_ruby_para.clone());
+            table_blocks.push(empty_heading.clone());
+            table_blocks.push(empty_quoted_heading.clone());
+            table_blocks.push(empty_code.clone());
         }
         table_blocks.push(Block::paragraph(vec![Inline::Text(
             "VISIBLE_AFTER_EMPTY_TABLES".into(),

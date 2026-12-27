@@ -92,7 +92,7 @@ fn first_initial(inlines: &[Inline]) -> Option<char> {
     }
 }
 
-/// Only the first unaligned paragraph in the body can receive an initial. A visible
+/// Only the first visible unaligned paragraph in the body can receive an initial. A visible
 /// illustration consumes its paired caption, while hiding it puts the caption back in flow.
 fn opening_paragraph<'a>(
     node: &'a LiteraryNode,
@@ -104,6 +104,9 @@ fn opening_paragraph<'a>(
             align: None,
         } = block
         {
+            if !crate::model::inlines_have_visible_content(content) {
+                continue;
+            }
             if index > 0
                 && let Block::Image { asset_id, .. } = &node.blocks[index - 1]
                 && images

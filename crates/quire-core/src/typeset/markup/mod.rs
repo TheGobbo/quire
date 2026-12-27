@@ -2413,7 +2413,7 @@ fn chapter_par_gap(layout: &LayoutSpec, node_id: NodeId) -> f64 {
 }
 
 fn has_preformatted_text(content: &[Inline]) -> bool {
-    content.iter().any(|i| !matches!(i, Inline::LineBreak))
+    crate::model::has_non_blank_line_content(content)
 }
 
 /// Whether the block at `idx` is the second or a later stanza: the nearest block before it in

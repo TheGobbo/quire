@@ -189,8 +189,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **A contents page hides the text after it.** When headings split a one-file EPUB, a contents section takes
   a following level 1 heading with its text, and is then left out of print. Seen only in a book merged by
   hand. The split that follows a contents list already avoids this.
-- **An emptied first paragraph removes the drop cap.** `opening_paragraph` should skip invisible
-  paragraphs. Share the visibility walk between `quire-core` and the EPUB importer.
 - **Replace by number without a version.** `replace_text` with `only` or `skip` should require
   `expected_state_version`, or an agent can replace the wrong match.
 - **A search that only counts.** In a book with more than 100,000 chapters the counts can fill the whole

@@ -43,7 +43,7 @@ use crate::structure::{
     ChapterBreakReport, FindChapterBreaksArgs, PhysicalSplitSpec, SplitError, SplitLiteraryDelta,
     SplitPoint, SplitPreviewReport, VolumeEstimate, apply_split,
     auto_split_physical_books_with_table, build_book_pages_sequence, build_compiled_toc_preview,
-    estimate_volume_pagination, find_chapter_breaks, group_literary_nodes_with_detail,
+    estimate_volume_pagination_with_images, find_chapter_breaks, group_literary_nodes_with_detail,
     holds_labelled_chapters, merge_literary_with_previous, plan_split, preceding_leaf_sibling_id,
     preview_auto_splits_from_table_with_exclusions,
     preview_explicit_splits_from_table_with_exclusions, relocation::BlockRelocation,
@@ -507,7 +507,14 @@ impl QuireSession {
                         None,
                     ),
                     None => {
-                        let est = estimate_volume_pagination(work, vol, 1.0, &continued, &numbers);
+                        let est = estimate_volume_pagination_with_images(
+                            work,
+                            vol,
+                            1.0,
+                            &continued,
+                            &numbers,
+                            &project.image_overrides,
+                        );
                         (
                             est.estimated_pages,
                             est.toc_preview,

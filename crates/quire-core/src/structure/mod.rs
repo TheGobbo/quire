@@ -30,12 +30,14 @@ use crate::images::asset_loads;
 use crate::impose::{SignaturePlan, plan_signatures_for_document};
 use crate::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, AssetStore, Block,
-    ChapterNumbers, ChapterStart, ContractBounds, DEFAULT_PAPER_CALIPER_MM, Inline, LayoutSpec,
-    LiteraryNode, MM_TO_PT, NodeId, NodeKind, PhysicalBook, Project, TocConfig, TocStyle, Work,
+    ChapterNumbers, ChapterStart, ContractBounds, DEFAULT_PAPER_CALIPER_MM, ImagePlacement,
+    ImageSpec, Inline, LayoutSpec, LiteraryNode, MM_TO_PT, NodeId, NodeKind, PhysicalBook, Project,
+    TocConfig, TocStyle, Work,
     bounds::{
         MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, SPLIT_TARGET_PAGES_MAX,
         SPLIT_TARGET_PAGES_MIN,
     },
+    has_non_blank_line_content,
     layout::TocPatch,
     plain_lines, validate_text_field,
 };
@@ -1008,15 +1010,27 @@ fn inlines_wrapped_lines(
 }
 
 /// Body text-block geometry that every pre-compile page estimate shares.
-struct BodyMetrics {
+struct BodyMetrics<'a> {
     body_h_pt: f64,
     chars_per_line: f64,
     line_step_pt: f64,
     lines_per_page: f64,
+    image_overrides: Option<&'a BTreeMap<AssetId, ImageSpec>>,
 }
 
-impl BodyMetrics {
+impl<'a> BodyMetrics<'a> {
     fn new(layout: &LayoutSpec) -> Self {
+        Self::with_optional_images(layout, None)
+    }
+
+    fn with_images(layout: &LayoutSpec, image_overrides: &'a BTreeMap<AssetId, ImageSpec>) -> Self {
+        Self::with_optional_images(layout, Some(image_overrides))
+    }
+
+    fn with_optional_images(
+        layout: &LayoutSpec,
+        image_overrides: Option<&'a BTreeMap<AssetId, ImageSpec>>,
+    ) -> Self {
         let body_w_pt = ((layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm)
             * MM_TO_PT)
             .max(12.0);
@@ -1032,6 +1046,19 @@ impl BodyMetrics {
             chars_per_line,
             line_step_pt,
             lines_per_page: (body_h_pt / line_step_pt).max(1.0),
+            image_overrides,
+        }
+    }
+
+    fn image_lines(&self, asset_id: &AssetId) -> f64 {
+        match self
+            .image_overrides
+            .and_then(|m| m.get(asset_id))
+            .map(|s| s.placement)
+        {
+            Some(ImagePlacement::Hidden) => 0.0,
+            Some(ImagePlacement::FullPagePlate) => self.lines_per_page,
+            _ => self.lines_per_page * 0.45,
         }
     }
 
@@ -1054,15 +1081,15 @@ impl BodyMetrics {
         match block {
             Block::Paragraph {
                 content: inlines, ..
+            }
+            | Block::Heading {
+                content: inlines, ..
             } => {
                 if !crate::model::inlines_have_visible_content(inlines) {
                     return 0.0;
                 }
                 inlines_wrapped_lines(inlines, cpl, 0.0)
             }
-            Block::Heading {
-                content: inlines, ..
-            } => inlines_wrapped_lines(inlines, cpl, 0.0),
             Block::SceneBreak => 2.0,
             Block::Preformatted { content, .. } => self.preformatted_lines(content),
             Block::BlockQuote(nested) => {
@@ -1080,7 +1107,7 @@ impl BodyMetrics {
                     .sum()
             }
             Block::Table { headers, rows } => Self::table_lines(headers, rows),
-            Block::Image { .. } => self.lines_per_page * 0.45,
+            Block::Image { asset_id, .. } => self.image_lines(asset_id),
         }
     }
 
@@ -1094,7 +1121,15 @@ impl BodyMetrics {
                 }
                 inlines_wrapped_lines(inlines, self.chars_per_line, 3.0)
             }
-            Block::Heading { .. } => 3.0,
+            Block::Heading {
+                content: inlines, ..
+            } => {
+                if !crate::model::inlines_have_visible_content(inlines) {
+                    0.0
+                } else {
+                    3.0
+                }
+            }
             Block::SceneBreak => 2.0,
             Block::BlockQuote(inner) => {
                 let q_cpl = (self.chars_per_line * 0.85).max(1.0);
@@ -1112,13 +1147,16 @@ impl BodyMetrics {
                     .sum()
             }
             Block::Table { headers, rows } => Self::table_lines(headers, rows),
-            Block::Image { .. } => self.lines_per_page * 0.45,
+            Block::Image { asset_id, .. } => self.image_lines(asset_id),
         }
     }
 
     /// At least one line per source line (blank lines included), plus about one line for the
     /// separation above and below. The 0.85 factor covers a smaller but wider code face.
     fn preformatted_lines(&self, content: &[Inline]) -> f64 {
+        if !has_non_blank_line_content(content) {
+            return 0.0;
+        }
         let cpl = (self.chars_per_line * 0.85).max(1.0);
         let body: f64 = plain_lines(content)
             .iter()
@@ -1200,9 +1238,14 @@ pub fn count_volume_table_cells(work: &Work, vol: &PhysicalBook) -> (usize, usiz
         })
 }
 
-/// Estimates how many body lines a single block occupies under `layout`.
-pub(crate) fn estimate_block_lines(block: &Block, layout: &LayoutSpec) -> f64 {
-    BodyMetrics::new(layout).block_lines(block)
+/// Placement-aware single-block line estimator honoring `ImagePlacement::Hidden` and
+/// `ImagePlacement::FullPagePlate` across top-level and blockquote-nested images.
+pub(crate) fn estimate_block_lines_with_images(
+    block: &Block,
+    layout: &LayoutSpec,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+) -> f64 {
+    BodyMetrics::with_images(layout, image_overrides).block_lines(block)
 }
 
 /// `include_top_space` is false for a `SamePage` continuation chapter: its heading flows on the
@@ -1211,8 +1254,9 @@ fn estimate_node_raw_pages_with_sink(
     node: &LiteraryNode,
     layout: &LayoutSpec,
     include_top_space: bool,
+    image_overrides: Option<&BTreeMap<AssetId, ImageSpec>>,
 ) -> f64 {
-    let metrics = BodyMetrics::new(layout);
+    let metrics = BodyMetrics::with_optional_images(layout, image_overrides);
     let top_space_mm = if include_top_space {
         layout.chapter_top_space_mm.max(0.0)
     } else {
@@ -1228,7 +1272,17 @@ fn estimate_node_raw_pages_with_sink(
 /// size, baseline-to-baseline leading, CJK wide characters, line-wrap waste, and the chapter
 /// opening sink). Excludes any blank page a recto start adds after it.
 pub fn estimate_node_raw_pages(node: &LiteraryNode, layout: &LayoutSpec) -> f64 {
-    estimate_node_raw_pages_with_sink(node, layout, true)
+    estimate_node_raw_pages_with_sink(node, layout, true, None)
+}
+
+/// Placement-aware variant of [`estimate_node_raw_pages`] that excludes hidden images and counts
+/// full-page plates at one page each.
+pub(crate) fn estimate_node_raw_pages_with_images(
+    node: &LiteraryNode,
+    layout: &LayoutSpec,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+) -> f64 {
+    estimate_node_raw_pages_with_sink(node, layout, true, Some(image_overrides))
 }
 
 fn weight_pages_for_raw(raw_pages: f64, chapter_start: ChapterStart) -> f64 {
@@ -1693,6 +1747,44 @@ pub fn estimate_volume_pagination(
     continued_containers: &BTreeSet<NodeId>,
     chapter_numbers: &ChapterNumbers,
 ) -> VolumePaginationEstimate {
+    estimate_volume_pagination_opt_images(
+        work,
+        vol,
+        scale,
+        continued_containers,
+        chapter_numbers,
+        None,
+    )
+}
+
+/// Placement-aware variant of [`estimate_volume_pagination`] so hidden images never inflate
+/// compile page ceilings or volume estimates.
+pub(crate) fn estimate_volume_pagination_with_images(
+    work: &Work,
+    vol: &PhysicalBook,
+    scale: f64,
+    continued_containers: &BTreeSet<NodeId>,
+    chapter_numbers: &ChapterNumbers,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+) -> VolumePaginationEstimate {
+    estimate_volume_pagination_opt_images(
+        work,
+        vol,
+        scale,
+        continued_containers,
+        chapter_numbers,
+        Some(image_overrides),
+    )
+}
+
+fn estimate_volume_pagination_opt_images(
+    work: &Work,
+    vol: &PhysicalBook,
+    scale: f64,
+    continued_containers: &BTreeSet<NodeId>,
+    chapter_numbers: &ChapterNumbers,
+    image_overrides: Option<&BTreeMap<AssetId, ImageSpec>>,
+) -> VolumePaginationEstimate {
     let node_map = work.node_map();
     let resolved_titles = work.resolved_titles_for(&vol.layout, chapter_numbers);
     let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
@@ -1705,7 +1797,10 @@ pub fn estimate_volume_pagination(
         &ancestors_map,
         true,
         LiteraryNode::own_word_count,
-        |node, layout| BodyMetrics::new(layout).node_raw_pages_pair(node, layout),
+        |node, layout| {
+            BodyMetrics::with_optional_images(layout, image_overrides)
+                .node_raw_pages_pair(node, layout)
+        },
     )
 }
 
@@ -2695,8 +2790,8 @@ fn estimate_volume_from_table(
             (r.raw_pages_with_sink, r.raw_pages_no_sink)
         } else if let Some(&node) = node_map.get(&r.node_id) {
             (
-                estimate_node_raw_pages_with_sink(node, layout, true),
-                estimate_node_raw_pages_with_sink(node, layout, false),
+                estimate_node_raw_pages_with_sink(node, layout, true, None),
+                estimate_node_raw_pages_with_sink(node, layout, false, None),
             )
         } else {
             (r.raw_pages_with_sink, r.raw_pages_no_sink)

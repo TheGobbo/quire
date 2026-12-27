@@ -1652,6 +1652,92 @@ describe('WasmWorkerQuireClient font quarantine', () => {
     }
   });
 
+  it('re-queries preview font evidence when an intervening mutation arrives before preview dispatch', async () => {
+    const storage = memoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const locks = installLocks();
+    let ch1Excluded = false;
+    let releaseFirstLookup!: () => void;
+    const firstLookupGate = new Promise<void>((resolve) => { releaseFirstLookup = resolve; });
+    const events: string[] = [];
+
+    class InterleavedWorker {
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: ((e: ErrorEvent) => void) | null = null;
+      postMessage(data: { id: number; method: string; args: unknown[] }) {
+        if (data.method === 'init' || data.method === 'ping') {
+          this.reply(data.id, data.method === 'init' ? { ok: true } : 'pong');
+          return;
+        }
+        if (data.method === 'registerUserFont') {
+          this.reply(data.id, {
+            families: ['Crashy'], filenames: [data.args[0]], skippedVariableCount: 0,
+            extracted: [{ filename: data.args[0], bytes: data.args[1] }], stored: true,
+          });
+          return;
+        }
+        if (data.method === 'previewUserFontRefs') {
+          if (!ch1Excluded && events.length === 0) {
+            events.push('lookup:ch1:empty');
+            void firstLookupGate.then(() => this.reply(data.id, []));
+            return;
+          }
+          events.push(ch1Excluded ? 'lookup:ch2:crashy' : 'lookup:ch1:empty');
+          this.reply(data.id, ch1Excluded ? [CRASHY] : []);
+          return;
+        }
+        if (CORE_TRANSITIONS.has(data.method)) {
+          if (data.method === 'setCompileFontOwnerInFlight') {
+            events.push('arm:' + JSON.stringify((data.args[2] as { name: string }[]).map((r) => r.name)));
+          }
+          this.reply(data.id, coreTransition(data.method, data.args));
+          return;
+        }
+        if (data.method === 'command') {
+          const cmd = data.args[0] as Record<string, unknown>;
+          if ('set_nodes_excluded' in cmd) {
+            ch1Excluded = true;
+            events.push('mutate:exclude-ch1');
+            this.reply(data.id, { volumes: [], tree: [] });
+            return;
+          }
+          if ('preview_chapter' in cmd) {
+            events.push('dispatch:preview');
+            this.reply(data.id, { rendered_pages: 1, total_pages: 1, page_offset: 0, svgs: [] });
+            return;
+          }
+        }
+        this.reply(data.id, null);
+      }
+      reply(id: number, result: unknown) {
+        this.onmessage?.({ data: { id, ok: true, result } } as MessageEvent);
+      }
+      terminate() {}
+    }
+
+    vi.stubGlobal('Worker', InterleavedWorker);
+    try {
+      const client = new WasmWorkerQuireClient();
+      await client.registerUserFont('Crashy.ttf', new Uint8Array([7]));
+      const preview = client.previewChapterSvg(1);
+      await vi.waitFor(() => expect(events).toEqual(['lookup:ch1:empty']));
+      const exclude = client.setNodesExcluded([1], true);
+      releaseFirstLookup();
+      await Promise.all([exclude, preview]);
+      expect(events).toEqual([
+        'lookup:ch1:empty',
+        'mutate:exclude-ch1',
+        'lookup:ch2:crashy',
+        'arm:["Crashy.ttf"]',
+        'dispatch:preview',
+      ]);
+      expect(locks.size).toBe(0);
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('settles overlapping owners in one OOM event as a single strike and never blames an already-finished call', async () => {
     const storage = memoryStorage();
     vi.stubGlobal('localStorage', storage);

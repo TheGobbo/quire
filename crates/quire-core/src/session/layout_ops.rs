@@ -15,7 +15,7 @@ use crate::model::{
     normalize_hex_color, ornament_id, validate_text_field,
 };
 use crate::structure::{
-    build_book_pages_sequence, estimate_volume_pagination, subtitles,
+    build_book_pages_sequence, estimate_volume_pagination_with_images, subtitles,
     unassigned_non_boilerplate_nodes_excluding, volume_divider_ids,
 };
 use crate::trace::Stopwatch;
@@ -941,7 +941,14 @@ impl QuireSession {
         let continued = project.containers_continued_in(volume_id);
         let numbers = project.chapter_numbers();
 
-        let before_est = estimate_volume_pagination(work, vol, 1.0, &continued, &numbers);
+        let before_est = estimate_volume_pagination_with_images(
+            work,
+            vol,
+            1.0,
+            &continued,
+            &numbers,
+            &project.image_overrides,
+        );
         let before_plan = plan_signatures_for_document(before_est.estimated_pages, &vol.imposition);
         let before_pages = before_est.estimated_pages;
         let before_sheets = before_plan.total_sheets;
@@ -952,7 +959,14 @@ impl QuireSession {
             self.book_edit_capacity(&candidate)?;
         }
 
-        let after_est = estimate_volume_pagination(work, &candidate, 1.0, &continued, &numbers);
+        let after_est = estimate_volume_pagination_with_images(
+            work,
+            &candidate,
+            1.0,
+            &continued,
+            &numbers,
+            &project.image_overrides,
+        );
         let after_plan =
             plan_signatures_for_document(after_est.estimated_pages, &candidate.imposition);
         let after_pages = after_est.estimated_pages;
@@ -1376,8 +1390,14 @@ impl QuireSession {
             // so compiling an unsplit 2.7M-word webnovel, pathological trim/font, or giant multi-thousand-cell
             // table returns an actionable error in milliseconds before Typst allocates RAM.
             let continued = project.containers_continued_in(volume_id);
-            let estimate =
-                estimate_volume_pagination(work, vol, 1.0, &continued, &project.chapter_numbers());
+            let estimate = estimate_volume_pagination_with_images(
+                work,
+                vol,
+                1.0,
+                &continued,
+                &project.chapter_numbers(),
+                &project.image_overrides,
+            );
             if estimate.words > max_words || estimate.estimated_pages > max_pages {
                 return Err(SessionError::VolumeTooLarge {
                     volume_id,

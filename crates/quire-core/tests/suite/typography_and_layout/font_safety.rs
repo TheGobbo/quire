@@ -2307,16 +2307,99 @@ fn preview_font_attribution_matches_embedded_pdf_across_default_shifted_and_clip
         "chapter 3 must clip tail at 600 blocks"
     );
     let tail_fonts = embedded_fonts(&tail_preview.pdf_bytes.expect("tail pdf"));
-    if tail_fonts.iter().any(|f| f.contains("NotoLoopedThai0")) {
-        assert!(has(&tail_refs, &serif_digest));
-    }
-    if tail_fonts.iter().any(|f| f.contains("CustomThaiSans0")) {
-        assert!(has(&tail_refs, &sans_digest));
-    }
     assert!(
-        tail_fonts
+        has(&tail_refs, &serif_digest) && has(&tail_refs, &sans_digest),
+        "clipped-tail attribution must track both Thai fallbacks used by chapter 3, got {tail_refs:?}"
+    );
+    assert!(
+        tail_fonts.iter().any(|f| f.contains("NotoLoopedThai0"))
+            && !tail_fonts.iter().any(|f| f.contains("CustomThaiSans0")),
+        "clipped-tail page 0 (containing only 'ก') must embed NotoLoopedThai0, got {tail_fonts:?}"
+    );
+
+    // 4. Shifted slice must never cut between a visible full-page plate and its suppressed paired
+    //    caption (`Fig. 2: ก`), which would resurrect the suppressed text and embed an unrecorded
+    //    fallback font.
+    let mut plate_blocks = Vec::with_capacity(560);
+    plate_blocks.push(Block::Image {
+        asset_id: quire_core::model::AssetId("plate1.png".into()),
+        alt: "Plate 1".into(),
+        caption: None,
+    });
+    plate_blocks.push(Block::Image {
+        asset_id: quire_core::model::AssetId("plate2.png".into()),
+        alt: "Plate 2".into(),
+        caption: None,
+    });
+    plate_blocks.push(Block::paragraph(vec![Inline::Text("Fig. 2: ก".into())]));
+    for i in 0..550 {
+        plate_blocks.push(Block::paragraph(vec![Inline::Text(format!(
+            "Plain English prose paragraph {i} continuing well past two plates."
+        ))]));
+    }
+    let ch4 = LiteraryNode {
+        id: NodeId(4),
+        kind: NodeKind::Chapter,
+        title: "Suppressed Caption".into(),
+        blocks: plate_blocks,
+        children: Vec::new(),
+    };
+    let mut work4 = Work {
+        metadata: WorkMetadata {
+            title: "Suppressed Caption Boundary".into(),
+            language: Some("en".into()),
+            ..Default::default()
+        },
+        tree: vec![ch4],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    // Tiny valid 1x1 PNG so both full-page plates load cleanly.
+    let tiny_png: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    for id in ["plate1.png", "plate2.png"] {
+        work4.assets.insert(id, "image/png", tiny_png.clone());
+    }
+    let mut proj4 = Project::from_work(work4);
+    for id in ["plate1.png", "plate2.png"] {
+        proj4.image_overrides.insert(
+            quire_core::model::AssetId(id.into()),
+            quire_core::model::ImageSpec {
+                placement: quire_core::model::ImagePlacement::FullPagePlate,
+                caption_override: Some(String::new()),
+                ..Default::default()
+            },
+        );
+    }
+    let archive4 = export_project_archive(&proj4).unwrap();
+    session.load_project_archive(&archive4).unwrap();
+    let cap_refs = session.preview_active_font_refs_for(1, Some(NodeId(4)), None, None);
+    assert!(
+        !has(&cap_refs, &serif_digest) && !has(&cap_refs, &sans_digest),
+        "suppressed paired caption must not require Thai fonts, got {cap_refs:?}"
+    );
+    let cap_preview = session
+        .preview_chapter_with_selector(
+            1,
+            Some(NodeId(4)),
+            1,
+            4,
+            false,
+            PreviewFormat::Pdf,
+            None,
+            None,
+        )
+        .expect("shifted preview past plates compiles");
+    let cap_fonts = embedded_fonts(&cap_preview.pdf_bytes.expect("cap pdf"));
+    assert!(
+        !cap_fonts
             .iter()
             .any(|f| f.contains("NotoLoopedThai0") || f.contains("CustomThaiSans0")),
-        "clipped-tail PDF must embed a tracked Thai fallback, got {tail_fonts:?}"
+        "shifted preview must not resurrect suppressed paired caption or embed unrecorded Thai font, got {cap_fonts:?}"
     );
 }

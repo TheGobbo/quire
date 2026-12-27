@@ -207,10 +207,18 @@ pub fn trim_blank_edge_lines(mut lines: Vec<Vec<Inline>>) -> Vec<Vec<Inline>> {
 /// Whether a line holds only whitespace text, possibly styled.
 fn is_blank_line(line: &[Inline]) -> bool {
     line.iter().all(|inline| match inline {
-        Inline::Text(s) => s.trim().is_empty(),
+        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => s.trim().is_empty(),
+        Inline::Ruby { base, annotation } => base.trim().is_empty() && annotation.trim().is_empty(),
         Inline::Emphasis(children) | Inline::Strong(children) => is_blank_line(children),
-        _ => false,
+        Inline::LineBreak => true,
+        Inline::Footnote(_) => false,
     })
+}
+
+/// Whether a line-structured block (`Preformatted` / verse) contains at least one non-blank line
+/// after edge-blank trimming. Shared between pagination estimation and Typst markup emission.
+pub(crate) fn has_non_blank_line_content(content: &[Inline]) -> bool {
+    !is_blank_line(content)
 }
 
 /// The lines of `text`, which CR LF, CR and LF end alike.

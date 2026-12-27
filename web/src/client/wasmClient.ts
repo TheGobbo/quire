@@ -113,7 +113,79 @@ import type { CoreCommand, SetSessionLimitsArgs } from './generated/core';
 interface CompileGuard {
   generation: number;
   revision: number;
+  sessionEpoch: number;
   ownerId?: string;
+}
+
+/** Internal signal thrown before `postMessage` when an intervening mutation invalidated font evidence. */
+class StaleFontEvidenceError extends Error {}
+
+const MAX_SENTINEL_RETRIES = 6;
+
+const READ_ONLY_WORKER_METHODS = new Set<string>([
+  'init',
+  'ping',
+  'activeUserFontRefs',
+  'previewUserFontRefs',
+  'setCompileFontOwnerInFlight',
+  'finishCompileFontOwner',
+  'recordOomFontOwners',
+  'listLocalAssets',
+  'getCompiledPdf',
+  'compileBook',
+  'imposePdf',
+  'calibrationSheetPdf',
+  'exportAllSignaturesZip',
+  'exportTestPrintPdf',
+  'exportProjectArchive',
+  'exportManuscript',
+  'getBookshelfCover',
+  'listBookshelf',
+  'listDictionaries',
+  'listCustomAssets',
+]);
+
+const READ_ONLY_CORE_COMMANDS = new Set<string>([
+  'inspect_structure',
+  'read_chapter',
+  'get_volume_settings',
+  'preview_chapter',
+  'preview_imposition',
+  'inspect_images',
+  'review_words',
+  'list_word_occurrences',
+  'list_accepted_words',
+  'find_chapter_breaks',
+  'export_preset',
+  'inspect_preset',
+]);
+
+/**
+ * Fail-closed check: only explicitly non-mutating worker requests skip bumping
+ * `sessionMutationEpoch`, so any project, exclusion, typography, or font change interleaved
+ * between a font-ref lookup and a compile/preview invalidates the stale evidence before dispatch.
+ */
+function isReadOnlyWorkerRequest(method: string, args: unknown[]): boolean {
+  if (READ_ONLY_WORKER_METHODS.has(method)) return true;
+  if (method !== 'command') return false;
+  const cmd = args[0];
+  if (typeof cmd !== 'object' || cmd === null) return false;
+  const record = cmd as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length !== 1) return false;
+  const key = keys[0];
+  if (READ_ONLY_CORE_COMMANDS.has(key)) return true;
+  if (key === 'set_typography' || key === 'nudge_trailing_pages') {
+    const payload = record[key];
+    return typeof payload === 'object' && payload !== null && (payload as { dry_run?: boolean }).dry_run === true;
+  }
+  if (key === 'edit_text') {
+    const payload = record[key];
+    if (typeof payload !== 'object' || payload === null) return false;
+    const inner = payload as { smart_typography?: { dry_run?: boolean }; replace?: { dry_run?: boolean } };
+    return inner.smart_typography?.dry_run === true || inner.replace?.dry_run === true;
+  }
+  return false;
 }
 
 interface PendingCall {
@@ -192,6 +264,8 @@ export class WasmWorkerQuireClient implements QuireClient {
   private observedQuarantine: string | null = '{}';
   private appliedPolicy = '{}';
   private policyRevision = 0;
+  /** Monotonic counter bumped synchronously before every mutating worker request. */
+  private sessionMutationEpoch = 0;
   /** pagehide, disposal or worker replacement invalidates even an owner
    * still looking up refs or waiting for its liveness lock. */
   private ownerGeneration = 0;
@@ -339,8 +413,10 @@ export class WasmWorkerQuireClient implements QuireClient {
 
   /**
    * Runs a compile, preview, or export with the crash-attribution sentinel set for the explicit
-   * compile target (`volume` or `preview`). A `wasm_panic` or `wasm_oom` leaves the sentinel for
-   * the next init to settle; any other outcome clears it.
+   * compile target (`volume` or `preview`), bound to the exact `sessionMutationEpoch` observed at
+   * lookup time so an intervening mutation never dispatches against stale font evidence. A
+   * `wasm_panic` or `wasm_oom` leaves the sentinel for the next init to settle; any other outcome
+   * clears it.
    */
   private async withCompileFontSentinel<T>(
     volumeId: number | null,
@@ -350,82 +426,109 @@ export class WasmWorkerQuireClient implements QuireClient {
     run: (guard: CompileGuard) => Promise<T>,
     commitsEdit = false,
   ): Promise<T> {
-    const generation = this.ownerGeneration;
-    await this.checkLibrary();
-    if (generation !== this.ownerGeneration) throw this.staleLibrary();
-    const revision = this.policyRevision;
-    const guard = { generation, revision };
-    const finish = async (result: T) => {
-      if (commitsEdit) {
-        // A completed edit must reach its caller even if a peer invalidated
-        // its print while the reply was in flight. Never invite a second edit.
-        if (generation === this.ownerGeneration) {
-          await this.checkLibrary().catch(() => this.reportStorageFailure('quarantine'));
+    for (let attempt = 0; attempt < MAX_SENTINEL_RETRIES; attempt++) {
+      const generation = this.ownerGeneration;
+      await this.checkLibrary();
+      if (generation !== this.ownerGeneration) throw this.staleLibrary();
+      const revision = this.policyRevision;
+      const finish = async (result: T) => {
+        if (commitsEdit) {
+          // A completed edit must reach its caller even if a peer invalidated
+          // its print while the reply was in flight. Never invite a second edit.
+          if (generation === this.ownerGeneration) {
+            await this.checkLibrary().catch(() => this.reportStorageFailure('quarantine'));
+          }
+        } else {
+          if (generation !== this.ownerGeneration) throw this.staleLibrary();
+          await this.checkLibrary();
+          if (revision !== this.policyRevision) throw this.staleLibrary();
         }
-      } else {
-        if (generation !== this.ownerGeneration) throw this.staleLibrary();
-        await this.checkLibrary();
-        if (revision !== this.policyRevision) throw this.staleLibrary();
+        return result;
+      };
+      const sessionEpoch = this.sessionMutationEpoch;
+      const guard: CompileGuard = { generation, revision, sessionEpoch };
+      // With no library font and no archive, no non-bundled font can be active.
+      if (this.loadedUserFonts.size === 0 && !this.archiveMayHoldFonts) {
+        try {
+          return await finish(await run(guard));
+        } catch (err) {
+          if (err instanceof StaleFontEvidenceError) continue;
+          throw err;
+        }
       }
-      return result;
-    };
-    // With no library font and no archive, no non-bundled font can be active.
-    if (this.loadedUserFonts.size === 0 && !this.archiveMayHoldFonts) return finish(await run(guard));
-    let refs: ActiveFontRef[] = [];
-    try {
-      refs = target.kind === 'volume'
-        ? await this.rawCall<ActiveFontRef[]>('activeUserFontRefs', [volumeId, target.extraFamilies ?? []])
-        : await this.rawCall<ActiveFontRef[]>(
-            'previewUserFontRefs',
-            target.addedPageId !== undefined
-              ? [volumeId, target.chapterId, target.pageKind, target.addedPageId]
-              : target.pageKind !== undefined
-                ? [volumeId, target.chapterId, target.pageKind]
-                : target.chapterId !== undefined
-                  ? [volumeId, target.chapterId]
-                  : [volumeId],
-          );
-    } catch (err) {
-      // A lookup failure leaves the compile unguarded rather than blocking it; a fatal trap
-      // already reset the worker, so report it as the compile's own failure.
-      if (err instanceof QuireError && err.code !== undefined && FATAL_WASM_ERROR_CODES.has(err.code)) {
-        throw err;
+      let refs: ActiveFontRef[] = [];
+      try {
+        refs = target.kind === 'volume'
+          ? await this.rawCall<ActiveFontRef[]>('activeUserFontRefs', [volumeId, target.extraFamilies ?? []])
+          : await this.rawCall<ActiveFontRef[]>(
+              'previewUserFontRefs',
+              target.addedPageId !== undefined
+                ? [volumeId, target.chapterId, target.pageKind, target.addedPageId]
+                : target.pageKind !== undefined
+                  ? [volumeId, target.chapterId, target.pageKind]
+                  : target.chapterId !== undefined
+                    ? [volumeId, target.chapterId]
+                    : [volumeId],
+            );
+      } catch (err) {
+        // A lookup failure leaves the compile unguarded rather than blocking it; a fatal trap
+        // already reset the worker, so report it as the compile's own failure.
+        if (err instanceof QuireError && err.code !== undefined && FATAL_WASM_ERROR_CODES.has(err.code)) {
+          throw err;
+        }
       }
-    }
-    if (generation !== this.ownerGeneration) throw this.staleLibrary();
-    if (refs.length === 0) return finish(await run(guard));
-    const ownerId = createCompileOwnerId();
-    const releaseLock = await acquireCompileOwnerLock(ownerId);
-    if (generation !== this.ownerGeneration) {
-      releaseLock();
-      throw this.staleLibrary();
-    }
-    this.inFlightCompileOwners.set(ownerId, releaseLock);
-    const evidence = { refs, armed: false };
-    this.ownerEvidence.set(ownerId, evidence);
-    try {
-      await this.updateOwner('setCompileFontOwnerInFlight', ownerId, refs);
-      evidence.armed = true;
-    } catch (err) {
-      if (!this.inFlightCompileOwners.has(ownerId) ||
-          (err instanceof QuireError && err.code && (FATAL_WASM_ERROR_CODES.has(err.code) ||
-            err.code === 'font_library_changed'))) {
-        this.inFlightCompileOwners.delete(ownerId);
-        this.ownerEvidence.delete(ownerId);
+      if (generation !== this.ownerGeneration) throw this.staleLibrary();
+      if (this.sessionMutationEpoch !== sessionEpoch) continue;
+      if (refs.length === 0) {
+        try {
+          return await finish(await run(guard));
+        } catch (err) {
+          if (err instanceof StaleFontEvidenceError) continue;
+          throw err;
+        }
+      }
+      const ownerId = createCompileOwnerId();
+      const releaseLock = await acquireCompileOwnerLock(ownerId);
+      if (generation !== this.ownerGeneration) {
         releaseLock();
+        throw this.staleLibrary();
+      }
+      if (this.sessionMutationEpoch !== sessionEpoch) {
+        releaseLock();
+        continue;
+      }
+      this.inFlightCompileOwners.set(ownerId, releaseLock);
+      const evidence = { refs, armed: false };
+      this.ownerEvidence.set(ownerId, evidence);
+      try {
+        await this.updateOwner('setCompileFontOwnerInFlight', ownerId, refs);
+        evidence.armed = true;
+      } catch (err) {
+        if (!this.inFlightCompileOwners.has(ownerId) ||
+            (err instanceof QuireError && err.code && (FATAL_WASM_ERROR_CODES.has(err.code) ||
+              err.code === 'font_library_changed'))) {
+          this.inFlightCompileOwners.delete(ownerId);
+          this.ownerEvidence.delete(ownerId);
+          releaseLock();
+          throw err;
+        }
+        this.reportStorageFailure('quarantine');
+      }
+      let out: T;
+      try {
+        out = await run({ ...guard, ownerId });
+      } catch (err) {
+        if (err instanceof StaleFontEvidenceError) {
+          await this.finishCompileOwner(ownerId, true);
+          continue;
+        }
+        await this.finishCompileOwner(ownerId, false);
         throw err;
       }
-      this.reportStorageFailure('quarantine');
+      await this.finishCompileOwner(ownerId, true);
+      return finish(out);
     }
-    let out: T;
-    try {
-      out = await run({ ...guard, ownerId });
-    } catch (err) {
-      await this.finishCompileOwner(ownerId, false);
-      throw err;
-    }
-    await this.finishCompileOwner(ownerId, true);
-    return finish(out);
+    throw new QuireError('Project state changed during compile', 'stale_state');
   }
 
   public info: RuntimeInfo = {
@@ -798,6 +901,9 @@ export class WasmWorkerQuireClient implements QuireClient {
     if (!this.worker) {
       return Promise.reject(new Error('WASM worker not started'));
     }
+    if (!isReadOnlyWorkerRequest(method, args)) {
+      this.sessionMutationEpoch += 1;
+    }
     const id = this.seq++;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, {
@@ -887,6 +993,9 @@ export class WasmWorkerQuireClient implements QuireClient {
     const revision = this.policyRevision;
     if (guard && (guard.generation !== this.ownerGeneration || guard.revision !== revision ||
         (guard.ownerId && !this.inFlightCompileOwners.has(guard.ownerId)))) throw this.staleLibrary();
+    if (guard && guard.sessionEpoch !== this.sessionMutationEpoch) {
+      throw new StaleFontEvidenceError();
+    }
     if (method === 'listLocalAssets') args = [this.appliedPolicy];
     const result = await this.rawCall<T>(method, args, transfer, guard?.ownerId);
     if (method === 'getCompiledPdf' || method === 'exportManuscript' ||

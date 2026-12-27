@@ -56,7 +56,7 @@ pub use lines::{
     normalize_preformatted, plain_lines, preformatted_inlines, preformatted_plain_text,
     split_inline_lines, trim_blank_edge_lines,
 };
-pub(crate) use lines::{expand_tabs_from, split_newlines};
+pub(crate) use lines::{expand_tabs_from, has_non_blank_line_content, split_newlines};
 pub(crate) use page_range::{ParsedPageRange, RangeLimit, select_page_range};
 pub use work::{
     Asset, AssetId, AssetStore, Block, Caption, ChapterLabelWord, ChapterNumbers, Inline,
