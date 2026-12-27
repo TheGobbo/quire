@@ -119,6 +119,7 @@ it('explains the limits inside Rules, defers group details and only checks spell
   await click(byId('btn-edit-open-rules'));
   const rules = document.querySelector<HTMLElement>('[data-q-slot="word-rules"]')!;
   expect(rules.textContent).toContain('“form” instead of “from”');
+  expect(byId('word-language')).toBeNull();
   await click(byId('btn-edit-open-rules'));
   expect(document.body.textContent).not.toContain('“form” instead of “from”');
   await click(byId('btn-edit-open-rules'));
@@ -130,7 +131,9 @@ it('explains the limits inside Rules, defers group details and only checks spell
   expect(catalog.downloadStarterDictionary).not.toHaveBeenCalled();
   await click(byId('word-dictionary'));
   expect(byId('btn-edit-open-rules').getAttribute('aria-expanded')).toBe('false');
-  expect(byId('word-language')).toBeNull();
+  const dictionaries = byId('word-language').closest('[data-q-slot="word-dictionaries"]')!;
+  expect(dictionaries.textContent).toContain('Book language');
+  expect(byId('word-language').getAttribute('aria-label')).toContain('book language');
   await click(byId('word-download'));
   await scan();
   expect(byId('word-dictionary').textContent).toContain('English (US)');

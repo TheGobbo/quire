@@ -99,7 +99,7 @@ for (const { code: locale } of SUPPORTED_LOCALES) {
         await expect(id('word-filter')).toHaveCount(0);
         await inspect(page, 'hits-' + suffix);
         await rules.click();
-        await expect(id('word-language')).toBeVisible();
+        await expect(id('word-language')).toHaveCount(0);
         await inspect(page, 'rules-' + suffix);
         await page.keyboard.press('Escape');
         await expect(rules).toHaveAttribute('aria-expanded', 'false');
@@ -107,10 +107,12 @@ for (const { code: locale } of SUPPORTED_LOCALES) {
         await rules.click();
         await id('word-dictionary').click();
         await expect(rules).toHaveAttribute('aria-expanded', 'false');
+        await expect(id('word-language')).toBeVisible();
         await expect(id('word-download')).toBeVisible();
         await inspect(page, 'dictionary-' + suffix);
         await rules.click();
         await expect(id('word-dictionary')).toHaveAttribute('aria-expanded', 'false');
+        await id('word-dictionary').click();
         await id('word-language').click();
         await expect(id('select-book-language')).toBeInViewport();
         await page.keyboard.press('Escape');
@@ -158,7 +160,7 @@ test('the book language link reveals the language selector and Ctrl+F switches p
   await id('word-filter').press('Control+f');
   await expect(id('input-find-text')).toBeFocused();
   await id('proofing-tool-words').click();
-  await id('btn-edit-open-rules').click();
+  await id('word-dictionary').click();
   await id('word-language').click();
   await expect(id('select-book-language')).toBeInViewport();
   await expect(id('review-words-dialog')).toBeHidden();
@@ -185,7 +187,7 @@ test('Escape dismisses a suggestion before Rules and leaves typed corrections un
   await page.keyboard.press('Escape');
   await expect(id('word-suggestion')).toBeHidden();
   await expect(field).toHaveValue('passage');
-  await expect(id('word-language')).toBeVisible();
+  await expect(id('btn-edit-open-rules')).toHaveAttribute('aria-expanded', 'true');
   await page.keyboard.press('Escape');
   await expect(id('btn-edit-open-rules')).toBeFocused();
   await expect(id('word-group-broken_hyphen')).toBeVisible();

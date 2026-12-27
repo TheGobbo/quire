@@ -60,6 +60,16 @@
   flex: 1;
 }
 
+.languageRow {
+  padding-block-end: var(--q-space-2);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
+}
+
+.languageRow > bdi {
+  flex-basis: min-content;
+  font-weight: var(--q-weight-medium);
+}
+
 .selected {
   min-height: var(--q-action-h-compact);
   color: var(--q-accent);

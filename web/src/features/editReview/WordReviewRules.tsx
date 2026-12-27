@@ -34,15 +34,9 @@ interface WordSettingsProps {
 }
 
 export function WordReviewRules({ dictionary, slots }: WordSettingsProps) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const store = useStudioStoreApi();
-  const { language, checks, selected, installed, pending } = dictionary;
-  const options = () => slots.dialog.requestCloseAnd(() => {
-    const s = store.getState();
-    s.setRibbonTab('design');
-    s.setBookOptionsOpen(true, { returnToProofing: true });
-    s.pulseSpotlight('[data-field="language"]', t('bookOpt.language'));
-  });
+  const { checks, selected, installed, pending } = dictionary;
   const toggle = (key: keyof typeof checks, value: boolean) =>
     store.getState().patchEditTool({ wordChecks: { ...checks, [key]: value } });
   return (
@@ -57,21 +51,23 @@ export function WordReviewRules({ dictionary, slots }: WordSettingsProps) {
           onChange={(value) => toggle('include_unknown_words', value)} />
       )}
       {!selected && <p className={styles.note}>{t('words.needDictionary')}</p>}
-      <QButton variant="secondary" size="xs" disabled={slots.applying || !!pending} onClick={options}
-        testId="word-language" title={t('words.languageTip')}>
-        {t('common.colonPair', { a: t('bookOpt.language'), b: language ? languageName(language, locale) : t('words.unset') })}
-      </QButton>
       <p className={styles.note}>{t('words.expectation')}</p>
     </div>
   );
 }
 
 export function WordDictionaryPanel({ dictionary, slots }: WordSettingsProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const store = useStudioStoreApi();
   const {
-    installed, dictionaryId, starter, reading, pending, download, failure, readError, offline, retry, catalog,
+    language, installed, dictionaryId, starter, reading, pending, download, failure, readError, offline, retry, catalog,
   } = dictionary;
+  const changeLanguage = () => slots.dialog.requestCloseAnd(() => {
+    const s = store.getState();
+    s.setRibbonTab('design');
+    s.setBookOptionsOpen(true, { returnToProofing: true });
+    s.pulseSpotlight('[data-field="language"]', t('bookOpt.language'));
+  });
   const choose = (wordDictionaryId: string) => {
     const { editTool, patchEditTool } = store.getState();
     patchEditTool({
@@ -84,6 +80,14 @@ export function WordDictionaryPanel({ dictionary, slots }: WordSettingsProps) {
   const busy = slots.applying || reading || !!pending;
   return (
     <div className={styles.rules} data-q-slot="word-dictionaries">
+      <div className={`${styles.dictionaryRow} ${styles.languageRow}`}>
+        <span>{t('words.bookLanguage')}</span>
+        {language && <bdi>{languageName(language, locale)}</bdi>}
+        <QButton variant="secondary" size="xs" disabled={slots.applying || !!pending} onClick={changeLanguage}
+          testId="word-language" title={t('words.languageTip')} ariaLabel={t('words.languageTip')}>
+          {t(language ? 'common.change' : 'words.unset')}
+        </QButton>
+      </div>
       <QPendingSpinner pending={reading || (!catalog && !offline)} variant="inline" label={t('common.loading')} />
       {installed.map(({ id, name }) => (
         <div className={styles.dictionaryRow} key={id} data-testid={'word-dictionary-' + id}>

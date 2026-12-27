@@ -107,7 +107,7 @@ export function ExportPreflightDialog() {
   // a printer that was never checked: that closes the Signatures dialog first.
   const choice = (
     row: string, label: string, value: string, selector: string,
-    { action = t('preflight.change'), beacon = label, always = false, paper = false } = {},
+    { action = t('common.change'), beacon = label, always = false, paper = false } = {},
   ) => (
     <>
       <dt id={`${rowId}-${row}`}>{label}</dt>
