@@ -247,6 +247,7 @@
 
 .studio,
 .reviewBody,
+.proof,
 .preview {
   display: flex;
   flex-direction: column;
@@ -309,7 +310,7 @@
 }
 
 /* Let the short forms fit while keeping space for totals, a chapter and its matches. */
-.settings:has(.findRuleCard, .splitRules) {
+.settings:has(.findRuleCard, .splitRules, [data-q-slot='word-rules']) {
   max-height: max(40%, calc(100% - 220px));
 }
 

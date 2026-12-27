@@ -24,6 +24,7 @@ import type {
   LeftPaneTab,
   PageDesignTarget,
   PrintCheckReturn,
+  ProofingTool,
   RibbonTabId,
   SliceSet,
   SliceStatePatch,
@@ -185,12 +186,12 @@ export function createUiSlice(
     else void get().requestExportPdf('imposed');
   };
 
-  const closeProofing = (s: StudioState) => ({
+  const closeProofing = (s: StudioState, next?: ProofingTool) => ({
     ...closeModalPatch(s, 'proofing'),
     ...(proofingToolOf(s) === 'chapters' && { splitTool: clearedSplitReview(s.splitTool) }),
     editTool: {
       ...s.editTool,
-      wordSkips: [],
+      returnToWords: !!next && next !== 'words' && s.editTool.returnToWords,
       skippedKeys: [],
       skipsResetChapter: null,
       currentOccurrenceKey: null,
@@ -723,13 +724,13 @@ export function createUiSlice(
       set({ activeModal: { kind: 'pageDesign', target } });
     },
 
-    fixReviewWord: (findQuery, replaceWith) => {
+    fixReviewWord: (findQuery, replaceWith, wholeWord) => {
       if (proofingToolOf(get()) !== 'words' || !get().capabilities.can_edit_text) return;
-      get().patchEditTool({
-        findQuery, replaceText: replaceWith, wholeWord: true, caseSensitive: false,
-        regex: false, includeTitles: true,
-      });
       get().setProofingTool('find');
+      get().patchEditTool({
+        findQuery, replaceText: replaceWith, wholeWord, caseSensitive: false,
+        regex: false, includeTitles: true, returnToWords: true,
+      });
     },
 
     setProofingTool: (tool) => {
@@ -742,7 +743,7 @@ export function createUiSlice(
       if (!state.structure || !state.capabilities.can_edit_text) return;
       if (tool === 'chapters' && !state.capabilities.can_typeset) return;
       changeView('edit', {
-        ...closeProofing(state),
+        ...closeProofing(state, tool),
         activeModal: { kind: 'proofing', tool },
         ribbonTab: 'manuscript',
         ribbonSheetOpen: false,

@@ -48,6 +48,7 @@ import type {
   ReplaceReport,
   ReplaceTextOptions,
   RuntimeInfo,
+  SegmentScanOptions,
   SettingResetFields,
   SmartRule,
   SmartTypographyOptions,
@@ -222,7 +223,17 @@ export interface EditTextMark {
 }
 
 export interface EditToolState {
+  /** Unset follows the book language. An empty string explicitly turns off spelling checks. */
+  wordDictionaryId?: string;
+  wordChecks: SegmentScanOptions;
+  wordFilter: string;
   wordSkips: string[];
+  wordSelectedKey: string | null;
+  /** Restore a selection past Load more, or its successor if a fix removed the group. */
+  wordGroupIndex: number;
+  wordOccurrenceIndex: number;
+  wordRulesOpen: boolean | null;
+  returnToWords: boolean;
   findQuery: string;
   replaceText: string;
   caseSensitive: boolean;
@@ -726,7 +737,7 @@ export interface StudioActions {
    * active dialog, so a write that finishes after it closed never reopens it over another dialog.
    */
   retargetPageDesign: (target: PageDesignTarget) => void;
-  fixReviewWord: (findQuery: string, replaceWith: string) => void;
+  fixReviewWord: (findQuery: string, replaceWith: string, wholeWord: boolean) => void;
   refreshDictionaries: () => Promise<boolean>;
   installDictionaryArchive: (input: Parameters<QuireClient['installDictionaryArchive']>[0]) =>
     Promise<Awaited<ReturnType<QuireClient['installDictionaryArchive']>> | null>;

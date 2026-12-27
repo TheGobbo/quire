@@ -640,11 +640,18 @@ export function TextDiffReviewBody({
       refreshing={refreshing}
       onRescan={requestRescan}
       intro={mode === 'smart' && <ToolIntro tool="smart">{t('edit.smartIntro')}</ToolIntro>}
-      scopeNote={
-        includesExcluded && (
+      scopeNote={<>
+        {mode === 'find' && editTool.returnToWords && (
+          <QButton variant="ghost" size="xs" disabled={applying} testId="btn-back-to-review-words"
+            title={t('words.backTip')}
+            onClick={() => slots.dialog.requestGuard(() => storeApi.getState().setProofingTool('words'))}>
+            ← {t('words.back')}
+          </QButton>
+        )}
+        {includesExcluded && (
           <span className={styles.excludedNote} role="status">{t('edit.includesExcluded')}</span>
-        )
-      }
+        )}
+      </>}
       rules={<EditRulesPane tool={mode} report={scan?.report} fault={fault} pending={dryRun.pending} />}
       rulesSummary={ruleLineSummary}
       primaryAction={

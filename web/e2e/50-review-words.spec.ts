@@ -6,7 +6,7 @@ import {
 } from './helpers';
 import { expect, type Page, test } from './test';
 
-const manuscript = '# Proofs\n\nThe etext has l0ve and a para- graph. A wrod and a Quireling.\n\nThe wrod is here.';
+const manuscript = '# Proofs\n\nThe etext has l0ve and a para- graph. A wrod and a Quireling.\n\nThe wrod is here. More l0ve in the e\u00adtext.';
 const aff = Buffer.from('SET UTF-8\nTRY abcdefghijklmnopqrstuvwxyz\n');
 const dic = Buffer.from('11\nproofs\nthe\nhas\nand\na\nword\nis\nhere\nparagraph\nlove\ntext\n');
 const viewports = [
@@ -53,9 +53,11 @@ async function inspect(page: Page, name: string) {
   await page.evaluate(() => document.fonts.ready);
   const directory = process.env.QUIRE_WORDS_SHOTS;
   if (directory) await page.screenshot({ path: `${directory}/${name}.png` });
-  expect(await page.evaluate(() => window.__quireAgent.auditLayout()), name).toMatchObject({
+  const audit = await page.evaluate(() => window.__quireAgent.auditLayout());
+  expect(audit.belowFoldControls.filter((control) => !control.containerScrollable), name).toEqual([]);
+  expect(audit, name).toMatchObject({
     clippedControls: [], horizontalOverflows: [], overlappingControls: [], occludedControls: [],
-    offCentreControls: [], contrastIssues: [], runtimeErrors: [],
+    offCentreControls: [], contrastIssues: [], disabledParityIssues: [], overlayOverlaps: [], runtimeErrors: [],
   });
 }
 
@@ -73,8 +75,42 @@ for (const locale of ['en', 'de', 'fr']) {
       for (const viewport of viewports) {
         const suffix = `${testInfo.project.name}-${theme}-${viewport.width}` + (locale === 'en' ? '' : '-' + locale);
         await page.setViewportSize(viewport);
-        await expect(id('word-download')).toBeVisible();
+        const phone = viewport.width === 390;
+        const hits = async () => { if (phone) await id('proofing-hits').click(); };
+        const current = id('proofing-paper').locator('mark[aria-current=true]');
+        await id('word-group-mixed_digit').click();
+        await expect(current).toHaveText('l0ve');
+        await id('word-custom-replace').fill('love');
+        await expect(current).toHaveText('love');
+        await id('proof-next').click();
+        await expect(id('proof-position')).toHaveText('2 / 2');
+        await page.mouse.move(0, 0);
+        await inspect(page, 'replace-all-' + suffix);
+        await hits();
+        await id('word-group-broken_hyphen').click();
+        await expect(current).toHaveText('para- graph');
+        await id('word-suggestion').click();
+        await expect(current).toHaveText('paragraph');
+        await page.mouse.move(0, 0);
         await inspect(page, 'review-words-' + suffix);
+        if (locale === 'en') {
+          await id('word-replace-one').hover();
+          await expect(page.getByRole('tooltip')).toHaveText('Replace only the highlighted occurrence.');
+          await inspect(page, 'hover-' + suffix);
+          await page.mouse.move(0, 0);
+        }
+        await hits();
+        await id('word-group-source_marker').click();
+        await expect(id('word-replace-one')).toBeDisabled();
+        await expect(id('proof-open-text')).toBeEnabled();
+        await inspect(page, 'inspect-' + suffix);
+        await hits();
+        const rules = id('btn-edit-open-rules');
+        if (await rules.getAttribute('aria-expanded') === 'true') await rules.click();
+        await inspect(page, 'hits-' + suffix);
+        await rules.click();
+        await expect(id('word-download')).toBeVisible();
+        await inspect(page, 'rules-' + suffix);
         await id('word-manage').click();
         await expect(id('starter-dictionary-de-de')).toBeVisible();
         await inspect(page, 'dictionaries-' + suffix);
@@ -119,15 +155,75 @@ test('the book language link reveals the language selector and Ctrl+F switches p
   await expect(id('review-words-dialog')).toBeHidden();
 });
 
-test('non-replaceable groups show occurrences and jump to their manuscript block', async ({ page }) => {
+test('a broken hyphen previews and applies in Review Words, with one undoable change', async ({ page }) => {
   await openWords(page);
-  const row = page.getByTestId('word-group-broken_hyphen');
-  await expect(row.getByText('Fix in Find & Replace')).toHaveCount(0);
-  await row.getByTestId('word-suggestion').click();
-  await expect(row).toContainText('Check each occurrence');
-  await row.getByRole('button', { name: 'Jump to text' }).click();
-  await expect(page.getByTestId('review-words-dialog')).toBeHidden();
-  await expect(page.getByTestId('block-card-1-0')).toContainText('para- graph');
+  const id = (name: string) => page.getByTestId(name);
+  const row = id('word-group-broken_hyphen');
+  await expect(row).toContainText('→ paragraph');
+  await row.click();
+  const current = id('proofing-paper').locator('mark[aria-current=true]');
+  await expect(current).toHaveText('para- graph');
+  await expect(id('word-custom-replace')).toHaveValue('paragraph');
+  await expect(id('proof-skip')).toHaveCount(0);
+  await id('text-result-view').getByText('After').click();
+  await expect(current).toHaveText('paragraph');
+  await id('word-replace-one').click();
+  await expect(row).toBeHidden();
+  await expect(id('word-selected')).toBeVisible();
+  await expect(id('review-words-dialog')).toBeVisible();
+  await expect(id('proofing-paper')).toContainText('a paragraph.');
+  await id('accepted-words').press('Control+z');
+  await expect(row).toBeVisible();
+  await id('accepted-words').press('Control+y');
+  await expect(id('proofing-paper')).toContainText('a paragraph.');
+  await id('btn-edit-review-close').click();
+  await expect(id('block-card-1-0')).toContainText('a paragraph.');
+});
+
+test('a session hide survives unguarded dismissal and can be reversed', async ({ page }) => {
+  await openWords(page);
+  const id = (name: string) => page.getByTestId(name);
+  const row = id('word-group-mixed_digit');
+  await row.click();
+  await id('word-hide').click();
+  await expect(row).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(id('review-words-dialog')).toBeHidden();
+  await expect(id('dialog-dirty-guard')).toHaveCount(0);
+  await id('ribbon-review-words').click();
+  await expect(id('word-show-hidden')).toHaveText('Show hidden (1)');
+  await id('word-show-hidden').click();
+  await expect(row).toBeVisible();
+});
+
+test('unsafe matches keep Find and Text available and recover the same filtered occurrence on reopen', async ({ page }) => {
+  const requests = await openWords(page);
+  const id = (name: string) => page.getByTestId(name);
+  await id('word-filter').fill('etext');
+  await id('word-group-source_marker').click();
+  await expect(id('word-selected')).toHaveText('etext');
+  await expect(id('review-words-dialog')).toContainText('Check each occurrence');
+  await expect(id('review-words-dialog').locator('mark')).toHaveText('etext');
+  await expect(id('word-replace-one')).toBeDisabled();
+  await expect(id('word-replace-all')).toHaveCount(0);
+  await id('word-custom-replace').fill('text');
+  await id('proof-next').press('ArrowRight');
+  await expect(id('proof-position')).toHaveText('2 / 2');
+  await id('word-open-find-replace').click();
+  await expect(id('input-find-text')).toHaveValue('etext');
+  await expect(id('input-replace-text')).toHaveValue('text');
+  await expect(id('find-whole-word')).toHaveAttribute('aria-pressed', 'false');
+  await id('btn-back-to-review-words').click();
+  await expect(id('word-filter')).toHaveValue('etext');
+  await expect(id('proof-position')).toHaveText('2 / 2');
+  await id('proof-open-text').click();
+  await expect(id('review-words-dialog')).toBeHidden();
+  await expect(id('block-card-1-1')).toBeInViewport();
+  await id('ribbon-review-words').click();
+  await expect(id('proof-position')).toHaveText('2 / 2', { timeout: 3000 });
+  await expect(id('word-filter')).toHaveValue('etext');
+  await expect(id('word-group-source_marker')).toHaveAttribute('aria-current', 'true');
+  expect(requests).toEqual(['/dictionaries/manifest.json']);
 });
 
 test('a custom dictionary survives reload, accepted words travel with the book, and a suggestion fixes every hit',
@@ -164,13 +260,15 @@ test('a custom dictionary survives reload, accepted words travel with the book, 
     await chooseDictionary();
     const unknown = (word: string) => id('word-group-unknown_word').filter({ has: page.locator('strong', { hasText: word }) });
     const spelling = unknown('Quireling');
-    await spelling.getByText('Accept in book').click();
-    await expect(id('accepted-words')).toHaveText('Accepted in this book (1)');
+    await spelling.click();
+    await expect(id('word-selected')).toHaveText('Quireling');
+    await id('word-allow').click();
+    await expect(id('accepted-words')).toHaveText('Allowed in book (1)');
     await expect(spelling).toBeHidden();
     await id('accepted-words').press('Control+z');
     await expect(spelling).toBeVisible();
     await id('accepted-words').press('Control+y');
-    await expect(id('accepted-words')).toHaveText('Accepted in this book (1)');
+    await expect(id('accepted-words')).toHaveText('Allowed in book (1)');
     await id('btn-edit-review-close').click();
     const download = page.waitForEvent('download');
     await (await chooseExport(page, 'quire')).click();
@@ -190,13 +288,22 @@ test('a custom dictionary survives reload, accepted words travel with the book, 
     await page.getByRole('button', { name: 'Restore', exact: true }).click();
     await expect(spelling).toBeVisible();
     const typo = unknown('wrod');
-    await typo.getByText('Show occurrences').click();
-    await expect(typo.getByText('Jump to text')).toHaveCount(2);
-    await typo.getByRole('button', { name: 'word', exact: true }).click();
+    await typo.click();
+    await expect(id('word-selected')).toHaveText('wrod');
+    await id('word-suggestion').filter({ hasText: 'word' }).click();
+    await expect(id('word-custom-replace')).toHaveValue('word');
+    await expect(id('word-replace-all')).toHaveText('Replace all (2)');
+    await id('word-open-find-replace').click();
     await expect(id('input-find-text')).toHaveValue('wrod');
     await expect(id('input-replace-text')).toHaveValue('word');
-    await id('btn-replace-apply').click();
-    await expect(id('find-replace-dialog')).toBeHidden();
+    await expect(id('find-whole-word')).toHaveAttribute('aria-pressed', 'true');
+    await id('btn-back-to-review-words').click();
+    await expect(id('word-selected')).toHaveText('wrod');
+    await expect(id('word-custom-replace')).toHaveValue('word');
+    await id('word-replace-all').click();
+    await expect(typo).toBeHidden();
+    await expect(id('word-selected')).toBeVisible();
+    await id('btn-edit-review-close').click();
     await expect(id('block-card-1-0')).toContainText('A word and a Quireling');
     await expect(id('block-card-1-1')).toContainText('The word is here');
     await id('ribbon-review-words').click();

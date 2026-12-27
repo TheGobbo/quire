@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import * as catalog from '@/client/dictionaryCatalog';
+import { replaceTextArgs } from '@/client/editArgs';
 import type { CoreCommand } from '@/client/generated/core';
 import { QuireError, type WordReviewOptions } from '@/client/types';
 import { I18nProvider } from '@/i18n';
@@ -23,6 +24,13 @@ beforeAll(() => {
 const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
 const click = (element: HTMLElement) => act(async () => element.click());
 const scan = () => act(async () => { await vi.runOnlyPendingTimersAsync(); });
+const input = (id: string) => byId(id) as HTMLInputElement;
+const disabled = (id: string) => byId(id).matches(':disabled,[aria-disabled="true"]');
+const fill = (id: string, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(id), value);
+  input(id).dispatchEvent(new Event('input', { bubbles: true }));
+});
+const current = () => byId('proofing-paper').querySelector('mark[aria-current=true]');
 const group = (reason: string) => byId('word-group-' + reason);
 const button = (text: string, root: ParentNode = document) =>
   [...root.querySelectorAll('button')].find((b) => b.textContent === text)!;
@@ -40,7 +48,11 @@ async function mount(source = 'The etext has l0ve and a para- graph. Another l0v
   const client = createMockClient({
     importManuscript: async (name, bytes) => JSON.parse(engine.import_source_named(name, bytes, '"auto"')),
     inspectStructure: async (tree_offset = 0, tree_limit = 200) => run({ inspect_structure: { tree_offset, tree_limit } }),
+    readChapter: async (node_id, offset = 0, limit = 80) =>
+      run({ read_chapter: { node_id, offset, limit, include_inlines: true } }),
+    replaceText: async (options) => run({ edit_text: { replace: replaceTextArgs(options) } }),
     undo: async () => run('undo'),
+    redo: async () => run('redo'),
     listAcceptedWords: async () => run('list_accepted_words'),
     acceptWords: async (words, expected_state_version) => run({ accept_words: { words, expected_state_version } }),
     removeAcceptedWords: async (words, expected_state_version) => run({ remove_accepted_words: { words, expected_state_version } }),
@@ -88,45 +100,55 @@ async function mount(source = 'The etext has l0ve and a para- graph. Another l0v
   });
   await act(async () => { await import('./ReviewWordsBody'); });
   await scan();
-  return { state, store, scans, client, release, onClose };
+  const text = async () => (await client.readChapter(1)).blocks.map((block) => block.text);
+  const reopen = async () => {
+    await act(async () => state().setProofingTool('words'));
+    await scan();
+  };
+  return { state, store, scans, client, release, onClose, text, reopen };
 }
 
-it('explains the limits, scans without a dictionary and only checks spelling after a requested download', async () => {
+it('explains the limits, defers group details and only checks spelling after a requested download', async () => {
   const { scans, state } = await mount();
   expect(document.body.textContent).toContain('“form” instead of “from”');
-  expect(group('mixed_digit').querySelector('mark')?.textContent).toBe('l0ve');
+  expect(group('mixed_digit').textContent).toContain('l0ve');
+  expect(group('broken_hyphen').textContent).toContain('→ paragraph');
   expect(group('source_marker').textContent).toContain('etext');
-  expect(scans.at(-1)).toMatchObject({ include_unknown_words: false });
+  expect(scans.at(-1)).toMatchObject({ include_unknown_words: false, defer_group_details: true });
   expect(group('unknown_word')).toBeNull();
   expect(catalog.downloadStarterDictionary).not.toHaveBeenCalled();
   await click(byId('word-download'));
   await scan();
   expect(byId('word-dictionary').textContent).toContain('English (US)');
-  expect(state().dictionaries[0].id).toBe('en-us');
+  expect(state().editTool.wordDictionaryId).toBe('en-us');
   expect(scans.at(-1)).toMatchObject({ include_unknown_words: true });
-  expect(group('unknown_word').parentElement?.textContent).toContain('Quireling');
-  await click(button('Accept in book', group('unknown_word')));
+  expect(byId('btn-edit-open-rules').textContent).toContain('English (US) · 3 checks');
+  const row = [...document.querySelectorAll<HTMLElement>('[data-testid="word-group-unknown_word"]')]
+    .find((el) => el.textContent?.includes('Quireling'))!;
+  await click(row);
+  await click(byId('word-allow'));
   await scan();
   expect(state().acceptedWords?.words).toContain('Quireling');
 });
 
-it('hides Accept in book for URLs exceeding the accepted-word byte limit', async () => {
-  const longUrl = 'https://example.com/' + 'a'.repeat(140);
-  await mount(`Visit ${longUrl} today.`);
-  const row = group('source_marker');
-  expect(row).toBeTruthy();
-  expect(button('Accept in book', row)).toBeUndefined();
+it('hides Allow in book for URLs exceeding the accepted-word byte limit', async () => {
+  await mount('Visit https://example.com/' + 'a'.repeat(140) + ' today.');
+  await click(group('source_marker'));
+  expect(byId('word-selected')).toBeTruthy();
+  expect(byId('word-allow')).toBeNull();
 });
 
-it('acceptance and restoration each update dirty state and create a reversible history entry', async () => {
+it('allowing and restoring each update the book and create reversible history entries', async () => {
   const { state, store } = await mount();
   const depth = state().structure!.undo_depth;
   store.setState({ hasUnsavedChanges: false });
-  await click(button('Accept in book', group('mixed_digit')));
+  await click(group('mixed_digit'));
+  await click(button('Allow in book'));
   await scan();
   expect(state().hasUnsavedChanges).toBe(true);
   expect(state().structure?.undo_depth).toBe(depth + 1);
   expect(group('mixed_digit')).toBeNull();
+  expect(byId('accepted-words').textContent).toBe('Allowed in book (1)');
   await click(byId('accepted-words'));
   await click(button('Restore'));
   await scan();
@@ -136,50 +158,167 @@ it('acceptance and restoration each update dirty state and create a reversible h
   await scan();
   expect(state().acceptedWords?.total).toBe(1);
   expect(group('mixed_digit')).toBeNull();
-  await act(async () => state().undo());
+  await act(async () => state().redo());
   await scan();
   expect(group('mixed_digit')).toBeTruthy();
   expect(state().acceptedWords?.total).toBe(0);
 });
 
-it('inspects unsafe suggestions and hands only whole words to a literal, case-insensitive search', async () => {
-  const { state } = await mount();
-  const row = group('broken_hyphen');
-  expect(button('Fix in Find & Replace', row)).toBeUndefined();
-  await click(row.querySelector<HTMLElement>('[data-testid="word-suggestion"]')!);
+it('previews an automatic join on paper and replaces it in place before advancing', async () => {
+  const { state, text } = await mount();
+  await click(group('broken_hyphen'));
+  expect(byId('proof-skip')).toBeNull();
+  expect(input('word-custom-replace').value).toBe('paragraph');
+  expect(current()?.textContent).toBe('para- graph');
+  expect(disabled('word-replace-one')).toBe(false);
+  await click(byId('word-suggestion'));
+  expect(current()?.textContent).toBe('paragraph');
+  expect((await text())[0]).toContain('para- graph');
+  await click(byId('word-replace-one'));
   await scan();
-  expect(row.textContent).toContain('Check each occurrence');
-  expect(row.querySelector('[data-testid="word-suggestion"]')).toBeNull();
-  expect(button('Jump to text', row)).toBeTruthy();
-  await click(button('Fix in Find & Replace', group('mixed_digit')));
-  expect(state().activeModal).toMatchObject({ kind: 'proofing', tool: 'find' });
-  expect(state().editTool).toMatchObject({
-    findQuery: 'l0ve', wholeWord: true, caseSensitive: false, regex: false, includeTitles: true,
-  });
+  expect((await text())[0]).toContain('a paragraph.');
+  expect(group('broken_hyphen')).toBeNull();
+  expect(state().activeModal).toMatchObject({ kind: 'proofing', tool: 'words' });
+  expect(byId('word-selected')).toBeTruthy();
 });
 
-it('guards session skips on dismissal and lets the reader bring the skipped rows back', async () => {
-  const { state, onClose } = await mount();
-  await click(button('Skip', group('mixed_digit')));
+it.each([0, 1])('uses the selected ordinal %i for a single fix among identical hits in one block', async (index) => {
+  const { client, text, state } = await mount('First l0ve and second l0ve.');
+  const calls = vi.spyOn(client, 'replaceText');
+  const version = state().structure!.state_version;
+  if (index) await click(byId('proof-next'));
+  expect(current()?.getAttribute('data-ed-mark-key')).toBe('1:0:' + index);
+  expect(byId('text-result-view')).toBeNull();
+  expect(disabled('word-replace-one')).toBe(true);
+  await fill('word-custom-replace', 'l0ve');
+  expect(disabled('word-replace-one')).toBe(true);
+  expect(current()?.textContent).toBe('l0ve');
+  await fill('word-custom-replace', 'love');
+  expect(current()?.textContent).toBe('love');
+  await click(byId('word-replace-one'));
+  await scan();
+  expect(calls.mock.calls.filter(([opts]) => !opts.dryRun)).toEqual([[expect.objectContaining({
+    find: 'l0ve', replace: 'love', wholeWord: true, caseSensitive: false, regex: false, includeTitles: true,
+    captionPlacements: false, expectedStateVersion: version, only: [{ node_id: 1, block_index: 0, ordinal: index }],
+  })]]);
+  expect(await text()).toEqual([index ? 'First l0ve and second love.' : 'First love and second l0ve.']);
+  expect(byId('proof-position').textContent).toBe('1 / 1');
+  expect(current()?.textContent).toBe('l0ve');
+  expect(byId('word-replace-all')).toBeNull();
+});
+
+it('addresses an inline footnote between two host matches by its reading-order ordinal', async () => {
+  const { client } = await mount('First l0ve.[^n] Last l0ve.\n\n[^n]: Middle l0ve.');
+  await click(byId('proof-next'));
+  expect(byId('proof-position').textContent).toBe('2 / 3');
+  expect(current()?.getAttribute('data-ed-mark-key')).toBe('1:0:1');
+  await fill('word-custom-replace', 'love');
+  await click(byId('word-replace-one'));
+  await scan();
+  const [block] = (await client.readChapter(1)).blocks;
+  expect(block.text).toContain('First l0ve.');
+  expect(block.text).toContain('Last l0ve.');
+  expect(block.inlines).toContainEqual({ type: 'footnote', data: [{ type: 'text', data: 'Middle love.' }] });
+  expect(byId('proof-position').textContent).toBe('2 / 2');
+});
+
+it('replaces all hits only inside the selected scan scope', async () => {
+  const { state, client, text } = await mount('l0ve and l0ve.\n\n# Other\n\nStill l0ve.');
+  await act(async () => { await state().selectNode(1, true); });
+  await click(byId('find-scope-current'));
+  await scan();
+  await fill('word-custom-replace', 'love');
+  await click(button('Replace all (2)'));
+  await scan();
+  expect(await text()).toEqual(['love and love.']);
+  expect((await client.readChapter(2)).blocks[0].text).toBe('Still l0ve.');
+  expect(byId('review-words-dialog')).toBeTruthy();
   expect(group('mixed_digit')).toBeNull();
-  expect(state().editTool.wordSkips).toHaveLength(1);
+});
+
+it('keeps a non-replaceable spelling inspectable and returns from literal Find with its filter and cursor', async () => {
+  const { state } = await mount('An e\u00adtext with l0ve. Another etext.');
+  await fill('word-filter', 'etext');
+  await scan();
+  await click(group('source_marker'));
+  expect(document.body.textContent).toContain('Check each occurrence');
+  expect(byId('proof-open-text')).toBeTruthy();
+  expect(byId('proofing-paper').textContent).toContain('Another etext.');
+  await click(byId('proof-next'));
+  await fill('word-custom-replace', 'text');
+  expect(disabled('word-replace-one')).toBe(true);
+  expect(byId('word-replace-all')).toBeNull();
+  expect(byId('text-result-view')).toBeNull();
+  expect(byId('review-words-dialog').querySelector('mark')?.textContent).toBe('etext');
+  await click(byId('word-open-find-replace'));
+  expect(state().activeModal).toMatchObject({ kind: 'proofing', tool: 'find' });
+  expect(state().editTool).toMatchObject({
+    findQuery: 'etext', replaceText: 'text', wholeWord: false, caseSensitive: false,
+    regex: false, includeTitles: true, returnToWords: true,
+  });
+  await click(byId('btn-back-to-review-words'));
+  await scan();
+  expect(state().editTool.returnToWords).toBe(false);
+  expect(input('word-filter').value).toBe('etext');
+  expect(group('source_marker').getAttribute('aria-current')).toBe('true');
+  expect(byId('proof-position').textContent).toBe('2 / 2');
+});
+
+it('hides for the session without dirtying the book or guarding dismissal, then shows the hidden rows', async () => {
+  const { state, store, onClose, reopen } = await mount();
+  store.setState({ hasUnsavedChanges: false });
+  await click(group('mixed_digit'));
+  await click(button('Hide for now'));
+  expect(group('mixed_digit')).toBeNull();
+  expect(state().hasUnsavedChanges).toBe(false);
   await click(byId('btn-edit-review-close'));
-  expect(onClose).not.toHaveBeenCalled();
-  expect(byId('dialog-dirty-guard')).toBeTruthy();
-  await click(byId('dialog-dirty-keep'));
-  await click(button('Show skipped (1)'));
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(byId('dialog-dirty-guard')).toBeNull();
+  await reopen();
+  expect(group('mixed_digit')).toBeNull();
+  await click(button('Show hidden (1)'));
   expect(group('mixed_digit')).toBeTruthy();
   expect(state().editTool.wordSkips).toEqual([]);
+});
+
+it('keeps review settings across Find and closing and resets them with the next project', async () => {
+  const { state, reopen } = await mount();
+  await click(group('source_marker'));
+  await click(byId('word-hide'));
+  await act(async () => state().patchEditTool({
+    wordDictionaryId: '', wordChecks: { ...state().editTool.wordChecks, include_source_markers: false },
+  }));
+  await click(byId('btn-edit-open-rules'));
+  await fill('word-filter', 'l0ve');
+  await scan();
+  await click(byId('proof-next'));
+  await fill('word-custom-replace', 'love');
+  await click(byId('word-open-find-replace'));
+  expect(state().editTool).toMatchObject({ wholeWord: true, findQuery: 'l0ve', replaceText: 'love', returnToWords: true });
+  await click(byId('btn-edit-review-close'));
+  expect(state().editTool.returnToWords).toBe(false);
+  await reopen();
+  expect(input('word-filter').value).toBe('l0ve');
+  expect(byId('proof-position').textContent).toBe('2 / 2');
+  expect(state().editTool).toMatchObject({
+    wordDictionaryId: '', wordChecks: { include_source_markers: false }, wordRulesOpen: false,
+    wordSkips: ['source_marker:etext'], wordSelectedKey: 'mixed_digit:l0ve', wordOccurrenceIndex: 1,
+  });
+  await click(byId('btn-edit-review-close'));
+  const gen = state().projectGen;
+  await act(async () => { await state().importManuscript(makeFile('new.md', '# New\n\n1nk.')); });
+  expect(state().projectGen).toBeGreaterThan(gen);
+  expect(state().editTool.wordDictionaryId).toBeUndefined();
+  expect(state().editTool).toMatchObject({
+    wordFilter: '', wordChecks: { include_source_markers: true }, wordRulesOpen: null,
+    wordSkips: [], wordSelectedKey: null, wordOccurrenceIndex: 0,
+  });
 });
 
 it('never shows a late scan from a superseded filter and runs just the last queued search', async () => {
   const { release, scans } = await mount(undefined, true);
   for (const value of ['love', 'etext']) {
-    await act(async () => {
-      const input = byId('word-filter') as HTMLInputElement;
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    await fill('word-filter', value);
     await scan();
   }
   expect(scans).toHaveLength(1);
@@ -188,25 +327,104 @@ it('never shows a late scan from a superseded filter and runs just the last queu
   expect(scans.map((s) => s.filter)).toEqual(['', 'etext']);
   expect(group('source_marker')).toBeTruthy();
   expect(group('mixed_digit')).toBeNull();
+  expect(byId('word-selected').textContent).toBe('etext');
 });
 
-it('appends successive group and occurrence pages without losing earlier rows', async () => {
-  const words = Array.from({ length: 24 }, (_, i) => 'typo' + i + 'word');
-  await mount([...Array<string>(13).fill('l0ve'), ...words].join(' '));
-  const all = () => document.querySelectorAll('[data-testid="word-group-mixed_digit"]');
-  expect(all()).toHaveLength(20);
+it('keeps the newest selection when a previous occurrence reply arrives late', async () => {
+  const { client, state } = await mount();
+  const read = client.listWordOccurrences;
+  let resume!: () => void;
+  const gate = new Promise<void>((resolve) => { resume = resolve; });
+  const pending = vi.spyOn(client, 'listWordOccurrences').mockImplementationOnce(async (...args) => {
+    const page = await read(...args);
+    await gate;
+    return page;
+  });
+  await click(group('broken_hyphen'));
+  expect(pending).toHaveBeenCalledOnce();
+  await click(group('source_marker'));
+  expect(byId('word-selected').textContent).toBe('etext');
+  await act(async () => resume());
+  expect(state().editTool.wordSelectedKey).toBe('source_marker:etext');
+  expect(current()?.textContent).toBe('etext');
+  expect(input('word-custom-replace').value).toBe('');
+});
+
+it('discards a superseded paper diff while a new replacement is being typed', async () => {
+  const { client } = await mount('The l0ve story.');
+  const read = client.replaceText;
+  let resume!: () => void;
+  const gate = new Promise<void>((resolve) => { resume = resolve; });
+  const calls = vi.spyOn(client, 'replaceText').mockImplementationOnce(async (options) => {
+    const page = await read(options);
+    await gate;
+    return page;
+  });
+  for (const value of ['lo', 'lov', 'love']) await fill('word-custom-replace', value);
+  expect(calls).toHaveBeenCalledOnce();
+  await act(async () => resume());
+  expect(calls.mock.calls.map(([query]) => query.replace)).toEqual(['lo', 'love']);
+  expect(current()?.textContent).toBe('love');
+});
+
+it('keeps unchanged spellings in reading order while previewing a change of case', async () => {
+  await mount('l0ve L0ve l0ve.');
+  await fill('word-custom-replace', 'L0ve');
+  await click(byId('proof-next'));
+  expect(current()?.getAttribute('data-ed-mark-key')).toBe('1:0:1');
+  await click(byId('proofing-paper').querySelector<HTMLElement>('mark[data-ed-mark-key="1:0:2"]')!);
+  expect(byId('proof-position').textContent).toBe('3 / 3');
+  expect(current()?.textContent).toBe('L0ve');
+});
+
+it('pages the virtual list and reopens a selection beyond the first group page', async () => {
+  const words = Array.from({ length: 32 }, (_, i) => 'typo' + i + 'word');
+  const { scans, reopen } = await mount(words.join(' '));
+  const all = () => [...document.querySelectorAll<HTMLElement>('[data-testid="word-group-mixed_digit"]')];
+  expect(all().length).toBeLessThan(20);
   await click(button('Load more'));
-  expect(all()).toHaveLength(25);
-  const row = [...all()].find((item) => item.querySelector('strong')?.textContent === 'l0ve')!;
-  await click(button('Show occurrences', row));
-  await scan();
-  const jumps = () => [...row.querySelectorAll('button')].filter((b) => b.textContent === 'Jump to text');
-  expect(jumps()).toHaveLength(10);
-  await click(button('Load more', row));
-  expect(jumps()).toHaveLength(13);
+  expect(scans.at(-1)?.offset).toBe(20);
+  expect(byId('word-load-more')).toBeNull();
+  const list = byId('word-groups');
+  await act(async () => {
+    list.scrollTop = 25 * 40;
+    list.dispatchEvent(new Event('scroll'));
+    await vi.runOnlyPendingTimersAsync();
+  });
+  const row = all().at(-1)!;
+  const name = row.querySelector('strong')!.textContent;
+  await click(row);
+  await click(byId('btn-edit-review-close'));
+  await reopen();
+  expect(byId('word-selected').textContent).toBe(name);
 });
 
-it('reconciles an accepted spelling after a lost reply without submitting the edit a second time', async () => {
+it('steps across occurrence pages, wraps both ways and jumps from a paper mark', async () => {
+  const { client, reopen } = await mount(Array<string>(54).fill('l0ve').join(' '));
+  const read = vi.spyOn(client, 'listWordOccurrences');
+  const marks = vi.spyOn(client, 'replaceText');
+  const next = byId('proof-next');
+  next.focus();
+  for (let n = 1; n <= 25; n++) {
+    await act(async () => { next.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
+  }
+  expect(document.activeElement).toBe(next);
+  expect(marks).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ offset: 25, limit: 25 }), null);
+  expect(byId('proof-position').textContent).toBe('26 / 54');
+  expect(current()?.getAttribute('data-ed-mark-key')).toBe('1:0:25');
+  await click(byId('btn-edit-review-close'));
+  await reopen();
+  expect(byId('proof-position').textContent).toBe('26 / 54');
+  await click(byId('proofing-paper').querySelector<HTMLElement>('mark[data-ed-mark-key="1:0:0"]')!);
+  await click(byId('proof-prev'));
+  expect(byId('proof-position').textContent).toBe('54 / 54');
+  expect(current()?.getAttribute('data-ed-mark-key')).toBe('1:0:53');
+  await click(byId('proof-next'));
+  expect(byId('proof-position').textContent).toBe('1 / 54');
+});
+
+it('reconciles an allowed spelling after a lost reply without submitting the edit twice', async () => {
   const { state, client } = await mount();
   const depth = state().structure!.undo_depth;
   const accept = client.acceptWords;
@@ -214,29 +432,70 @@ it('reconciles an accepted spelling after a lost reply without submitting the ed
     await accept(...args);
     throw new QuireError('Lost reply', 'network_error');
   });
-  await click(button('Accept in book', group('mixed_digit')));
+  await click(group('mixed_digit'));
+  await click(byId('word-allow'));
   await scan();
-  expect(write).toHaveBeenCalledTimes(1);
+  expect(write).toHaveBeenCalledOnce();
   expect(state().structure?.undo_depth).toBe(depth + 1);
   expect(state().acceptedWords?.total).toBe(1);
   expect(group('mixed_digit')).toBeNull();
+  await click(byId('accepted-words'));
+  const remove = client.removeAcceptedWords;
+  const restore = vi.spyOn(client, 'removeAcceptedWords').mockImplementationOnce(async (...args) => {
+    await remove(...args);
+    throw new QuireError('Lost reply', 'network_error');
+  });
+  await click(button('Restore'));
+  await scan();
+  expect(restore).toHaveBeenCalledOnce();
+  expect(state().structure?.undo_depth).toBe(depth + 2);
+  expect(state().acceptedWords?.total).toBe(0);
+  expect(group('mixed_digit')).toBeTruthy();
 });
 
-it('discards a late occurrence page after skipping its group', async () => {
-  const { client } = await mount();
-  const read = client.listWordOccurrences;
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  const pending = vi.spyOn(client, 'listWordOccurrences').mockImplementationOnce(async (...args) => {
-    const page = await read(...args);
-    await gate;
-    return page;
+it('recovers a lost single-fix reply without also replacing the next occurrence', async () => {
+  const { client, text } = await mount('First l0ve and second l0ve.');
+  await fill('word-custom-replace', 'love');
+  const replace = client.replaceText;
+  const write = vi.spyOn(client, 'replaceText').mockImplementationOnce(async (options) => {
+    await replace(options);
+    throw new QuireError('Lost reply', 'network_error');
   });
-  await click(button('Show occurrences', group('mixed_digit')));
+  await click(byId('word-replace-one'));
   await scan();
-  expect(pending).toHaveBeenCalledTimes(1);
-  await click(button('Skip', group('mixed_digit')));
-  await act(async () => release());
-  expect(group('mixed_digit')).toBeNull();
-  expect(button('Jump to text')).toBeUndefined();
+  expect(write.mock.calls.filter(([opts]) => !opts.dryRun)).toHaveLength(1);
+  expect(await text()).toEqual(['First love and second l0ve.']);
+  expect(byId('proof-position').textContent).toBe('1 / 1');
+});
+
+it('leaves a newer selection in place when a write confirms late', async () => {
+  const { client, state } = await mount();
+  await click(group('mixed_digit'));
+  const allow = client.acceptWords;
+  let resume!: () => void;
+  const gate = new Promise<void>((resolve) => { resume = resolve; });
+  vi.spyOn(client, 'acceptWords').mockImplementationOnce(async (...args) => {
+    await gate;
+    return allow(...args);
+  });
+  await click(byId('word-allow'));
+  await click(group('source_marker'));
+  await act(async () => resume());
+  await scan();
+  expect(state().acceptedWords?.words).toEqual(['l0ve']);
+  expect(byId('word-selected').textContent).toBe('etext');
+  expect(current()?.textContent).toBe('etext');
+});
+
+it('keeps a refused fix ready for correction without advancing or retrying the write', async () => {
+  const { state, client, text } = await mount('l0ve and l0ve.');
+  await click(byId('proof-next'));
+  await fill('word-custom-replace', 'love');
+  const write = vi.spyOn(client, 'replaceText').mockRejectedValueOnce(new QuireError('Refused', 'invalid_input'));
+  await click(byId('word-replace-one'));
+  await scan();
+  expect(write.mock.calls.filter(([opts]) => !opts.dryRun)).toHaveLength(1);
+  expect(await text()).toEqual(['l0ve and l0ve.']);
+  expect(input('word-custom-replace').value).toBe('love');
+  expect(state().editTool.wordOccurrenceIndex).toBe(1);
 });

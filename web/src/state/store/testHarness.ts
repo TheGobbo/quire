@@ -372,6 +372,7 @@ export function createMockClient(
       accepted_count: 0, offset: 0, limit: 10, has_more: false,
     }),
     listWordOccurrences: async ({ key, reason }) => ({
+      word: key, suggestions: [], whole_word_replaceable: false, acceptable: false,
       state_version: currentReport.state_version, key, reason, items: [], total: 0,
       offset: 0, limit: 10, has_more: false,
     }),

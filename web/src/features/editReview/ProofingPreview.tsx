@@ -40,13 +40,15 @@ interface PreviewProps {
   /** Why the scan behind this preview failed, when it did. */
   fault?: string;
   busy: boolean;
-  excluded: ReadonlySet<string>;
+  excluded?: ReadonlySet<string>;
   marks?: EditToolState['activeChapterMarks'];
   /** How many changes of each block have no result here, by block index. */
   undrawn?: ReadonlyMap<number | null | undefined, number>;
   candidates?: ChapterBreakCandidate[];
+  /** A word fix can select After directly. With no replacement, only Now is meaningful. */
+  resultView?: { value: 'now' | 'after'; onChange: (view: 'now' | 'after') => void } | null;
   onPick: (key: string) => void;
-  onToggle: (key: string, checked: boolean) => void;
+  onToggle?: (key: string, checked: boolean) => void;
   onStep: (delta: 1 | -1) => void;
 }
 
@@ -80,12 +82,13 @@ function usePreviewChapter(hit: Hit | undefined, version: number | undefined) {
 
 export function ProofingPreview({
   dialog, hit, version, pulseToken, position, total, visible, pending, fault, busy,
-  excluded, marks, undrawn, candidates, onPick, onToggle, onStep,
+  excluded, marks, undrawn, candidates, resultView, onPick, onToggle, onStep,
 }: PreviewProps) {
   const { t, formatNumber } = useI18n();
   const store = useStudioStoreApi();
   const layout = useStudioSelector((s) => s.volumeSettings?.layout);
-  const [view, setView] = useState<'now' | 'after'>('now');
+  const [localView, setView] = useState<'now' | 'after'>('now');
+  const view = resultView === null ? 'now' : resultView?.value ?? localView;
   const stage = useRef<HTMLDivElement>(null);
   const lastPulse = useRef(0);
   const result = usePreviewChapter(visible ? hit : undefined, version);
@@ -93,6 +96,7 @@ export function ProofingPreview({
   const breaks = useMemo(() => new Map(candidates?.map((c) => [c.block_index, c])), [candidates]);
   const key = hit?.key;
   const block = hit?.blockIndex;
+  const marked = marks?.[block ?? 'title']?.some((mark) => mark.current);
   const step = useRef(onStep);
   useLayoutEffect(() => { step.current = onStep; }, [onStep]);
   useEffect(() => {
@@ -128,11 +132,11 @@ export function ProofingPreview({
     const arrival = target.querySelector('button') ?? target;
     arrival.setAttribute('data-proof-arrival', '');
     return () => arrival.removeAttribute('data-proof-arrival');
-  }, [visible, chapter, key, block, view, pulseToken]);
+  }, [visible, chapter, key, block, view, pulseToken, marked]);
 
   if (!hit || !chapter) {
     return (
-      <div ref={stage} className={styles.emptyPreview}>
+      <div ref={stage} className={styles.emptyPreview} data-agent-watch="">
         {result?.error ? humanizeError(result.error, t).message : hit
           ? <QPendingSpinner pending variant="inline" label={t('common.loading')} />
           : fault ?? (!pending && version !== undefined && t('edit.noChanges'))}
@@ -140,27 +144,27 @@ export function ProofingPreview({
     );
   }
 
-  const skipped = excluded.has(hit.key);
+  const skipped = !!excluded?.has(hit.key);
   const unavailable = hit.blockIndex != null && breaks.get(hit.blockIndex)?.unavailable;
   const bookDir = layout?.text_direction ?? 'ltr';
   const review = { showAfter: view === 'after', footnoteLabel: t('edit.footnoteBadge'), onClickMark: onPick };
   const title = nodeDisplayTitle(chapter);
   return (
-    <>
+    <div className={styles.proof} data-agent-watch="">
       <div className={styles.previewBar}>
         <strong className={styles.previewTitle} title={title} data-q-user-text="">{title}</strong>
         <div className={styles.stepper}>
-          <QButton variant="ghost" size="xs" icon={<ChevronLeft />} ariaLabel={t('edit.findPrev')}
+          <QButton variant="ghost" size="xs" icon={<ChevronLeft />} ariaLabel={t('edit.previousHit')} title={t('edit.previousHit')} tipAbove
             disabled={total < 2} testId="proof-prev" onClick={() => onStep(-1)} />
           <span data-testid="proof-position">{formatNumber(position, 0)} / {formatNumber(total, 0)}</span>
-          <QButton variant="ghost" size="xs" icon={<ChevronRight />} ariaLabel={t('edit.findNext')}
+          <QButton variant="ghost" size="xs" icon={<ChevronRight />} ariaLabel={t('edit.nextHit')} title={t('edit.nextHit')} tipAbove
             disabled={total < 2} testId="proof-next" onClick={() => onStep(1)} />
         </div>
-        {!candidates && (
-          <span data-q-tip={t('edit.resultViewTip')}>
+        {!candidates && resultView !== null && (
+          <span data-q-tip={t('edit.resultViewTip')} data-q-tip-place="above">
             <QSegmentedControl
               value={view}
-              onChange={setView}
+              onChange={resultView?.onChange ?? setView}
               options={[
                 { value: 'now', label: t('edit.resultViewNow') },
                 { value: 'after', label: t('edit.resultViewAfter') },
@@ -170,11 +174,13 @@ export function ProofingPreview({
             />
           </span>
         )}
-        <QButton variant="secondary" size="xs" disabled={busy || Boolean(unavailable)} testId="proof-skip"
-          onClick={() => onToggle(hit.key, skipped)}>
-          {t(skipped ? 'edit.restore' : 'edit.skip')}
-        </QButton>
-        <QButton variant="secondary" size="xs" testId="proof-open-text" disabled={busy}
+        {onToggle && (
+          <QButton variant="secondary" size="xs" disabled={busy || Boolean(unavailable)} testId="proof-skip"
+            onClick={() => onToggle(hit.key, skipped)}>
+            {t(skipped ? 'edit.restore' : 'edit.skip')}
+          </QButton>
+        )}
+        <QButton variant="secondary" size="xs" testId="proof-open-text" disabled={busy} title={t('edit.openTextTip')} tipAbove
           onClick={() => dialog.requestCloseAnd(() => void openTextCanvas(store, hit.nodeId, hit.blockIndex ?? 0))}>
           {t('edit.openText')}
         </QButton>
@@ -194,10 +200,10 @@ export function ProofingPreview({
                   <ChapterBreakDivider
                     candidate={candidate}
                     active={hit.key === breakKey}
-                    checked={!candidate.unavailable && !excluded.has(breakKey)}
-                    onToggle={busy || candidate.unavailable ? undefined : () => {
+                    checked={!candidate.unavailable && !excluded?.has(breakKey)}
+                    onToggle={busy || candidate.unavailable || !onToggle ? undefined : () => {
                       onPick(breakKey);
-                      onToggle(breakKey, excluded.has(breakKey));
+                      onToggle(breakKey, !!excluded?.has(breakKey));
                     }}
                   />
                 )}
@@ -222,6 +228,6 @@ export function ProofingPreview({
           })}
         </article>
       </div>
-    </>
+    </div>
   );
 }

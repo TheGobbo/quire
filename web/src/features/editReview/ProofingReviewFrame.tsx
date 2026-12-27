@@ -94,7 +94,7 @@ export function useProofingKeys(
       if (applying) return;
       const showFind = () => {
         setPreview?.(false);
-        setRulesOpen?.(true);
+        if (tool === 'find') setRulesOpen?.(true);
         setProofingTool('find');
         requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#proofing-search')?.select());
       };
@@ -126,7 +126,7 @@ export function ProofingReviewFrame({
       {footer && createPortal(
         <>
           <QButton variant="secondary" size="sm" dialogDismiss testId="btn-edit-review-close" disabled={applying} onClick={dialog.requestClose}>
-            {t('common.cancel')}
+            {t(tool === 'words' ? 'common.close' : 'common.cancel')}
           </QButton>
           {primaryAction}
         </>,
@@ -175,7 +175,7 @@ export function ProofingReviewFrame({
             </div>
             {children}
           </div>
-          <div className={styles.preview} hidden={compact && !showingPreview} data-agent-watch="">
+          <div className={styles.preview} hidden={compact && !showingPreview}>
             {preview}
           </div>
         </div>

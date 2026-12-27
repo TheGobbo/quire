@@ -64,7 +64,14 @@ export const DEFAULT_FIND_OPTIONS = {
 
 export function initialEditToolState(): EditToolState {
   return {
+    wordChecks: { include_artifacts: true, include_source_markers: true, include_unknown_words: true },
+    wordFilter: '',
     wordSkips: [],
+    wordSelectedKey: null,
+    wordGroupIndex: 0,
+    wordOccurrenceIndex: 0,
+    wordRulesOpen: null,
+    returnToWords: false,
     findQuery: '',
     replaceText: '',
     ...DEFAULT_FIND_OPTIONS,
