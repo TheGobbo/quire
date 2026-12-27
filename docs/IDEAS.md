@@ -29,6 +29,9 @@ asks for can be deleted.
 
 ## Imposition and printing
 
+- **Two PDFs for manual duplex.** Offer one ZIP with all fronts in one PDF and all backs in
+  another. Respect the selected back order so the binder can reload the stack and print the
+  second file without choosing page ranges.
 - **Contact sheet.** A scrolling grid of small spreads and sheets for the whole book. Rendered pages must
   stay within the WASM memory limits.
 - **Separate sheets with images.** Export text sheets for a laser printer and image sheets for an inkjet.

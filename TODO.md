@@ -93,6 +93,9 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   - No setting or note covers face-up printers that deliver the pile reversed.
   - On Quarto and up, a wrong flip edge shows as wrong page order, not as upside-down pages, so help that
     says "if backs are upside down, change the flip edge" misses it.
+- **Calibration button alignment.** In Printer & Duplex at 1366 × 768 in German, Spanish and
+  French, the download label wraps and leaves a gap next to the ruler icon. Centre the icon
+  and label together. Check `auditLayout().offCentreControls` at desktop and phone widths.
 - **Printer check after a paper or flip edge change.** Quire records `calibrated_portrait` but not the flip
   edge the check used. Switching the flip edge, or loading an old preset without `flip_edge`, keeps back
   offsets measured on the other edge, with no warning. Changing paper or flip edge leaves `printer_checked`
