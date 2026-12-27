@@ -168,94 +168,100 @@ fn may_name_contents(instr: &str) -> bool {
             .is_some_and(|letters| letters.eq_ignore_ascii_case(start))
 }
 
-/// Whether `instr` is the first half (`TOC \f P ... \n`) of Quire's split Contents, which pairs
-/// with one immediately following `TOC \f C` field under the same `QuireGeneratedToc` heading.
-fn is_pre_anchor_split_toc(instr: &str) -> bool {
-    let mut tokens = instr.split_ascii_whitespace();
-    let Some(first) = tokens.next() else {
+/// Tokenizes a Word TOC field instruction into whitespace-separated tokens while keeping double-quoted
+/// arguments intact (returning `None` if an unclosed quote leaves the grammar malformed).
+fn tokenize_toc_switches(instr: &str) -> Option<Vec<&str>> {
+    let mut out = Vec::new();
+    let bytes = instr.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        let mut in_quotes = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'"' {
+                in_quotes = !in_quotes;
+                i += 1;
+            } else if b == b'\\' && in_quotes && i + 1 < bytes.len() {
+                i += 2;
+            } else if !in_quotes && b.is_ascii_whitespace() {
+                break;
+            } else {
+                i += 1;
+            }
+        }
+        if in_quotes {
+            return None;
+        }
+        out.push(&instr[start..i]);
+    }
+    Some(out)
+}
+
+/// Validates that a completed `TOC` instruction matches Quire's generated split-Contents grammar:
+/// only switches emitted by Quire (`\f <expected_table>`, `\h`, `\z`, `\u`, plus `\n` when
+/// `require_omit_pages` is true) are permitted. Any unrelated writer switch (such as `\o`, `\t`,
+/// `\c`, or a different `\f` table identifier) disqualifies the field.
+fn matches_split_toc_half(instr: &str, expected_table: &str, require_omit_pages: bool) -> bool {
+    let Some(tokens) = tokenize_toc_switches(instr) else {
+        return false;
+    };
+    let Some((first, rest)) = tokens.split_first() else {
         return false;
     };
     if !first.eq_ignore_ascii_case(CONTENTS_FIELD) {
         return false;
     }
-    let mut has_table_p = false;
+    let mut has_expected_table = false;
     let mut has_omit_pages = false;
-    let mut prev_was_f = false;
-    for tok in tokens {
-        if prev_was_f {
-            if tok.trim_matches('"') != "P" {
-                return false;
-            }
-            has_table_p = true;
-            prev_was_f = false;
-            continue;
-        }
+    let mut i = 0;
+    while i < rest.len() {
+        let tok = rest[i];
         if tok.eq_ignore_ascii_case("\\f") {
-            prev_was_f = true;
-        } else if let Some(rest) = tok.strip_prefix("\\f").or_else(|| tok.strip_prefix("\\F")) {
-            if rest.trim_matches('"') != "P" {
+            let Some(&arg) = rest.get(i + 1) else {
+                return false;
+            };
+            if arg.trim_matches('"') != expected_table {
                 return false;
             }
-            has_table_p = true;
-        } else if tok.eq_ignore_ascii_case("\\n") {
+            has_expected_table = true;
+            i += 2;
+        } else if let Some(joined) = tok.strip_prefix("\\f").or_else(|| tok.strip_prefix("\\F")) {
+            if joined.trim_matches('"') != expected_table {
+                return false;
+            }
+            has_expected_table = true;
+            i += 1;
+        } else if tok.eq_ignore_ascii_case("\\h")
+            || tok.eq_ignore_ascii_case("\\z")
+            || tok.eq_ignore_ascii_case("\\u")
+        {
+            i += 1;
+        } else if require_omit_pages && tok.eq_ignore_ascii_case("\\n") {
             has_omit_pages = true;
-        } else if tok.eq_ignore_ascii_case("\\o") {
+            i += 1;
+        } else {
             return false;
         }
     }
-    has_table_p && has_omit_pages && !prev_was_f
+    has_expected_table && (!require_omit_pages || has_omit_pages)
 }
 
-/// Inspects a candidate second half of Quire's split Contents (`TOC \f C ...`):
-/// returns `(is_complete_match, may_still_match)` so partial `<w:instrText>` runs stay undecided
-/// while writer switches (`\o`, `\f X`, etc.) immediately disqualify it.
-fn check_post_anchor_split_toc(instr: &str) -> (bool, bool) {
-    if may_name_contents(instr) && !names_contents(instr) {
-        return (false, true);
-    }
-    let mut tokens = instr.split_ascii_whitespace();
-    let Some(first) = tokens.next() else {
-        return (false, true);
-    };
-    if !first.eq_ignore_ascii_case(CONTENTS_FIELD) {
-        return (false, false);
-    }
-    let mut table_c = false;
-    let mut prev_was_f = false;
-    for tok in tokens {
-        if prev_was_f {
-            let id = tok.trim_matches('"');
-            if id != "C" {
-                return (false, false);
-            }
-            table_c = true;
-            prev_was_f = false;
-            continue;
-        }
-        if tok.eq_ignore_ascii_case("\\f") {
-            prev_was_f = true;
-        } else if let Some(rest) = tok.strip_prefix("\\f").or_else(|| tok.strip_prefix("\\F")) {
-            let id = rest.trim_matches('"');
-            if id != "C" {
-                return (false, false);
-            }
-            table_c = true;
-        } else if tok.eq_ignore_ascii_case("\\o")
-            || tok.starts_with("\\o")
-            || tok.starts_with("\\O")
-        {
-            return (false, false);
-        }
-    }
-    (table_c && !prev_was_f, true)
+/// Whether `instr` is the first half (`TOC \f P ... \n`) of Quire's split Contents, which pairs
+/// with one immediately following `TOC \f C` field under the same `QuireGeneratedToc` heading.
+fn is_pre_anchor_split_toc(instr: &str) -> bool {
+    matches_split_toc_half(instr, "P", true)
 }
 
+/// Whether a completed `instr` matches the second half (`TOC \f C ...`) of Quire's split Contents.
 fn is_post_anchor_split_toc(instr: &str) -> bool {
-    check_post_anchor_split_toc(instr).0
-}
-
-fn may_be_post_anchor_split_toc(instr: &str) -> bool {
-    check_post_anchor_split_toc(instr).1
+    matches_split_toc_half(instr, "C", false)
 }
 
 pub(super) fn classify_field_instr(instr: &str) -> FieldKind {
@@ -502,6 +508,9 @@ impl OpenFields {
     }
 
     /// Whether `field` has not yet accumulated enough instruction text to decide ownership.
+    /// While expecting the companion half of a split Contents, any `TOC`-prefixed instruction
+    /// stays undecided until `separate` or `end` so arbitrary `<w:instrText>` fragmentation never
+    /// commits ownership prematurely.
     fn field_is_undecided(&self, field: &ActiveField) -> bool {
         if field.is_undecided() {
             return true;
@@ -509,7 +518,7 @@ impl OpenFields {
         self.split_toc == SplitTocState::ExpectSecond
             && field.owner == Owner::Unknown
             && field.result.is_none()
-            && may_be_post_anchor_split_toc(&field.instr)
+            && (may_name_contents(&field.instr) || names_contents(&field.instr))
     }
 
     /// Whether `field` has already proved a non-generated writer instruction if its instruction

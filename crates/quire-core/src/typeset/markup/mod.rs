@@ -431,6 +431,35 @@ pub(crate) fn generate_typst_source_with_options(
     zero_heading_tracking: bool,
     chapter_numbers: &ChapterNumbers,
 ) -> VolumeSource {
+    generate_typst_source_with_page_offset(
+        work,
+        book,
+        nodes,
+        prepared_assets,
+        image_overrides,
+        emit_dividers,
+        fonts,
+        continued_containers,
+        zero_heading_tracking,
+        chapter_numbers,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generate_typst_source_with_page_offset(
+    work: &Work,
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    emit_dividers: bool,
+    fonts: Option<&FontRegistry>,
+    continued_containers: &BTreeSet<NodeId>,
+    zero_heading_tracking: bool,
+    chapter_numbers: &ChapterNumbers,
+    slice_page_base: usize,
+) -> VolumeSource {
     // Determine whether this book spans literary containers (Volume / Part / Book).
     // When containers exist, they print as divider pages at heading level 1..depth,
     // and each chapter prints at its own `ancestor_depth + 1` so uneven nesting stays accurate.
@@ -487,8 +516,9 @@ pub(crate) fn generate_typst_source_with_options(
         resolve_page_number_anchor(l.page_number_start, nodes.iter().map(|n| (n.id, n.kind)))
     };
     let has_num_start_anchor = matches!(anchor, ResolvedPageNumberAnchor::AtNode(_));
-    let first_folio =
-        usize::from(l.page_number_first).clamp(PAGE_NUMBER_FIRST_MIN, PAGE_NUMBER_FIRST_MAX);
+    let first_folio = usize::from(l.page_number_first)
+        .clamp(PAGE_NUMBER_FIRST_MIN, PAGE_NUMBER_FIRST_MAX)
+        .saturating_add(slice_page_base);
 
     let header_body = build_header_snippet(
         l,

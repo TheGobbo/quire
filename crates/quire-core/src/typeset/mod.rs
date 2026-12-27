@@ -59,8 +59,8 @@ use markup::{
 };
 pub(crate) use markup::{
     PreparedAssetCache, collect_book_needed_assets, generate_typst_source_with_options,
-    prepare_virtual_assets_bytes, prepare_virtual_assets_with_prefix, unwrapped_ornament_height_mm,
-    volume_zero_heading_tracking,
+    generate_typst_source_with_page_offset, prepare_virtual_assets_bytes,
+    prepare_virtual_assets_with_prefix, unwrapped_ornament_height_mm, volume_zero_heading_tracking,
 };
 pub(crate) use preflight::{
     MissingGlyphTracker, push_divider_artwork_warnings, push_volume_ornament_warnings,
@@ -1055,8 +1055,10 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
                 .max(preview_book.layout.font_size_pt)
                 .max(4.0);
             let lines_per_page = (body_h_pt / line_step).max(1.0);
-            // Keep 2 pages of lead-in before `page_offset` so page breaks settle before the window.
-            let skip_pages_goal = page_offset.saturating_sub(2);
+            // Keep at least 2 pages of lead-in before `page_offset` so page breaks settle, and
+            // align the skipped page base to an even count so Typst's physical recto/verso parity
+            // (`inside`/`outside` margins and `calc.even(here().page())`) matches the unsliced chapter.
+            let skip_pages_goal = page_offset.saturating_sub(2) & !1;
             let skip_line_goal = skip_pages_goal as f64 * lines_per_page;
 
             let mut start_idx = 0usize;
@@ -1076,11 +1078,30 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
                     start_idx = node.blocks.len().saturating_sub(1);
                 }
             }
-            let page_base = if start_idx == 0 {
+            let mut page_base = if start_idx == 0 {
                 0
             } else {
                 (skipped_lines / lines_per_page).floor() as usize
             };
+            if !page_base.is_multiple_of(2) {
+                let target_even = page_base - 1;
+                while start_idx > 0
+                    && (skipped_lines / lines_per_page).floor() as usize > target_even
+                {
+                    start_idx -= 1;
+                    skipped_lines = (skipped_lines
+                        - crate::structure::estimate_block_lines(
+                            &node.blocks[start_idx],
+                            &preview_book.layout,
+                        ))
+                    .max(0.0);
+                }
+                page_base = if start_idx == 0 {
+                    0
+                } else {
+                    ((skipped_lines / lines_per_page).floor() as usize) & !1
+                };
+            }
             let window_pages = end_target.saturating_sub(page_base);
             let window_line_budget = (window_pages as f64 + 6.0) * lines_per_page;
             let window_char_budget = window_pages
@@ -1197,7 +1218,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
     // Never spend preview pages on outer Volume/Part half-title dividers; preview the chapter itself.
     let zero_heading_tracking = volume_zero_heading_tracking(work, book)
         || display_title.chars().any(is_cursive_joining_char);
-    let source = generate_typst_source_with_options(
+    let source = generate_typst_source_with_page_offset(
         work,
         &preview_book,
         &[effective_node],
@@ -1208,6 +1229,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
         &BTreeSet::new(),
         zero_heading_tracking,
         chapter_numbers,
+        approx_page_base,
     );
     let world = QuireWorld::new_with_bytes(library, source.markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
@@ -4177,5 +4199,140 @@ mod tests {
             !node_opens_physical_page_one(&part_work, &part_proj.volumes[1], NodeId(12), &empty),
             "fresh Part emits a divider before Chapter B"
         );
+    }
+
+    #[test]
+    fn sliced_long_chapter_preview_preserves_folio_origin_across_cold_and_cached_paths() {
+        use crate::model::{NodeKind, PageNumberPosition, PageNumberStart, Project};
+        use typst::foundations::{Label, Selector, Value};
+        use typst::introspection::MetadataElem;
+
+        let collect_folios = |doc: &PagedDocument| -> Vec<(usize, String)> {
+            let label = Label::new(typst::utils::PicoStr::constant("quire-folio")).unwrap();
+            let intro = doc.introspector();
+            let mut out: Vec<(usize, String)> = intro
+                .elements()
+                .query(&Selector::Label(label))
+                .iter()
+                .filter_map(|elem| {
+                    let meta = elem.to_packed::<MetadataElem>()?;
+                    let Value::Str(num) = &meta.value else {
+                        return None;
+                    };
+                    let pos = intro.position(elem.location()?)?;
+                    Some((pos.page.get(), num.as_str().to_owned()))
+                })
+                .collect();
+            out.sort_by_key(|(pg, _)| *pg);
+            out
+        };
+
+        let mut work = Work::default();
+        work.metadata.title = "Long Chapter".into();
+        work.tree = vec![LiteraryNode {
+            id: NodeId(1),
+            title: "Chapter 1".into(),
+            kind: NodeKind::Chapter,
+            blocks: (0..1_000)
+                .map(|i| Block::paragraph(vec![Inline::Text(format!("Short line {i}."))]))
+                .collect(),
+            children: Vec::new(),
+        }];
+        let mut project = Project::from_work(work.clone());
+        {
+            let l = &mut project.volumes[0].layout;
+            l.include_title_page = false;
+            l.include_end_page = false;
+            l.trim_height_mm = 210.0;
+            l.margin_top_mm = 16.0;
+            l.margin_bottom_mm = 18.0;
+            l.font_size_pt = 10.0;
+            l.leading_pt = 13.5;
+            l.page_number_position = PageNumberPosition::BottomCenter;
+            l.page_number_start = PageNumberStart::FirstChapter;
+            l.page_number_first = 241;
+        }
+        let book = &project.volumes[0];
+        let node = &work.tree[0];
+        let mut fonts = FontRegistry::new();
+        fonts.add_font_bytes(load_bundled_test_font("LiberationSerif-Regular.ttf"));
+        let library = new_library();
+        let numbers = work.whole_work_chapter_numbers();
+        let empty = BTreeSet::new();
+
+        // Cold sliced preview starting at page 8 (0-based offset 7) exercises a genuine non-zero
+        // even `approx_page_base` slice, while page 6 (offset 5) also checks the earlier window.
+        for target_offset in [5usize, 7usize] {
+            let expected_folio = (241 + target_offset).to_string();
+            let mut cold_cache: Option<CachedChapterPreviewDoc> = None;
+            let cold = preview_chapter_window_with_doc_cache(
+                &work,
+                book,
+                node,
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                1,
+                target_offset,
+                PreviewFormat::Svg,
+                MemoryProfile::Balanced,
+                &numbers,
+                &empty,
+                None,
+                Some(&mut cold_cache),
+                1,
+                1,
+            )
+            .expect("cold sliced preview");
+            let cold_doc = cold_cache.as_ref().expect("cold doc cached");
+            assert!(cold_doc.approx_page_base.is_multiple_of(2));
+            if target_offset == 7 {
+                assert!(
+                    cold_doc.approx_page_base > 0,
+                    "offset 7 must exercise a non-zero slice base"
+                );
+            }
+            let cold_local_idx = target_offset.saturating_sub(cold_doc.approx_page_base);
+            let cold_folios = collect_folios(&cold_doc.document);
+            let cold_folio = cold_folios
+                .iter()
+                .find(|(p, _)| *p == cold_local_idx + 1)
+                .map(|(_, f)| f.as_str());
+
+            // Warm cached opening window (pages 1..=target_offset+1).
+            let mut warm_cache: Option<CachedChapterPreviewDoc> = None;
+            let _opening = preview_chapter_window_with_doc_cache(
+                &work,
+                book,
+                node,
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                target_offset + 1,
+                0,
+                PreviewFormat::Svg,
+                MemoryProfile::Balanced,
+                &numbers,
+                &empty,
+                None,
+                Some(&mut warm_cache),
+                1,
+                1,
+            )
+            .expect("warm opening preview");
+            let warm_doc = warm_cache.as_ref().expect("warm doc cached");
+            assert_eq!(warm_doc.approx_page_base, 0);
+            let warm_folios = collect_folios(&warm_doc.document);
+            let warm_folio = warm_folios
+                .iter()
+                .find(|(p, _)| *p == target_offset + 1)
+                .map(|(_, f)| f.as_str());
+
+            assert_eq!(cold.rendered_pages, 1);
+            assert_eq!(cold_folio, Some(expected_folio.as_str()));
+            assert_eq!(warm_folio, Some(expected_folio.as_str()));
+        }
     }
 }

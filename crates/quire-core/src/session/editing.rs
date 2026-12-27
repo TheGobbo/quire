@@ -752,12 +752,17 @@ impl QuireSession {
         })
     }
 
+    /// Ungroups a blockless container node, restoring its children to its parent. Prefer
+    /// [`Self::ungroup_literary_with_warnings`] when inspecting structured numbering-anchor reset
+    /// warnings.
     pub fn ungroup_literary(&mut self, container_id: NodeId) -> Result<usize, SessionError> {
         self.ungroup_literary_with_warnings(container_id)
             .map(|(n, _)| n)
     }
 
-    pub(crate) fn ungroup_literary_with_warnings(
+    /// Ungroups a blockless container node and returns `(restored_children, structured_warnings)`
+    /// (such as [`WarningDetail::PageNumberAnchorRemoved`] when a volume's numbering anchor resets).
+    pub fn ungroup_literary_with_warnings(
         &mut self,
         container_id: NodeId,
     ) -> Result<(usize, Vec<StructuredWarning>), SessionError> {
@@ -836,8 +841,16 @@ impl QuireSession {
             edit.history.snap.scope = HistoryScope::nodes(vec![container_id]);
         }
         let res = self.finish_structure_edit(pending, res);
-        self.record_result("ungroup_literary", &sw, res, |(n, _)| {
-            format!("ungrouped node {} ({n} children restored)", container_id.0)
+        self.record_result("ungroup_literary", &sw, res, |(n, ws)| {
+            if ws.is_empty() {
+                format!("ungrouped node {} ({n} children restored)", container_id.0)
+            } else {
+                format!(
+                    "ungrouped node {} ({n} children restored, warnings={})",
+                    container_id.0,
+                    ws.len()
+                )
+            }
         })
     }
 
@@ -1899,6 +1912,9 @@ impl QuireSession {
         self.delete_blocks_with_version(node_id, block_indices, None)
     }
 
+    /// Deletes blocks from `node_id` at an optional `expected_state_version`. Prefer
+    /// [`Self::delete_blocks_with_warnings`] when inspecting structured numbering-anchor reset
+    /// warnings.
     pub fn delete_blocks_with_version(
         &mut self,
         node_id: NodeId,
@@ -1909,7 +1925,10 @@ impl QuireSession {
             .map(|(n, _)| n)
     }
 
-    pub(crate) fn delete_blocks_with_warnings(
+    /// Deletes blocks from `node_id` and returns `(deleted, structured_warnings)` (including
+    /// [`WarningDetail::PageNumberAnchorRemoved`] when emptying a Part introduction resets a
+    /// volume's numbering anchor).
+    pub fn delete_blocks_with_warnings(
         &mut self,
         node_id: NodeId,
         block_indices: &[usize],
@@ -2019,8 +2038,16 @@ impl QuireSession {
             edit.history.snap.action = "delete_block".into();
         }
         let res = self.finish_structure_edit(pending, res);
-        self.record_result("delete_blocks", &sw, res, |(n, _)| {
-            format!("deleted {n} block(s) from node {}", node_id.0)
+        self.record_result("delete_blocks", &sw, res, |(n, ws)| {
+            if ws.is_empty() {
+                format!("deleted {n} block(s) from node {}", node_id.0)
+            } else {
+                format!(
+                    "deleted {n} block(s) from node {} (warnings={})",
+                    node_id.0,
+                    ws.len()
+                )
+            }
         })
     }
 

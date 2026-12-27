@@ -14,6 +14,22 @@ import { WordReviewPreview } from './WordReviewPreview';
 import { useWordGroups, wordGroupKey } from './useWordPages';
 import styles from './ReviewWords.module.css';
 
+/**
+ * Clamps a string to at most `maxScalars` Unicode scalar values, matching Rust's
+ * `str::chars().count()` without counting UTF-16 code units or splitting surrogate pairs.
+ */
+function clampUnicodeScalars(value: string, maxScalars: number): string {
+  if (value.length <= maxScalars) return value;
+  let count = 0;
+  let end = 0;
+  for (const ch of value) {
+    if (count >= maxScalars) return value.slice(0, end);
+    count += 1;
+    end += ch.length;
+  }
+  return value;
+}
+
 export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps<'words'>) {
   const { t, tp, formatNumber } = useI18n();
   const store = useStudioStoreApi();
@@ -21,7 +37,8 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   const { projectGen, version, maxFilterChars, editTool, patch, accepted, refreshAccepted } = useStudioShallow((s) => ({
     projectGen: s.projectGen,
     version: s.structure?.state_version,
-    maxFilterChars: s.volumeSettings?.bounds.edit.max_word_filter_chars,
+    maxFilterChars: s.structure?.bounds.edit.max_word_filter_chars
+      ?? s.volumeSettings?.bounds.edit.max_word_filter_chars,
     editTool: s.editTool,
     patch: s.patchEditTool,
     accepted: s.acceptedWords,
@@ -35,7 +52,8 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   const list = useReviewList(null);
   const [listView, setListView] = useState<'flagged' | 'allowed'>('flagged');
   useRevealHit(list, listView === 'flagged' && group ? rows.indexOf(group) : -1);
-  const [failedRead, setFailedRead] = useState(false);
+  const [failedReadKey, setFailedReadKey] = useState<string | null>(null);
+  const [clearRetry, setClearRetry] = useState(0);
   const acceptedWords = accepted && accepted.state_version === version ? accepted : null;
   const prevAllowedTotal = useRef<number | null>(null);
   const filterSeq = useRef(0);
@@ -49,17 +67,18 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
     gen: number; version: number; total: number;
   } | null>(null);
   const trimmedFilter = wordFilter.trim();
-  const filterCleared = trimmedFilter.length === 0;
+  const readKey = `${projectGen}:${version ?? ''}:${pass}:${clearRetry}`;
+  const failedRead = failedReadKey === readKey;
   useEffect(() => {
     prevAllowedTotal.current = null;
   }, [projectGen]);
   useEffect(() => {
     let current = true;
     if (!acceptedWords) void refreshAccepted().then((ok) => {
-      if (current) setFailedRead(!ok);
-    }).catch(() => { if (current) setFailedRead(true); });
+      if (current) setFailedReadKey(ok ? null : readKey);
+    }).catch(() => { if (current) setFailedReadKey(readKey); });
     return () => { current = false; };
-  }, [acceptedWords, refreshAccepted, version, projectGen, pass, filterCleared]);
+  }, [acceptedWords, refreshAccepted, readKey]);
 
   // Delegate non-empty Allowed filtering to core (`listAcceptedWords(filter)`) so both lists
   // share the exact same canonicalization (soft hyphens, curly apostrophes, Unicode NFC).
@@ -201,12 +220,14 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
           )}
         </div>
         <QInput type="search" ariaLabel={t('words.filter')} placeholder={t('words.filter')} testId="word-filter"
-          maxLength={maxFilterChars}
+          disabled={maxFilterChars === undefined}
           value={wordFilter}
           onChange={(next) => {
-            const bounded = maxFilterChars !== undefined && next.length > maxFilterChars
-              ? next.slice(0, maxFilterChars)
-              : next;
+            if (maxFilterChars === undefined) return;
+            const bounded = clampUnicodeScalars(next, maxFilterChars);
+            if (trimmedFilter.length > 0 && bounded.trim().length === 0 && !acceptedWords) {
+              setClearRetry((n) => n + 1);
+            }
             patch({ wordFilter: bounded, wordGroupIndex: 0 });
           }} />
         {listView === 'flagged' && report && (

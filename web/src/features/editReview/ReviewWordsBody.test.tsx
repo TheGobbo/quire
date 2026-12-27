@@ -620,11 +620,26 @@ it('keeps confirmed Allowed total across filter clear, hides stale read error du
   expect(byId('word-allowed-list').textContent).toContain('l0ve');
   expect(document.body.textContent).not.toContain('Could not scan words');
 
-  // Clearing the filter keeps the revision-scoped confirmed total (2) and retries the unfiltered read.
+  // Clearing the filter while the replacement unfiltered read is still pending keeps Allowed (2),
+  // shows a loading spinner instead of resurrecting the stale failure, and recovers when resolved.
   const callsBeforeClear = unfilteredCalls;
+  let releaseRetry: (() => void) | undefined;
+  const retryGate = new Promise<void>((resolve) => { releaseRetry = resolve; });
+  vi.spyOn(client, 'listAcceptedWords').mockImplementation(async (filter?: string) => {
+    if (!filter) {
+      unfilteredCalls += 1;
+      await retryGate;
+      if (failUnfiltered) throw new QuireError('Temporary failure', 'network_error');
+    }
+    return baseList(filter);
+  });
   await fill('word-filter', '');
-  await scan();
+  await act(async () => { await Promise.resolve(); });
   expect(unfilteredCalls).toBeGreaterThan(callsBeforeClear);
+  expect(byId('accepted-words').textContent).toBe('Allowed (2)');
+  expect(document.body.textContent).not.toContain('Could not scan words');
+  releaseRetry!();
+  await scan();
   expect(byId('accepted-words').textContent).toBe('Allowed (2)');
 
   // Restore works directly from a filtered read even when the unfiltered read is still failing.
@@ -642,13 +657,29 @@ it('keeps confirmed Allowed total across filter clear, hides stale read error du
   expect(group('mixed_digit')).toBeTruthy();
 });
 
-it('clamps oversized word filter pastes to core ContractBounds.edit.max_word_filter_chars', async () => {
-  const { state, client } = await mount('The l0ve and etext.');
-  const maxChars = state().volumeSettings!.bounds.edit.max_word_filter_chars;
+it('clamps oversized word filter pastes by Unicode scalar values even when volumeSettings is null', async () => {
+  const { state, store, client } = await mount('The l0ve and etext.');
+  const maxChars = state().structure!.bounds.edit.max_word_filter_chars;
+  // Simulate a failed volume switch clearing volumeSettings while editable structure stays mounted.
+  await act(async () => { store.setState({ volumeSettings: null }); });
   const spy = vi.spyOn(client, 'listAcceptedWords');
   await click(byId('accepted-words'));
+
+  // 175,000 BMP CJK characters clamp cleanly to maxChars (4,096) even with volumeSettings null.
   await fill('word-filter', '漢'.repeat(175_000));
   await scan();
-  expect(state().editTool.wordFilter.length).toBe(maxChars);
+  expect([...state().editTool.wordFilter]).toHaveLength(maxChars);
   expect(spy).toHaveBeenCalledWith('漢'.repeat(maxChars));
+
+  // 2,049 supplementary-plane scalar values (4,098 UTF-16 code units) are preserved intact,
+  // matching Rust's `str::chars().count()`, and maxChars + 1 clamps cleanly without split surrogates.
+  const astralOk = '𠀀'.repeat(2_049);
+  await fill('word-filter', astralOk);
+  await scan();
+  expect(state().editTool.wordFilter).toBe(astralOk);
+
+  await fill('word-filter', '𠀀'.repeat(maxChars + 5));
+  await scan();
+  expect([...state().editTool.wordFilter]).toHaveLength(maxChars);
+  expect(state().editTool.wordFilter).toBe('𠀀'.repeat(maxChars));
 });

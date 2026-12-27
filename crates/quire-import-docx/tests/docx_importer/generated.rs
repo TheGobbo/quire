@@ -2773,9 +2773,45 @@ fn docx_word_updated_split_contents_produces_no_omitted_field_warning_while_thir
         assert!(!paragraphs(&split).iter().any(|p| p.contains("241")));
     }
 
-    // Any unrelated writer TOC after `TOC \f P ... \n` (such as `\o "1-3"`, `\f X`, or bare
-    // `TOC`) must NOT be silently consumed as Quire's companion half.
-    for writer_instr in [r#" TOC \o "1-3" \h \z "#, r#" TOC \f X \h \z "#, " TOC "] {
+    // Splitting the companion instruction at EVERY byte boundary (including inside quoted `"C"`)
+    // must produce identical generated-companion recognition with zero omission warnings.
+    let companion_instr = r#" TOC \f "C" \h \z "#;
+    for split_at in 1..companion_instr.len() {
+        let (left, right) = companion_instr.split_at(split_at);
+        let frag_toc = format!(
+            "{}{}",
+            styled(
+                "TOC1",
+                &format!(
+                    r#"{}<w:r><w:instrText xml:space="preserve">{left}</w:instrText></w:r><w:r><w:instrText xml:space="preserve">{right}</w:instrText></w:r>{}{}"#,
+                    BEGIN,
+                    SEPARATE,
+                    entry("The Harbour", "241")
+                )
+            ),
+            styled("TOC1", END),
+        );
+        let parsed = import(&format!("{title}{pre_toc}{frag_toc}{chapter}"));
+        assert!(
+            !parsed
+                .structured_import_warnings
+                .iter()
+                .any(|w| matches!(w.detail, Some(WarningDetail::DocxFieldsOmitted { .. }))),
+            "companion TOC split at byte {split_at} (`{left}` | `{right}`) must not warn: {:?}",
+            parsed.structured_import_warnings
+        );
+        assert!(!paragraphs(&parsed).iter().any(|p| p.contains("241")));
+    }
+
+    // Any unrelated writer TOC after `TOC \f P ... \n` (such as `\o "1-3"`, `\f X`, custom `\t`,
+    // caption `\c`, or bare `TOC`) must NOT be silently consumed as Quire's companion half.
+    for writer_instr in [
+        r#" TOC \o "1-3" \h \z "#,
+        r#" TOC \f X \h \z "#,
+        r#" TOC \f C \t "CustomStyle,1" "#,
+        r#" TOC \f C \c "Figure" "#,
+        " TOC ",
+    ] {
         let writer_toc = format!(
             "{}{}",
             styled(
