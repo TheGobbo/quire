@@ -6,7 +6,7 @@ one a binder would notice. `make release` renames that heading to the version an
 release tag, which is where the GitHub release notes come from; the rest stays here as detailed
 notes.
 
-## Unreleased
+## 2026.12.27
 
 - **Page numbering.** In Book Options, choose where page numbers appear or turn them off.
   Start at the first page, the first chapter, or a chapter you pick. Set the first printed

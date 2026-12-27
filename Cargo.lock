@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "quire-cli"
-version = "2026.12.24"
+version = "2026.12.27"
 dependencies = [
  "base64",
  "ctrlc",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "quire-core"
-version = "2026.12.24"
+version = "2026.12.27"
 dependencies = [
  "base64",
  "comemo",
@@ -1551,7 +1551,7 @@ dependencies = [
 
 [[package]]
 name = "quire-import-docx"
-version = "2026.12.24"
+version = "2026.12.27"
 dependencies = [
  "image",
  "quick-xml",
@@ -1562,7 +1562,7 @@ dependencies = [
 
 [[package]]
 name = "quire-import-epub"
-version = "2026.12.24"
+version = "2026.12.27"
 dependencies = [
  "base64",
  "image",
@@ -1577,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "quire-wasm"
-version = "2026.12.24"
+version = "2026.12.27"
 dependencies = [
  "quire-core",
  "quire-import-docx",
