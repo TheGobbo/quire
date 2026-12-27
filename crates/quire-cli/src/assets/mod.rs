@@ -357,14 +357,15 @@ impl AssetLibrary {
         self.guard_fonts(session.referenced_active_font_refs(volume_id, extra_families))
     }
 
-    /// [`begin_compile_guard`](Self::begin_compile_guard) for a preview of one chapter.
+    /// [`begin_compile_guard`](Self::begin_compile_guard) for a preview or chapter proof.
     pub fn begin_preview_guard(
         &self,
         session: &QuireSession,
         volume_id: u32,
         node_id: Option<NodeId>,
+        page_kind: Option<quire_core::typeset::PreviewPageKind>,
     ) -> CompileFontGuard<'_> {
-        self.guard_fonts(session.preview_active_font_refs(volume_id, node_id))
+        self.guard_fonts(session.preview_active_font_refs_for(volume_id, node_id, page_kind))
     }
 
     fn guard_fonts(&self, active: Vec<ActiveFontRef>) -> CompileFontGuard<'_> {

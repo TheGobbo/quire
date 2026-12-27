@@ -745,7 +745,7 @@ impl ScriptWordCounter {
     pub fn push(&mut self, text: &str) {
         if text.is_ascii() {
             for &b in text.as_bytes() {
-                if b.is_ascii_whitespace() {
+                if (b as char).is_whitespace() {
                     if self.in_token {
                         self.end_token();
                     }
@@ -1511,6 +1511,54 @@ impl Work {
             .remove(&node_id)
             .unwrap_or_default()
     }
+}
+
+/// Single-pass index mapping each node to its ancestor containers (with resolved titles)
+/// alongside the set of container node IDs that own child nodes.
+pub(crate) struct ResolvedContainerIndex<'a> {
+    pub(crate) ancestors: HashMap<NodeId, Vec<(NodeId, &'a str)>>,
+    pub(crate) containers: std::collections::HashSet<NodeId>,
+}
+
+impl Work {
+    /// Builds a single-pass `O(N)` index mapping every `NodeId` to its ancestor container trail
+    /// (with pre-resolved display/typeset titles, `DA-12`) and the set of container nodes.
+    pub(crate) fn resolved_container_index<'a>(
+        &self,
+        resolved: &'a HashMap<NodeId, String>,
+    ) -> ResolvedContainerIndex<'a> {
+        fn walk<'a>(
+            nodes: &[LiteraryNode],
+            resolved: &'a HashMap<NodeId, String>,
+            path: &mut Vec<(NodeId, &'a str)>,
+            ancestors: &mut HashMap<NodeId, Vec<(NodeId, &'a str)>>,
+            containers: &mut std::collections::HashSet<NodeId>,
+        ) {
+            for node in nodes {
+                ancestors.entry(node.id).or_insert_with(|| path.clone());
+                if !node.children.is_empty() {
+                    containers.insert(node.id);
+                    let title = resolved.get(&node.id).map(String::as_str).unwrap_or("");
+                    path.push((node.id, title));
+                    walk(&node.children, resolved, path, ancestors, containers);
+                    path.pop();
+                }
+            }
+        }
+        let mut ancestors = HashMap::new();
+        let mut containers = std::collections::HashSet::new();
+        walk(
+            &self.tree,
+            resolved,
+            &mut Vec::new(),
+            &mut ancestors,
+            &mut containers,
+        );
+        ResolvedContainerIndex {
+            ancestors,
+            containers,
+        }
+    }
 
     /// Builds a single-pass `O(N)` map from every `NodeId` to its ancestor container trail
     /// using pre-resolved display/typeset titles (`DA-12`).
@@ -1518,25 +1566,7 @@ impl Work {
         &self,
         resolved: &'a HashMap<NodeId, String>,
     ) -> HashMap<NodeId, Vec<(NodeId, &'a str)>> {
-        fn walk<'a>(
-            nodes: &[LiteraryNode],
-            resolved: &'a HashMap<NodeId, String>,
-            path: &mut Vec<(NodeId, &'a str)>,
-            out: &mut HashMap<NodeId, Vec<(NodeId, &'a str)>>,
-        ) {
-            for node in nodes {
-                out.entry(node.id).or_insert_with(|| path.clone());
-                if !node.children.is_empty() {
-                    let title = resolved.get(&node.id).map(String::as_str).unwrap_or("");
-                    path.push((node.id, title));
-                    walk(&node.children, resolved, path, out);
-                    path.pop();
-                }
-            }
-        }
-        let mut out = HashMap::new();
-        walk(&self.tree, resolved, &mut Vec::new(), &mut out);
-        out
+        self.resolved_container_index(resolved).ancestors
     }
     /// Flattens all content-bearing nodes in reading order.
     pub fn reading_order_nodes(&self) -> Vec<&LiteraryNode> {

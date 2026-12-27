@@ -1608,6 +1608,23 @@ describe('WasmWorkerQuireClient font quarantine', () => {
 
       await client.previewChapterSvg(3, 42);
       expect(sent.filter((m) => m.method === 'previewUserFontRefs').map((m) => m.args)).toEqual([[3, 42]]);
+
+      await client.previewChapterSvg(3, 42, 1, 0, true, 'divider_page');
+      expect(sent.filter((m) => m.method === 'previewUserFontRefs').map((m) => m.args)).toEqual([
+        [3, 42],
+        [3, 42, 'divider_page'],
+      ]);
+
+      await client.exportTestPrintPdf(3, { nodeId: 42, page: 1, imposedSheet: false });
+      expect(sent.filter((m) => m.method === 'previewUserFontRefs').map((m) => m.args)).toEqual([
+        [3, 42],
+        [3, 42, 'divider_page'],
+        [3, 42],
+      ]);
+
+      const activeBeforeVolProof = sent.filter((m) => m.method === 'activeUserFontRefs').length;
+      await client.exportTestPrintPdf(3, { page: 1, imposedSheet: false });
+      expect(sent.filter((m) => m.method === 'activeUserFontRefs')).toHaveLength(activeBeforeVolProof + 1);
       expect(sent.at(-1)?.method).toBe('finishCompileFontOwner');
       expect(storage.getItem(FONT_QUARANTINE_STORAGE_KEY)).toBeNull();
       await client.dispose();

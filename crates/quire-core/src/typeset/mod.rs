@@ -59,8 +59,9 @@ use markup::{
 };
 pub(crate) use markup::{
     PreparedAssetCache, collect_book_needed_assets, generate_typst_source_with_options,
-    generate_typst_source_with_page_offset, prepare_virtual_assets_bytes,
-    prepare_virtual_assets_with_prefix, unwrapped_ornament_height_mm, volume_zero_heading_tracking,
+    generate_typst_source_with_page_offset, generate_typst_source_with_preamble_text,
+    prepare_virtual_assets_bytes, prepare_virtual_assets_with_prefix, unwrapped_ornament_height_mm,
+    volume_zero_heading_tracking,
 };
 pub(crate) use preflight::{
     MissingGlyphTracker, push_divider_artwork_warnings, push_volume_ornament_warnings,
@@ -821,9 +822,6 @@ pub(crate) struct CachedChapterPreviewDoc {
     pub(crate) slice_clipped_tail: bool,
     /// `true` when a block inside this slice was lossily truncated to stay within preview budgets.
     pub(crate) has_lossy_clip: bool,
-    /// `true` when `ExactProof` stopped before an oversized block without clipping it, so even
-    /// interactive callers must recompile before displaying the incomplete trailing page.
-    pub(crate) stopped_before_oversized: bool,
     pub(crate) stable_total_est: Option<usize>,
     pub(crate) total_chapter_pages: usize,
     pub(crate) document: PagedDocument,
@@ -870,10 +868,11 @@ impl CachedChapterPreviewDoc {
         let requested_end = page_offset.saturating_add(max_pages.clamp(1, 32));
         if !self.slice_clipped_tail {
             page_offset < slice_end
-        } else if slice_mode == PreviewSliceMode::ExactProof || self.stopped_before_oversized {
-            requested_end < slice_end
         } else {
-            requested_end <= slice_end
+            // Whenever later blocks were omitted or clipped, the slice's final page can be
+            // incomplete regardless of why slicing stopped. Require at least one following
+            // compiled page so neither ExactProof nor Interactive serves a partial trailing page.
+            requested_end < slice_end
         }
     }
 
@@ -1130,7 +1129,6 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
         was_truncated,
         slice_clipped_tail,
         has_lossy_clip,
-        stopped_before_oversized,
         slice_start_idx,
         approx_page_base,
         stable_total_est,
@@ -1150,7 +1148,6 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
             was_truncated,
             slice_clipped_tail,
             has_lossy_clip,
-            stopped_before_oversized,
             stopped_at_soft_line_budget,
             slice_start_idx,
             approx_page_base,
@@ -1185,7 +1182,6 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
             let mut acc_chars = 0usize;
             let mut acc_table_cells = 0usize;
             let mut clipped_block = false;
-            let mut stopped_oversized = false;
             let mut stopped_soft_lines = false;
             for blk in &node.blocks[start_idx..] {
                 let blk_blocks = count_nested_blocks(blk);
@@ -1211,9 +1207,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
                 let exceeds_cells =
                     acc_table_cells.saturating_add(blk_table_cells) > MAX_PREVIEW_TABLE_CELLS;
                 if exceeds_blocks || exceeds_chars || exceeds_words || exceeds_cells {
-                    if exact_proof {
-                        stopped_oversized = true;
-                    } else {
+                    if !exact_proof {
                         let mut budget = PreviewTruncateBudget {
                             rem_bytes: window_char_budget.saturating_sub(acc_chars),
                             rem_words: MAX_PREVIEW_WORDS.saturating_sub(acc_words),
@@ -1267,14 +1261,13 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
                 truncated,
                 clipped_tail,
                 lossy_clip,
-                stopped_oversized,
                 stopped_soft_lines,
                 start_idx,
                 page_base,
                 stable_est,
             )
         } else {
-            (None, false, false, false, false, false, 0, 0, None)
+            (None, false, false, false, false, 0, 0, None)
         };
         let effective_node = sliced_node_owned.as_ref().unwrap_or(node);
         // Remap `keep_with_next_blocks` and per-occurrence image caption overrides into the sliced
@@ -1344,6 +1337,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
             zero_heading_tracking,
             chapter_numbers,
             approx_page_base,
+            &[],
         );
         let world = QuireWorld::new_with_bytes(library, source.markup, fonts, virtual_files);
         let warned = typst::compile::<PagedDocument>(&world);
@@ -1407,7 +1401,6 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
             was_truncated,
             slice_clipped_tail,
             has_lossy_clip,
-            stopped_before_oversized,
             slice_start_idx,
             approx_page_base,
             stable_total_est,
@@ -1444,7 +1437,6 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
         was_truncated,
         slice_clipped_tail,
         has_lossy_clip,
-        stopped_before_oversized,
         stable_total_est,
         total_chapter_pages,
         document,
@@ -1552,7 +1544,7 @@ pub(crate) fn preview_divider_page_with_cache(
     let depth = (work.ancestor_containers(container.id).len() + 1).min(2);
     let zero_heading_tracking = volume_zero_heading_tracking(work, book)
         || container_display_title.chars().any(is_cursive_joining_char);
-    let mut markup = generate_typst_source_with_options(
+    let mut markup = generate_typst_source_with_preamble_text(
         work,
         &preview_book,
         &[],
@@ -1563,6 +1555,7 @@ pub(crate) fn preview_divider_page_with_cache(
         &BTreeSet::new(),
         zero_heading_tracking,
         chapter_numbers,
+        &[container_display_title.as_str()],
     )
     .markup;
     emit_divider_page(
@@ -1705,8 +1698,17 @@ pub(crate) fn preview_special_page_with_cache(
         memory_profile != MemoryProfile::LowMemory,
     );
 
+    let end_lines = (kind == PreviewPageKind::EndPage)
+        .then(|| resolve_end_page_lines_for_work(work, &preview_book));
+    let mut extra_scan_text: Vec<&str> = Vec::new();
+    if let Some(ref lines) = end_lines {
+        extra_scan_text.push(lines.title.as_str());
+        if let Some(ref sub) = lines.subtitle {
+            extra_scan_text.push(sub.as_str());
+        }
+    }
     let zero_heading_tracking = volume_zero_heading_tracking(work, book);
-    let mut markup = generate_typst_source_with_options(
+    let mut markup = generate_typst_source_with_preamble_text(
         work,
         &preview_book,
         &[],
@@ -1717,6 +1719,7 @@ pub(crate) fn preview_special_page_with_cache(
         &BTreeSet::new(),
         zero_heading_tracking,
         &ChapterNumbers::default(),
+        &extra_scan_text,
     )
     .markup;
     let title = match kind {
@@ -1726,7 +1729,7 @@ pub(crate) fn preview_special_page_with_cache(
         }
         PreviewPageKind::EndPage => {
             emit_end_page(&mut markup, work, &preview_book, false, &prepared_assets);
-            resolve_end_page_lines_for_work(work, &preview_book).title
+            end_lines.expect("end_lines computed for EndPage").title
         }
         PreviewPageKind::DividerPage | PreviewPageKind::AddedPage => unreachable!(),
     };
@@ -1857,8 +1860,18 @@ pub(crate) fn preview_added_page_with_cache(
         memory_profile != MemoryProfile::LowMemory,
     );
 
+    let mut extra_scan_text: Vec<&str> = vec![page.name.as_str()];
+    if let Some(ref h) = page.heading {
+        extra_scan_text.push(h.as_str());
+    }
+    if let Some(ref t) = page.text {
+        extra_scan_text.push(t.as_str());
+    }
+    if let Some(ref s) = page.source {
+        extra_scan_text.push(s.as_str());
+    }
     let zero_heading_tracking = volume_zero_heading_tracking(work, book);
-    let mut markup = generate_typst_source_with_options(
+    let mut markup = generate_typst_source_with_preamble_text(
         work,
         &preview_book,
         &[],
@@ -1869,6 +1882,7 @@ pub(crate) fn preview_added_page_with_cache(
         &BTreeSet::new(),
         zero_heading_tracking,
         &ChapterNumbers::default(),
+        &extra_scan_text,
     )
     .markup;
     emit_added_page(
@@ -2333,10 +2347,13 @@ fn block_text_bytes(block: &crate::model::Block) -> usize {
                 crate::model::Inline::Text(s)
                 | crate::model::Inline::Superscript(s)
                 | crate::model::Inline::Subscript(s) => s.len(),
-                crate::model::Inline::Ruby { base, annotation } => base.len() + annotation.len(),
-                crate::model::Inline::Emphasis(c)
-                | crate::model::Inline::Strong(c)
-                | crate::model::Inline::Footnote(c) => inlines_bytes(c),
+                crate::model::Inline::Ruby { base, annotation } => {
+                    base.len().saturating_add(annotation.len()).max(1)
+                }
+                crate::model::Inline::Emphasis(c) | crate::model::Inline::Strong(c) => {
+                    inlines_bytes(c)
+                }
+                crate::model::Inline::Footnote(c) => inlines_bytes(c).saturating_add(2),
                 crate::model::Inline::LineBreak => 1,
             })
             .sum()
@@ -2572,8 +2589,9 @@ fn truncate_inlines_in_stream(
                 }
             }
             Inline::Footnote(children) => {
-                if children.is_empty() {
-                    continue;
+                if budget.rem_bytes < 2 {
+                    budget.hit_limit = true;
+                    break;
                 }
                 let saved_counter = *counter;
                 let mut open_counter = *counter;
@@ -2582,6 +2600,7 @@ fn truncate_inlines_in_stream(
                     budget.hit_limit = true;
                     break;
                 }
+                budget.rem_bytes -= 2;
                 *counter = open_counter;
                 let kept = truncate_inlines_in_stream(
                     children,
@@ -2590,18 +2609,17 @@ fn truncate_inlines_in_stream(
                     footnote_depth + 1,
                     max_words,
                 );
-                if kept.is_empty() {
-                    *counter = saved_counter;
-                    if budget.hit_limit {
-                        break;
-                    }
-                } else {
+                if !kept.is_empty() || !budget.hit_limit {
                     counter.push("]");
                     out.push(Inline::Footnote(kept));
+                } else {
+                    *counter = saved_counter;
+                    budget.rem_bytes += 2;
+                    break;
                 }
             }
             Inline::Ruby { base, annotation } => {
-                let needed_bytes = base.len().saturating_add(annotation.len());
+                let needed_bytes = base.len().saturating_add(annotation.len()).max(1);
                 if needed_bytes > budget.rem_bytes {
                     budget.hit_limit = true;
                     break;
@@ -2669,7 +2687,7 @@ fn truncate_block_for_preview(
     match block {
         Block::Paragraph { content, align } => {
             let kept = truncate_inlines_for_preview(content, budget);
-            if !kept.is_empty() || (!budget.hit_limit && content.is_empty()) {
+            if !kept.is_empty() || !budget.hit_limit {
                 budget.rem_blocks -= 1;
                 Some(Block::Paragraph {
                     content: kept,
@@ -2685,7 +2703,7 @@ fn truncate_block_for_preview(
             align,
         } => {
             let kept = truncate_inlines_for_preview(content, budget);
-            if !kept.is_empty() || (!budget.hit_limit && content.is_empty()) {
+            if !kept.is_empty() || !budget.hit_limit {
                 budget.rem_blocks -= 1;
                 Some(Block::Heading {
                     level: *level,
@@ -2698,7 +2716,7 @@ fn truncate_block_for_preview(
         }
         Block::Preformatted { content, language } => {
             let kept = truncate_inlines_for_preview(content, budget);
-            if !kept.is_empty() || (!budget.hit_limit && content.is_empty()) {
+            if !kept.is_empty() || !budget.hit_limit {
                 budget.rem_blocks -= 1;
                 Some(Block::Preformatted {
                     content: kept,
@@ -2743,16 +2761,19 @@ fn truncate_block_for_preview(
                 }
                 if let Some(sub) = truncate_block_for_preview(child, budget) {
                     kept.push(sub);
+                } else {
+                    debug_assert!(budget.hit_limit);
+                    break;
                 }
                 if budget.hit_limit {
                     break;
                 }
             }
-            if kept.is_empty() {
+            if !kept.is_empty() || !budget.hit_limit {
+                Some(Block::BlockQuote(kept))
+            } else {
                 budget.rem_blocks += 1;
                 None
-            } else {
-                Some(Block::BlockQuote(kept))
             }
         }
         Block::List {
@@ -2769,7 +2790,7 @@ fn truncate_block_for_preview(
                     break;
                 }
                 let sub = truncate_inlines_for_preview(item, budget);
-                if !sub.is_empty() || (!budget.hit_limit && item.is_empty()) {
+                if !sub.is_empty() || !budget.hit_limit {
                     budget.rem_blocks -= 1;
                     kept.push(sub);
                 }
@@ -2777,20 +2798,27 @@ fn truncate_block_for_preview(
                     break;
                 }
             }
-            if kept.is_empty() {
-                budget.rem_blocks += 1;
-                None
-            } else {
+            if !kept.is_empty() || !budget.hit_limit {
                 Some(Block::List {
                     ordered: *ordered,
                     items: kept,
                     start: *start,
                     list_style: *list_style,
                 })
+            } else {
+                budget.rem_blocks += 1;
+                None
             }
         }
         Block::Table { headers, rows } => {
-            if headers.len() > budget.rem_cells {
+            if headers.is_empty() && rows.is_empty() {
+                budget.rem_blocks -= 1;
+                return Some(Block::Table {
+                    headers: Vec::new(),
+                    rows: Vec::new(),
+                });
+            }
+            if !headers.is_empty() && headers.len() > budget.rem_cells {
                 budget.hit_limit = true;
                 return None;
             }
@@ -2800,7 +2828,7 @@ fn truncate_block_for_preview(
                     break;
                 }
                 let kept_cell = truncate_inlines_for_preview(cell, budget);
-                if !kept_cell.is_empty() || (!budget.hit_limit && cell.is_empty()) {
+                if !kept_cell.is_empty() || !budget.hit_limit {
                     kept_headers.push(kept_cell);
                 }
             }
@@ -2813,7 +2841,7 @@ fn truncate_block_for_preview(
                 }
                 let next_rows = kept_rows.len().saturating_add(1);
                 let next_row_count = next_rows.saturating_add(usize::from(has_header));
-                let next_max_cols = max_cols.max(row.len());
+                let next_max_cols = max_cols.max(row.len()).max(1);
                 if next_row_count.saturating_mul(next_max_cols) > budget.rem_cells {
                     budget.hit_limit = true;
                     break;
@@ -2824,11 +2852,11 @@ fn truncate_block_for_preview(
                         break;
                     }
                     let kept_cell = truncate_inlines_for_preview(cell, budget);
-                    if !kept_cell.is_empty() || (!budget.hit_limit && cell.is_empty()) {
+                    if !kept_cell.is_empty() || !budget.hit_limit {
                         kept_row.push(kept_cell);
                     }
                 }
-                if !kept_row.is_empty() || (!budget.hit_limit && row.is_empty()) {
+                if !kept_row.is_empty() || !budget.hit_limit {
                     max_cols = max_cols.max(kept_row.len());
                     kept_rows.push(kept_row);
                 }
@@ -2836,8 +2864,9 @@ fn truncate_block_for_preview(
             if kept_headers.is_empty() && kept_rows.is_empty() {
                 None
             } else {
-                let used_rows = kept_rows.len().saturating_add(usize::from(has_header));
-                let used_cells = used_rows.saturating_mul(max_cols);
+                let (used_rows, used_cols) =
+                    crate::structure::table_rendered_dims(&kept_headers, &kept_rows);
+                let used_cells = used_rows.saturating_mul(used_cols);
                 debug_assert!(used_cells <= budget.rem_cells);
                 budget.rem_cells = budget.rem_cells.saturating_sub(used_cells);
                 budget.rem_blocks -= 1;
@@ -5176,7 +5205,8 @@ mod tests {
             "1-byte remaining budget must not skip CJK Emphasis and splice trailing ASCII 'x'"
         );
 
-        // 6. Ragged table respects rendered rectangular footprint (`row_count * max_cols`).
+        // 6. Ragged and all-empty-row tables respect rendered rectangular footprint
+        //    (`row_count * max_cols.max(1)`).
         let mut ragged_rows = vec![vec![vec![Inline::Text("c".into())]; 64]];
         ragged_rows.extend((0..2_000).map(|_| vec![vec![Inline::Text("v".into())]]));
         let ragged = Block::Table {
@@ -5195,28 +5225,146 @@ mod tests {
             crate::structure::count_block_table_cells(&clipped_ragged) <= MAX_PREVIEW_TABLE_CELLS
         );
 
-        // 7. Randomized property test across nested blocks and inlines proving all 4 ceilings
-        //    hold simultaneously for arbitrary structures and tight budgets.
+        let empty_rows_table = Block::Table {
+            headers: Vec::new(),
+            rows: vec![Vec::new(); 2_001],
+        };
+        assert_eq!(
+            crate::structure::count_block_table_cells(&empty_rows_table),
+            2_001
+        );
+        let mut empty_tbl_budget = new_budget(
+            MAX_PREVIEW_CHARS,
+            MAX_PREVIEW_WORDS,
+            MAX_PREVIEW_TABLE_CELLS,
+            MAX_PREVIEW_BLOCKS,
+        );
+        let clipped_empty_tbl =
+            truncate_block_for_preview(&empty_rows_table, &mut empty_tbl_budget)
+                .expect("clipped empty-row table");
+        assert_eq!(
+            crate::structure::count_block_table_cells(&clipped_empty_tbl),
+            MAX_PREVIEW_TABLE_CELLS
+        );
+
+        // 7. Empty structural siblings before images never shift nested figure paths, and empty
+        //    Ruby / Footnote floods obey byte and word caps.
+        let empty_prefix_quote = Block::BlockQuote(vec![
+            Block::BlockQuote(Vec::new()),
+            Block::Image {
+                asset_id: AssetId("a".into()),
+                alt: "First".into(),
+                caption: None,
+            },
+            Block::Image {
+                asset_id: AssetId("b".into()),
+                alt: "Second".into(),
+                caption: None,
+            },
+            Block::List {
+                ordered: false,
+                items: (0..600).map(|_| vec![Inline::Text("i".into())]).collect(),
+                start: None,
+                list_style: None,
+            },
+        ]);
+        let mut ep_budget = new_budget(
+            MAX_PREVIEW_CHARS,
+            MAX_PREVIEW_WORDS,
+            MAX_PREVIEW_TABLE_CELLS,
+            MAX_PREVIEW_BLOCKS,
+        );
+        let clipped_ep =
+            truncate_block_for_preview(&empty_prefix_quote, &mut ep_budget).expect("quote");
+        let Block::BlockQuote(children) = &clipped_ep else {
+            panic!("expected BlockQuote");
+        };
+        assert!(matches!(
+            &children[1],
+            Block::Image { asset_id, .. } if asset_id.0 == "a"
+        ));
+        assert!(matches!(
+            &children[2],
+            Block::Image { asset_id, .. } if asset_id.0 == "b"
+        ));
+
+        let empty_ruby_flood = Block::paragraph(
+            (0..500)
+                .map(|_| Inline::Ruby {
+                    base: String::new(),
+                    annotation: String::new(),
+                })
+                .collect(),
+        );
+        let mut er_budget = new_budget(32, 100, 100, 10);
+        let clipped_er = truncate_block_for_preview(&empty_ruby_flood, &mut er_budget).expect("er");
+        assert!(block_text_bytes(&clipped_er) <= 32);
+
+        // 8. ScriptWordCounter must be chunk-invariant even with vertical tab (`\x0B`) mixed with
+        //    non-ASCII text.
+        let vt_mixed = format!("é{}", "\u{000B}a".repeat(25_000));
+        let vt_para = Block::paragraph(vec![Inline::Text(vt_mixed.clone())]);
+        assert_eq!(vt_para.word_count(), 25_001);
+        let mut vt_budget = new_budget(
+            MAX_PREVIEW_CHARS,
+            MAX_PREVIEW_WORDS,
+            MAX_PREVIEW_TABLE_CELLS,
+            MAX_PREVIEW_BLOCKS,
+        );
+        let clipped_vt = truncate_block_for_preview(&vt_para, &mut vt_budget).expect("vt");
+        assert!(clipped_vt.word_count() <= MAX_PREVIEW_WORDS);
+
+        // 9. Randomized property test across nested blocks and inlines (including empty rows,
+        //    empty containers, empty Ruby/Footnote, and vertical-tab whitespace) proving all 4
+        //    ceilings, exact rendered table footprint, chunk-invariant word counting, and exact
+        //    figure occurrence-path prefix preservation hold simultaneously.
         let mut rng = crate::testkit::SeededRng::new(0x5072_6576_6965_7754);
+        fn collect_image_paths(
+            block: &Block,
+            path: &mut Vec<usize>,
+            out: &mut Vec<(Vec<usize>, String)>,
+        ) {
+            match block {
+                Block::Image { asset_id, .. } => out.push((path.clone(), asset_id.0.clone())),
+                Block::BlockQuote(children) => {
+                    for (idx, child) in children.iter().enumerate() {
+                        path.push(idx);
+                        collect_image_paths(child, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
         fn gen_inlines(rng: &mut crate::testkit::SeededRng, depth: usize) -> Vec<Inline> {
             let count = (rng.next_u64() % 5) as usize;
             let mut out = Vec::with_capacity(count);
             for _ in 0..count {
                 let kind = rng.next_u64() % if depth >= 2 { 5 } else { 8 };
                 let item = match kind {
-                    0 => Inline::Text(match rng.next_u64() % 5 {
+                    0 => Inline::Text(match rng.next_u64() % 6 {
                         0 => "word ".into(),
                         1 => "漢字".into(),
-                        2 => " ".into(),
-                        3 => "a".repeat(1 + (rng.next_u64() % 8) as usize),
+                        2 => "é\u{000B}a\u{000B}b".into(),
+                        3 => " ".into(),
+                        4 => "a".repeat(1 + (rng.next_u64() % 8) as usize),
                         _ => String::new(),
                     }),
                     1 => Inline::Superscript("1".into()),
                     2 => Inline::Subscript("2".into()),
-                    3 => Inline::Ruby {
-                        base: "漢".into(),
-                        annotation: "かん".into(),
-                    },
+                    3 => {
+                        if rng.next_u64().is_multiple_of(3) {
+                            Inline::Ruby {
+                                base: String::new(),
+                                annotation: String::new(),
+                            }
+                        } else {
+                            Inline::Ruby {
+                                base: "漢".into(),
+                                annotation: "かん".into(),
+                            }
+                        }
+                    }
                     4 => Inline::LineBreak,
                     5 => Inline::Emphasis(gen_inlines(rng, depth + 1)),
                     6 => Inline::Strong(gen_inlines(rng, depth + 1)),
@@ -5233,7 +5381,7 @@ mod tests {
                 1 => Block::heading(2, gen_inlines(rng, 0)),
                 2 => Block::SceneBreak,
                 3 => Block::Image {
-                    asset_id: AssetId("img".into()),
+                    asset_id: AssetId(format!("img{}", rng.next_u64() % 4)),
                     alt: "alt ".repeat((rng.next_u64() % 6) as usize),
                     caption: (rng.next_u64().is_multiple_of(2))
                         .then(|| "cap word ".repeat((rng.next_u64() % 4) as usize)),
@@ -5244,7 +5392,7 @@ mod tests {
                         .collect(),
                     rows: (0..(rng.next_u64() % 6))
                         .map(|_| {
-                            (0..(1 + rng.next_u64() % 5))
+                            (0..(rng.next_u64() % 5))
                                 .map(|_| gen_inlines(rng, 1))
                                 .collect()
                         })
@@ -5266,7 +5414,7 @@ mod tests {
             }
         }
 
-        for _ in 0..2_000 {
+        for _ in 0..2_500 {
             let blk = gen_block(&mut rng, 0);
             let max_bytes = (rng.next_u64() % 40) as usize;
             let max_words = (rng.next_u64() % 12) as usize;
@@ -5294,7 +5442,35 @@ mod tests {
                     "blocks {} > {max_blocks} for {out:?}",
                     count_nested_blocks(&out)
                 );
+                let mut orig_imgs = Vec::new();
+                let mut out_imgs = Vec::new();
+                collect_image_paths(&blk, &mut Vec::new(), &mut orig_imgs);
+                collect_image_paths(&out, &mut Vec::new(), &mut out_imgs);
+                assert!(
+                    orig_imgs.starts_with(&out_imgs),
+                    "figure occurrence paths shifted: orig={orig_imgs:?} out={out_imgs:?}"
+                );
             }
+        }
+
+        // 10. Arbitrary UTF-8 chunk partitions of mixed whitespace + CJK + Thai strings must match
+        //     `count_script_words` identically.
+        let samples = [
+            "é\u{000B}a\u{000B}b",
+            "hello\u{000B}world\t\n\x0C\r 漢字 กขคงจ",
+            "\u{000B}alpha\u{000B}ébeta\u{000B}漢\u{000B}",
+        ];
+        for sample in samples {
+            let whole = crate::model::work::count_script_words(sample);
+            let mut by_char = crate::model::work::ScriptWordCounter::default();
+            for (idx, ch) in sample.char_indices() {
+                by_char.push(&sample[idx..idx + ch.len_utf8()]);
+            }
+            assert_eq!(
+                by_char.finish(),
+                whole,
+                "char-by-char mismatch on {sample:?}"
+            );
         }
     }
 }

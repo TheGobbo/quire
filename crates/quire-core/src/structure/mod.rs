@@ -1134,14 +1134,7 @@ impl BodyMetrics {
                     .sum()
             }
             Block::Table { headers, rows } => {
-                let row_count = rows.len() + usize::from(!headers.is_empty());
-                let max_cols = rows
-                    .iter()
-                    .map(Vec::len)
-                    .max()
-                    .unwrap_or(0)
-                    .max(headers.len())
-                    .max(1);
+                let (row_count, max_cols) = table_rendered_dims(headers, rows);
                 // Narrow columns in wide tables wrap each cell across more lines and incur
                 // disproportionate Typst table layout cost.
                 let col_factor = if max_cols > 6 {
@@ -1179,9 +1172,30 @@ impl BodyMetrics {
     }
 }
 
-/// Counts rendered rectangular table cells (`row_count * max_cols`, saturating) in `block`,
-/// recursing into `Block::BlockQuote`. Matches Typst's rectangular table layout even when the
-/// importer keeps ragged rows unpadded.
+/// Rendered rectangular `(row_count, col_count)` emitted by Typst for a `Block::Table`.
+/// Empty tables (`headers.is_empty() && rows.is_empty()`) emit nothing (`(0, 0)`).
+/// Non-empty tables always render at least 1 column, even when every row is empty.
+pub(crate) fn table_rendered_dims(
+    headers: &[Vec<Inline>],
+    rows: &[Vec<Vec<Inline>>],
+) -> (usize, usize) {
+    if headers.is_empty() && rows.is_empty() {
+        return (0, 0);
+    }
+    let row_count = rows.len().saturating_add(usize::from(!headers.is_empty()));
+    let cols = rows
+        .iter()
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0)
+        .max(headers.len())
+        .max(1);
+    (row_count, cols)
+}
+
+/// Counts rendered rectangular table cells (`row_count * col_count`, saturating) in `block`,
+/// recursing into `Block::BlockQuote`. Shares [`table_rendered_dims`] with Typst emission so
+/// empty and ragged rows match rendered cells exactly.
 pub(crate) fn count_block_table_cells(block: &Block) -> usize {
     count_block_table_cells_and_max(block).0
 }
@@ -1189,14 +1203,8 @@ pub(crate) fn count_block_table_cells(block: &Block) -> usize {
 fn count_block_table_cells_and_max(block: &Block) -> (usize, usize) {
     match block {
         Block::Table { headers, rows } => {
-            let row_count = rows.len().saturating_add(usize::from(!headers.is_empty()));
-            let max_cols = rows
-                .iter()
-                .map(Vec::len)
-                .max()
-                .unwrap_or(0)
-                .max(headers.len());
-            let total = row_count.saturating_mul(max_cols);
+            let (row_count, cols) = table_rendered_dims(headers, rows);
+            let total = row_count.saturating_mul(cols);
             (total, total)
         }
         Block::BlockQuote(inner) => inner

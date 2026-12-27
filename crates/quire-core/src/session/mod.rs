@@ -275,6 +275,7 @@ struct CachedFontRefs {
     font_rev: u64,
     volume_id: Option<u32>,
     chapter: Option<NodeId>,
+    page_kind: Option<crate::typeset::PreviewPageKind>,
     refs: Vec<ActiveFontRef>,
 }
 
@@ -1184,7 +1185,7 @@ impl QuireSession {
         volume_id: Option<u32>,
         extra_families: &[&str],
     ) -> Vec<ActiveFontRef> {
-        self.active_font_refs(volume_id, None, extra_families)
+        self.active_font_refs(volume_id, None, None, extra_families)
     }
 
     /// [`referenced_active_font_refs`](Self::referenced_active_font_refs) for a chapter preview.
@@ -1195,15 +1196,30 @@ impl QuireSession {
         volume_id: u32,
         node_id: Option<NodeId>,
     ) -> Vec<ActiveFontRef> {
-        self.active_font_refs(Some(volume_id), node_id, &[])
+        self.preview_active_font_refs_for(volume_id, node_id, None)
+    }
+
+    /// Selector-aware [`preview_active_font_refs`](Self::preview_active_font_refs): honors
+    /// explicit `PreviewPageKind` selectors (`DividerPage`, `EndPage`, `AddedPage`, `TitlePage`)
+    /// so an explicit divider preview of a Part with intro blocks still attributes its printed
+    /// divider title, and disabled special/added pages still attribute their previewed text.
+    pub fn preview_active_font_refs_for(
+        &self,
+        volume_id: u32,
+        node_id: Option<NodeId>,
+        page_kind: Option<crate::typeset::PreviewPageKind>,
+    ) -> Vec<ActiveFontRef> {
+        self.active_font_refs(Some(volume_id), node_id, page_kind, &[])
     }
 
     fn active_font_refs(
         &self,
         volume_id: Option<u32>,
         chapter: Option<NodeId>,
+        page_kind: Option<crate::typeset::PreviewPageKind>,
         extra_families: &[&str],
     ) -> Vec<ActiveFontRef> {
+        use crate::typeset::PreviewPageKind;
         let Some(project) = self.project.as_ref() else {
             return Vec::new();
         };
@@ -1217,6 +1233,7 @@ impl QuireSession {
             && cached.font_rev == self.font_rev
             && cached.volume_id == volume_id
             && cached.chapter == chapter
+            && cached.page_kind == page_kind
         {
             return cached.refs.clone();
         }
@@ -1230,22 +1247,80 @@ impl QuireSession {
 
         let mut needed: HashSet<String> = HashSet::new();
         let node_map = work.node_map();
-        let previewed = chapter
-            .filter(|id| node_map.get(id).is_some_and(|node| !node.blocks.is_empty()))
-            .map(|id| {
-                let continued = project.containers_continued_in(target_volumes[0].id);
-                crate::typeset::chapter_preview_book(work, target_volumes[0], id, &continued)
-            });
+        let numbers = project.chapter_numbers();
+        let mut extra_owned: Vec<String> = Vec::new();
+        let mut divider_only = false;
+        let previewed = match page_kind {
+            None => chapter
+                .filter(|id| node_map.get(id).is_some_and(|node| !node.blocks.is_empty()))
+                .map(|id| {
+                    let continued = project.containers_continued_in(target_volumes[0].id);
+                    crate::typeset::chapter_preview_book(work, target_volumes[0], id, &continued)
+                }),
+            Some(PreviewPageKind::DividerPage) => {
+                if let Some(cid) = chapter.filter(|id| node_map.contains_key(id)) {
+                    let vol = target_volumes[0];
+                    extra_owned.push(work.resolved_node_title(
+                        cid,
+                        work.language_for(&vol.layout),
+                        &numbers,
+                    ));
+                    divider_only = true;
+                    let mut preview_layout = vol.layout.clone();
+                    preview_layout.include_title_page = false;
+                    preview_layout.include_end_page = false;
+                    Some(PhysicalBook {
+                        id: vol.id,
+                        title: vol.title.clone(),
+                        subtitle: vol.subtitle.clone(),
+                        subtitle_pattern: vol.subtitle_pattern.clone(),
+                        author_line: vol.author_line.clone(),
+                        node_ids: vec![cid],
+                        toc: Default::default(),
+                        layout: preview_layout,
+                        imposition: vol.imposition.clone(),
+                        paper_caliper_mm: vol.paper_caliper_mm,
+                    })
+                } else {
+                    None
+                }
+            }
+            Some(PreviewPageKind::EndPage) => {
+                let end_lines =
+                    crate::typeset::resolve_end_page_lines_for_work(work, target_volumes[0]);
+                extra_owned.push(end_lines.title);
+                if let Some(sub) = end_lines.subtitle {
+                    extra_owned.push(sub);
+                }
+                None
+            }
+            Some(PreviewPageKind::AddedPage) => {
+                for page in &target_volumes[0].layout.added_pages {
+                    extra_owned.push(page.name.clone());
+                    if let Some(ref h) = page.heading {
+                        extra_owned.push(h.clone());
+                    }
+                    if let Some(ref t) = page.text {
+                        extra_owned.push(t.clone());
+                    }
+                    if let Some(ref s) = page.source {
+                        extra_owned.push(s.clone());
+                    }
+                }
+                None
+            }
+            Some(PreviewPageKind::TitlePage) => None,
+        };
         if let Some(book) = &previewed {
             target_volumes = vec![book];
         }
         // A preview prints generated titles in its volume's language, even for a chapter that no
         // volume holds.
-        let numbers = project.chapter_numbers();
         let titles = match &previewed {
             Some(book) => work.resolved_titles_for(&book.layout, &numbers),
             None => work.resolved_titles_across(&project.volumes),
         };
+        let extra_refs: Vec<&str> = extra_owned.iter().map(String::as_str).collect();
         let text = crate::typeset::FontScanText::new(
             work,
             &titles,
@@ -1254,9 +1329,14 @@ impl QuireSession {
             previewed.is_none(),
             crate::typeset::SceneArtwork::Project(&project.custom_assets),
             &numbers,
-        );
+        )
+        .with_extra_text(&extra_refs);
         for book in target_volumes {
-            let nodes = volume_font_nodes(book, &node_map);
+            let nodes = if divider_only {
+                Vec::new()
+            } else {
+                volume_font_nodes(book, &node_map)
+            };
             let stack = crate::typeset::resolve_volume_font_stack(
                 &text,
                 book,
@@ -1316,6 +1396,7 @@ impl QuireSession {
                 font_rev: self.font_rev,
                 volume_id,
                 chapter,
+                page_kind,
                 refs: out.clone(),
             });
         }

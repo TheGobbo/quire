@@ -909,6 +909,9 @@ fn emit_inlines_with_state(out: &mut String, inlines: &[Inline], state: &mut Inl
                 out.push(']');
             }
             Inline::Ruby { base, annotation } => {
+                if base.is_empty() && annotation.is_empty() {
+                    continue;
+                }
                 if state.ws == WsState::PendingSpace {
                     out.push(' ');
                 }

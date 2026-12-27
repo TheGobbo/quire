@@ -259,9 +259,12 @@ impl McpServer {
 
         self.ensure_cjk_fonts_if_needed(&[], false);
         let host = Arc::clone(&self.host);
-        let _font_guard =
-            host.assets()
-                .begin_preview_guard(&self.session, volume_id, parsed.node_id);
+        let _font_guard = host.assets().begin_preview_guard(
+            &self.session,
+            volume_id,
+            parsed.node_id,
+            parsed.page_kind,
+        );
         let preview =
             match self
                 .session
@@ -677,9 +680,13 @@ impl McpServer {
         let imposed_sheet = parsed.imposed_sheet;
         self.ensure_cjk_fonts_if_needed(&[], false);
         let host = Arc::clone(&self.host);
-        let _font_guard = host
-            .assets()
-            .begin_compile_guard(&self.session, Some(volume_id), &[]);
+        let _font_guard = if parsed.node_id.is_some() {
+            host.assets()
+                .begin_preview_guard(&self.session, volume_id, parsed.node_id, None)
+        } else {
+            host.assets()
+                .begin_compile_guard(&self.session, Some(volume_id), &[])
+        };
         let (pdf_bytes, structured_warnings) =
             match self
                 .session

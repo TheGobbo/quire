@@ -1736,4 +1736,89 @@ fn single_chapter_preview_attributes_part_running_head_font_and_skips_suppressed
         !intro_refs.iter().any(|r| r.digest == thai_digest),
         "Part intro single-chapter preview suppresses its title and must not attribute Thai font: {intro_refs:?}"
     );
+
+    // 3. Explicit DividerPage preview of the SAME Part prints its Thai title, so selector-aware
+    //    attribution MUST include the Thai font AND the divider preview itself must compile with
+    //    zero missing-glyph warnings.
+    let divider_refs = session.preview_active_font_refs_for(
+        1,
+        Some(NodeId(10)),
+        Some(quire_core::typeset::PreviewPageKind::DividerPage),
+    );
+    assert!(
+        divider_refs.iter().any(|r| r.digest == thai_digest),
+        "explicit DividerPage preview must attribute the Thai Part title font: {divider_refs:?}"
+    );
+    let divider_preview = session
+        .preview_chapter_with_page_kind(
+            1,
+            Some(NodeId(10)),
+            1,
+            0,
+            true,
+            PreviewFormat::Pdf,
+            Some(quire_core::typeset::PreviewPageKind::DividerPage),
+        )
+        .expect("explicit DividerPage preview compiles cleanly");
+    assert!(
+        !divider_preview
+            .structured_warnings
+            .iter()
+            .any(|w| w.code == quire_core::diagnostics::WarningCode::MissingGlyphs),
+        "explicit DividerPage preview must include Thai fallback in preamble: {:?}",
+        divider_preview.structured_warnings
+    );
+
+    // 4. Excluded chapter with Thai prose is omitted from whole-volume attribution but MUST be
+    //    attributed when explicitly targeted for chapter preview / Test Print.
+    let mut excl_work = Work {
+        metadata: WorkMetadata {
+            title: "Excluded Proof".into(),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Assigned".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Plain Latin.".into())])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Excluded".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Thai ก prose.".into())])],
+                children: Vec::new(),
+            },
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    excl_work.metadata.language = Some("en".into());
+    let mut excl_project = Project::from_work(excl_work);
+    excl_project.volumes[0].node_ids = vec![NodeId(1)];
+    let excl_archive = export_project_archive(&excl_project).unwrap();
+    let mut excl_session = QuireSession::new();
+    let base2 = common::load_test_font_bytes().expect("bundled Liberation Serif");
+    let thai2 = rename_liberation_family_16(&with_thai_sample_cmap(&base2), "CustomThaiExcl01");
+    let thai2_digest = font_bytes_digest(&thai2);
+    excl_session.add_font_bytes(base2);
+    assert!(excl_session.add_user_font_bytes("CustomThaiExcl01.ttf", thai2) > 0);
+    excl_session.load_project_archive(&excl_archive).unwrap();
+
+    assert!(
+        !excl_session
+            .referenced_active_font_refs(Some(1), &[])
+            .iter()
+            .any(|r| r.digest == thai2_digest),
+        "assigned volume alone does not use excluded chapter's Thai font"
+    );
+    assert!(
+        excl_session
+            .preview_active_font_refs_for(1, Some(NodeId(2)), None)
+            .iter()
+            .any(|r| r.digest == thai2_digest),
+        "explicit chapter proof / preview for excluded chapter must attribute its Thai font"
+    );
 }

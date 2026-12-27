@@ -443,6 +443,37 @@ pub(crate) fn generate_typst_source_with_options(
         zero_heading_tracking,
         chapter_numbers,
         0,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generate_typst_source_with_preamble_text(
+    work: &Work,
+    book: &PhysicalBook,
+    nodes: &[&LiteraryNode],
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    emit_dividers: bool,
+    fonts: Option<&FontRegistry>,
+    continued_containers: &BTreeSet<NodeId>,
+    zero_heading_tracking: bool,
+    chapter_numbers: &ChapterNumbers,
+    extra_scan_text: &[&str],
+) -> VolumeSource {
+    generate_typst_source_with_page_offset(
+        work,
+        book,
+        nodes,
+        prepared_assets,
+        image_overrides,
+        emit_dividers,
+        fonts,
+        continued_containers,
+        zero_heading_tracking,
+        chapter_numbers,
+        0,
+        extra_scan_text,
     )
 }
 
@@ -459,6 +490,7 @@ pub(crate) fn generate_typst_source_with_page_offset(
     zero_heading_tracking: bool,
     chapter_numbers: &ChapterNumbers,
     slice_page_base: usize,
+    extra_scan_text: &[&str],
 ) -> VolumeSource {
     // Determine whether this book spans literary containers (Volume / Part / Book).
     // When containers exist, they print as divider pages at heading level 1..depth,
@@ -507,7 +539,8 @@ pub(crate) fn generate_typst_source_with_page_offset(
         emit_dividers,
         super::SceneArtwork::Prepared(prepared_assets),
         chapter_numbers,
-    );
+    )
+    .with_extra_text(extra_scan_text);
     let font_stack = resolve_volume_font_stack(&text, book, nodes, fonts, &[]);
     let l: &LayoutSpec = &font_stack.printed_layout;
     let mut out = String::with_capacity(64 * 1024);
@@ -3115,10 +3148,10 @@ fn emit_list(
 }
 
 fn emit_table(out: &mut String, headers: &[Vec<Inline>], rows: &[Vec<Vec<Inline>>]) {
-    let cols = headers
-        .len()
-        .max(rows.iter().map(Vec::len).max().unwrap_or(0))
-        .max(1);
+    let (_, cols) = crate::structure::table_rendered_dims(headers, rows);
+    if cols == 0 {
+        return;
+    }
     let _ = writeln!(
         out,
         "#block(breakable: true, above: 3mm, below: 3mm)[#set text(size: 8.8pt)\n#set par(first-line-indent: 0pt, justify: false)\n#table(columns: {cols}, stroke: (x: none, y: 0.35pt), inset: (x: 4pt, y: 3pt),"

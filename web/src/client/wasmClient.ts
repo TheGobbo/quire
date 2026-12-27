@@ -349,6 +349,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     run: (guard: CompileGuard) => Promise<T>,
     commitsEdit = false,
     chapterId?: number,
+    pageKind?: PreviewPageKind,
   ): Promise<T> {
     const generation = this.ownerGeneration;
     await this.checkLibrary();
@@ -373,9 +374,12 @@ export class WasmWorkerQuireClient implements QuireClient {
     if (this.loadedUserFonts.size === 0 && !this.archiveMayHoldFonts) return finish(await run(guard));
     let refs: ActiveFontRef[] = [];
     try {
-      refs = chapterId === undefined
+      refs = chapterId === undefined && pageKind === undefined
         ? await this.rawCall<ActiveFontRef[]>('activeUserFontRefs', [volumeId, extraFamilies])
-        : await this.rawCall<ActiveFontRef[]>('previewUserFontRefs', [volumeId, chapterId]);
+        : await this.rawCall<ActiveFontRef[]>(
+            'previewUserFontRefs',
+            pageKind !== undefined ? [volumeId, chapterId, pageKind] : [volumeId, chapterId],
+          );
     } catch (err) {
       // A lookup failure leaves the compile unguarded rather than blocking it; a fatal trap
       // already reset the worker, so report it as the compile's own failure.
@@ -1544,6 +1548,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       ),
       false,
       nodeId,
+      pageKind,
     );
   }
 
@@ -1599,13 +1604,18 @@ export class WasmWorkerQuireClient implements QuireClient {
     volumeId: number,
     opts: { nodeId?: number; page: number; imposedSheet: boolean },
   ): Promise<PrintExport> {
-    return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
-      this.call(
-        'exportTestPrintPdf',
-        [volumeId, opts.nodeId, opts.page, opts.imposedSheet],
-        [],
-        ownerId,
-      ),
+    return this.withCompileFontSentinel(
+      volumeId,
+      [],
+      (ownerId) =>
+        this.call(
+          'exportTestPrintPdf',
+          [volumeId, opts.nodeId, opts.page, opts.imposedSheet],
+          [],
+          ownerId,
+        ),
+      false,
+      opts.nodeId,
     );
   }
 

@@ -758,12 +758,22 @@ impl WasmQuireSession {
         &self,
         volume_id: u32,
         node_id: Option<u32>,
+        page_kind: Option<String>,
     ) -> Result<String, JsValue> {
-        serde_json::to_string(
-            &self
-                .inner
-                .preview_active_font_refs(volume_id, node_id.map(NodeId)),
-        )
+        let parsed_kind = match page_kind.as_deref() {
+            Some(raw) => Some(
+                serde_json::from_value::<quire_core::typeset::PreviewPageKind>(
+                    serde_json::Value::String(raw.to_string()),
+                )
+                .map_err(|e| JsValue::from_str(&e.to_string()))?,
+            ),
+            None => None,
+        };
+        serde_json::to_string(&self.inner.preview_active_font_refs_for(
+            volume_id,
+            node_id.map(NodeId),
+            parsed_kind,
+        ))
         .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 

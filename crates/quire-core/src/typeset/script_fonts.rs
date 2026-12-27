@@ -15,7 +15,7 @@ use crate::model::{
 };
 use crate::session::TypographyPatch;
 use crate::structure::seams::{HostSeams, SeamDelta};
-use crate::structure::{VolumeOpenings, opens_own_divider, volume_openings};
+use crate::structure::{VolumeOpenings, volume_openings};
 
 use super::fonts::FontRegistry;
 use super::markup::{chapter_label, escape_typst_string, resolve_end_page_lines_for_work};
@@ -651,7 +651,9 @@ pub(crate) struct FontScanText<'a> {
     artwork: SceneArtwork<'a>,
     emit_dividers: bool,
     ancestors: HashMap<NodeId, Vec<(NodeId, &'a str)>>,
+    container_ids: HashSet<NodeId>,
     numbers: &'a ChapterNumbers,
+    extra_text: &'a [&'a str],
 }
 
 impl<'a> FontScanText<'a> {
@@ -663,15 +665,23 @@ impl<'a> FontScanText<'a> {
         artwork: SceneArtwork<'a>,
         numbers: &'a ChapterNumbers,
     ) -> Self {
+        let index = work.resolved_container_index(titles);
         Self {
             work,
             titles,
             image_overrides,
             artwork,
             emit_dividers: dividers,
-            ancestors: work.resolved_ancestor_containers_map(titles),
+            ancestors: index.ancestors,
+            container_ids: index.containers,
             numbers,
+            extra_text: &[],
         }
+    }
+
+    pub(crate) fn with_extra_text(mut self, extra_text: &'a [&'a str]) -> Self {
+        self.extra_text = extra_text;
+        self
     }
 
     pub(super) fn prints_scene_artwork(&self, layout: &LayoutSpec) -> bool {
@@ -719,8 +729,7 @@ impl<'a> FontScanText<'a> {
     }
 
     pub(super) fn opens_divider(&self, node: &LiteraryNode) -> bool {
-        let orig = self.work.find_node(node.id).unwrap_or(node);
-        opens_own_divider(orig, self.dividers(node.id).len())
+        self.container_ids.contains(&node.id) && self.dividers(node.id).len() < 2
     }
 
     /// The innermost ancestor Part title printed on a chapter's recto running head under
@@ -971,6 +980,9 @@ fn scan_volume_fallbacks(
     };
 
     let mut scan_str = |s: &str| scan_families(s, &mut extras);
+    for &extra in text.extra_text {
+        scan_str(extra);
+    }
     scan_str(&book.title);
     if let Some(ref sub) = book.subtitle {
         scan_str(sub);
@@ -1534,7 +1546,10 @@ pub(crate) fn resolve_volume_font_stack<'a>(
     let eff_lang = text.work.language_for(&book.layout);
     let printed_layout = with_loaded_optional_fonts(&book.layout, fonts);
     let body = printed_layout.font_family.trim();
-    let ext_b_chars = collect_cjk_ext_b_chars(nodes);
+    let mut ext_b_chars = collect_cjk_ext_b_chars(nodes);
+    for &extra in text.extra_text {
+        collect_cjk_ext_b_from_str(extra, &mut ext_b_chars);
+    }
     let body_base_families = resolve_font_list_families(&[body], eff_lang, fonts, &ext_b_chars);
     let extra_script_fallbacks = fonts
         .map(|reg| collect_volume_fallback_families(text, book, nodes, reg, &body_base_families))

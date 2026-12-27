@@ -2278,4 +2278,80 @@ fn test_print_exact_proof_preserves_plates_hidden_images_oversized_blocks_and_sh
     );
     assert_eq!(total_cells, 2_001 * 64);
     assert_eq!(max_table_cells, 2_001 * 64);
+
+    // 10. All-empty-row table charges 1 column per row (2,001 cells, matching Typst emission).
+    let mut empty_tbl_work = Work::default();
+    empty_tbl_work.metadata.title = "Empty Row Table".into();
+    empty_tbl_work.tree = vec![LiteraryNode {
+        id: NodeId(1),
+        title: "Chapter 1".into(),
+        kind: NodeKind::Chapter,
+        blocks: vec![Block::Table {
+            headers: Vec::new(),
+            rows: vec![Vec::new(); 2_001],
+        }],
+        children: Vec::new(),
+    }];
+    let empty_tbl_project = Project::from_work(empty_tbl_work);
+    let (empty_total, empty_max) = quire_core::structure::count_volume_table_cells(
+        empty_tbl_project.work().unwrap(),
+        &empty_tbl_project.volumes[0],
+    );
+    assert_eq!(empty_total, 2_001);
+    assert_eq!(empty_max, 2_001);
+
+    // 11. Soft-budget ExactProof must never poison a warm Interactive window that touches the
+    // slice's trailing boundary page.
+    let mut soft_work = Work::default();
+    soft_work.metadata.title = "Soft Stop Cache".into();
+    soft_work
+        .assets
+        .insert("pl", "image/png", common::make_png(120, 180));
+    let mut soft_blocks: Vec<Block> = (0..4)
+        .map(|i| Block::paragraph(vec![Inline::Text(format!("Opener {i}."))]))
+        .collect();
+    for _ in 0..7 {
+        soft_blocks.push(Block::Image {
+            asset_id: AssetId("pl".into()),
+            alt: "Plate".into(),
+            caption: None,
+        });
+    }
+    soft_blocks.push(Block::paragraph(vec![Inline::Text("Alpha.".into())]));
+    soft_blocks.push(Block::paragraph(vec![Inline::Text("Bravo.".into())]));
+    soft_blocks
+        .extend((0..500).map(|i| Block::paragraph(vec![Inline::Text(format!("Rest {i}."))])));
+    soft_work.tree = vec![LiteraryNode {
+        id: NodeId(1),
+        title: "Chapter 1".into(),
+        kind: NodeKind::Chapter,
+        blocks: soft_blocks,
+        children: Vec::new(),
+    }];
+    let mut soft_project = Project::from_work(soft_work);
+    soft_project.volumes[0].layout.include_title_page = false;
+    soft_project.volumes[0].layout.include_end_page = false;
+    soft_project.image_overrides.insert(
+        AssetId("pl".into()),
+        ImageSpec {
+            placement: ImagePlacement::FullPagePlate,
+            ..ImageSpec::default()
+        },
+    );
+    let soft_archive = quire_core::archive::export_project_archive(&soft_project).unwrap();
+    let mut soft_session = quire_core::session::QuireSession::new();
+    soft_session.load_project_archive(&soft_archive).unwrap();
+    soft_session.add_shared_fonts(&fonts);
+    let _p1 = soft_session
+        .export_test_print_pdf(1, Some(NodeId(1)), 1, false)
+        .expect("ExactProof page 1 succeeds");
+    let warm_9 = soft_session
+        .preview_chapter_window(1, Some(NodeId(1)), 9, 0, false, PreviewFormat::Pdf)
+        .expect("warm Interactive pages 1..=9 must recompile past soft-stop boundary");
+    if let Some(txt) = common::pdftotext(warm_9.pdf_bytes.as_ref().unwrap(), &["-layout"]) {
+        assert!(
+            txt.contains("Bravo."),
+            "warm Interactive pages 1..=9 must include Bravo. just like a cold preview: {txt:?}"
+        );
+    }
 }
