@@ -115,7 +115,7 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
       }
     });
     return () => { active = false; };
-  }, [listView, trimmedFilter, version, projectGen, filterRequestKey, store, acceptedWords]);
+  }, [listView, trimmedFilter, version, projectGen, filterRequestKey, store]);
 
   const matchingFilter = filteredReport?.key === filterRequestKey ? filteredReport : null;
   const revisionTotal = confirmedTotal?.gen === projectGen && confirmedTotal.version === version

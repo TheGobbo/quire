@@ -1680,3 +1680,418 @@ fn preview_divider_page_populates_structured_warnings_for_missing_glyphs() {
         clean_div.structured_warnings
     );
 }
+
+#[test]
+fn sliced_chapter_back_navigation_and_test_print_preserve_opening_and_top_outer_folios() {
+    use quire_core::model::{PageNumberPosition, PageNumberStart, Project};
+
+    let mut work = Work::default();
+    work.metadata.title = "Back Nav Book".into();
+    work.tree = vec![LiteraryNode {
+        id: NodeId(1),
+        title: "Chapter 1".into(),
+        kind: NodeKind::Chapter,
+        blocks: (0..1_000)
+            .map(|i| Block::paragraph(vec![Inline::Text(format!("Sentinel line {i}."))]))
+            .collect(),
+        children: Vec::new(),
+    }];
+    let mut project = Project::from_work(work);
+    {
+        let l = &mut project.volumes[0].layout;
+        l.include_title_page = false;
+        l.include_end_page = false;
+        l.trim_height_mm = 210.0;
+        l.margin_top_mm = 16.0;
+        l.margin_bottom_mm = 18.0;
+        l.font_size_pt = 10.0;
+        l.leading_pt = 13.5;
+        l.running_headers = true;
+        l.page_number_position = PageNumberPosition::TopOuter;
+        l.page_number_start = PageNumberStart::FirstChapter;
+        l.page_number_first = 241;
+    }
+    let archive = quire_core::archive::export_project_archive(&project).unwrap();
+    let mut session = quire_core::session::QuireSession::new();
+    session.load_project_archive(&archive).unwrap();
+    session.add_shared_fonts(&common::load_test_font().unwrap());
+
+    // 1. Prime cache at offset 5 (page 6), then navigate backward to page 1 Test Print.
+    let p6 = session
+        .preview_chapter_window(1, Some(NodeId(1)), 1, 5, false, PreviewFormat::Svg)
+        .expect("page 6 preview");
+    assert_eq!(p6.page_offset, 5);
+    assert_eq!(p6.rendered_pages, 1);
+
+    let pdf_p1 = session
+        .export_test_print_pdf(1, Some(NodeId(1)), 1, false)
+        .expect("page 1 test print after offset 5");
+    if let Some(p1_text) = common::pdftotext(&pdf_p1, &["-layout"]) {
+        assert!(
+            p1_text.contains("Sentinel line 0."),
+            "page 1 proof after offset 5 must contain opening paragraph, got: {p1_text}"
+        );
+        assert!(
+            p1_text.rfind("241").unwrap() > p1_text.find("Sentinel line 0.").unwrap(),
+            "opener page 1 must place TopOuter folio 241 in footer, got:\n{p1_text}"
+        );
+    }
+
+    // 2. Prime cache at offset 7 (page 8), then navigate backward to page 3 (offset 2):
+    // must NOT hit a shifted synthetic chapter opener or move TopOuter folio to the footer.
+    let p8 = session
+        .preview_chapter_window(1, Some(NodeId(1)), 1, 7, false, PreviewFormat::Svg)
+        .expect("page 8 preview");
+    assert_eq!(p8.page_offset, 7);
+    let p3 = session
+        .preview_chapter_window(1, Some(NodeId(1)), 1, 2, false, PreviewFormat::Svg)
+        .expect("page 3 preview after offset 7");
+    assert_eq!(p3.page_offset, 2);
+    assert!(!p3.svgs[0].contains("Sentinel line 0."));
+
+    let pdf_p3 = session
+        .export_test_print_pdf(1, Some(NodeId(1)), 3, false)
+        .expect("page 3 test print");
+    if let Some(p3_text) = common::pdftotext(&pdf_p3, &["-layout"]) {
+        let first_body = p3_text.find("Sentinel line").expect("page 3 body");
+        assert!(
+            p3_text.find("243").expect("folio 243") < first_body,
+            "interior page 3 must place TopOuter folio 243 in top header, got:\n{p3_text}"
+        );
+        assert!(
+            p3_text.find("Chapter 1").expect("running head") < first_body,
+            "interior page 3 must print Chapter 1 running head above body, got:\n{p3_text}"
+        );
+    }
+
+    // 3. Exact-origin Test Print for page 6 also preserves folio 246 in the top header.
+    let pdf_p6 = session
+        .export_test_print_pdf(1, Some(NodeId(1)), 6, false)
+        .expect("page 6 test print");
+    if let Some(p6_text) = common::pdftotext(&pdf_p6, &["-layout"]) {
+        let first_body = p6_text.find("Sentinel line").expect("page 6 body");
+        assert!(
+            p6_text.find("246").expect("folio 246") < first_body,
+            "page 6 proof must place TopOuter folio 246 in top header, got:\n{p6_text}"
+        );
+    }
+}
+
+#[test]
+fn test_print_exact_proof_preserves_plates_hidden_images_oversized_blocks_and_sheets() {
+    use quire_core::error::SessionError;
+    use quire_core::impose::ImpositionFormat;
+    use quire_core::model::{
+        AssetId, ImagePlacement, ImageSpec, PageNumberPosition, PageNumberStart, Project,
+        RunningHeadRecto,
+    };
+    use quire_core::typeset::MemoryProfile;
+
+    let fonts = common::load_test_font().unwrap();
+    let png = common::make_png(120, 180);
+
+    // 1. Oversized second block (50 KiB) fits unclipped in ExactProof; unrenderable far page
+    // inside a single 440 KiB block fails explicitly with InvalidInput.
+    let mut blocks: Vec<Block> = (0..1_000)
+        .map(|i| Block::paragraph(vec![Inline::Text(format!("Short line {i}."))]))
+        .collect();
+    blocks[1] = Block::paragraph(vec![Inline::Text("Book ".repeat(10_000))]);
+    let mut work = Work::default();
+    work.metadata.title = "Oversized Block".into();
+    work.tree = vec![LiteraryNode {
+        id: NodeId(1),
+        title: "Chapter 1".into(),
+        kind: NodeKind::Chapter,
+        blocks,
+        children: Vec::new(),
+    }];
+    let mut project = Project::from_work(work);
+    {
+        let l = &mut project.volumes[0].layout;
+        l.include_title_page = false;
+        l.include_end_page = false;
+        l.trim_height_mm = 210.0;
+        l.margin_top_mm = 16.0;
+        l.margin_bottom_mm = 18.0;
+        l.font_size_pt = 10.0;
+        l.leading_pt = 13.5;
+        l.page_number_position = PageNumberPosition::BottomCenter;
+        l.page_number_start = PageNumberStart::FirstChapter;
+        l.page_number_first = 241;
+    }
+    let archive = quire_core::archive::export_project_archive(&project).unwrap();
+    let mut session = quire_core::session::QuireSession::new();
+    session.load_project_archive(&archive).unwrap();
+    session.add_shared_fonts(&fonts);
+
+    let pdf_p4 = session
+        .export_test_print_pdf(1, Some(NodeId(1)), 4, false)
+        .expect("page 4 test print with oversized second block");
+    if let Some(p4_text) = common::pdftotext(&pdf_p4, &["-layout"]) {
+        assert!(p4_text.contains("244") && !p4_text.contains("Short line 0."));
+    }
+    let pdf_sheet = session
+        .export_test_print_pdf(1, Some(NodeId(1)), 4, true)
+        .expect("imposed sheet covering page 4");
+    if let Some(sheet_text) = common::pdftotext(&pdf_sheet, &["-layout"]) {
+        assert!(sheet_text.contains("244") && sheet_text.contains("Short line 0."));
+    }
+
+    // 2. Hidden image inside an oversized second BlockQuote must never leak `[Image: a] (alt: PRIVATE)`
+    // in either LowMemory Test Print or interactive preview.
+    let mut hidden_work = Work::default();
+    hidden_work.metadata.title = "Hidden Quote".into();
+    hidden_work.assets.insert("a", "image/png", png.clone());
+    let mut hidden_blocks = vec![
+        Block::paragraph(vec![Inline::Text("Lead.".into())]),
+        Block::BlockQuote(vec![
+            Block::Image {
+                asset_id: AssetId("a".into()),
+                alt: "PRIVATE".into(),
+                caption: None,
+            },
+            Block::paragraph(vec![Inline::Text("word ".repeat(6_000))]),
+        ]),
+    ];
+    hidden_blocks
+        .extend((0..499).map(|i| Block::paragraph(vec![Inline::Text(format!("Tail {i}."))])));
+    hidden_work.tree = vec![LiteraryNode {
+        id: NodeId(1),
+        title: "Chapter 1".into(),
+        kind: NodeKind::Chapter,
+        blocks: hidden_blocks,
+        children: Vec::new(),
+    }];
+    let mut hidden_project = Project::from_work(hidden_work);
+    hidden_project.volumes[0].layout.include_title_page = false;
+    hidden_project.volumes[0].layout.include_end_page = false;
+    hidden_project.image_overrides.insert(
+        AssetId("a".into()),
+        ImageSpec {
+            placement: ImagePlacement::Hidden,
+            ..ImageSpec::default()
+        },
+    );
+    let hidden_archive = quire_core::archive::export_project_archive(&hidden_project).unwrap();
+    let mut hidden_session = quire_core::session::QuireSession::new();
+    hidden_session
+        .load_project_archive(&hidden_archive)
+        .unwrap();
+    hidden_session.set_memory_profile(MemoryProfile::LowMemory);
+    hidden_session.add_shared_fonts(&fonts);
+
+    let hidden_pdf = hidden_session
+        .export_test_print_pdf(1, Some(NodeId(1)), 1, false)
+        .expect("LowMemory page 1 proof with hidden image in oversized quote");
+    if let Some(txt) = common::pdftotext(&hidden_pdf, &["-layout"]) {
+        assert!(!txt.contains("PRIVATE") && !txt.contains("[Image:"));
+    }
+    let hidden_prev = hidden_session
+        .preview_chapter_window(1, Some(NodeId(1)), 1, 0, false, PreviewFormat::Pdf)
+        .expect("LowMemory interactive preview");
+    if let Some(txt) = common::pdftotext(hidden_prev.pdf_bytes.as_ref().unwrap(), &["-layout"]) {
+        assert!(!txt.contains("PRIVATE") && !txt.contains("[Image:"));
+    }
+
+    // 3. BlockQuote containing 5 FullPagePlate images: page 5 Test Print must match the opening
+    // preview (unnumbered plate) rather than skipping plates via an estimated mid-chapter origin.
+    let mut plate_work = Work::default();
+    plate_work.metadata.title = "Plate Quote".into();
+    plate_work.assets.insert("plate", "image/png", png.clone());
+    let mut quote_children = vec![Block::paragraph(vec![Inline::Text("Opening.".into())])];
+    for _ in 0..5 {
+        quote_children.push(Block::Image {
+            asset_id: AssetId("plate".into()),
+            alt: "Plate".into(),
+            caption: None,
+        });
+    }
+    quote_children
+        .extend((0..66).map(|i| Block::paragraph(vec![Inline::Text(format!("Quoted {i}."))])));
+    let mut plate_blocks = vec![
+        Block::BlockQuote(quote_children),
+        Block::List {
+            ordered: false,
+            items: (0..30)
+                .map(|i| vec![Inline::Text(format!("Item {i}"))])
+                .collect(),
+            start: None,
+            list_style: None,
+        },
+    ];
+    plate_blocks
+        .extend((0..499).map(|i| Block::paragraph(vec![Inline::Text(format!("Body {i}."))])));
+    plate_work.tree = vec![LiteraryNode {
+        id: NodeId(1),
+        title: "Chapter 1".into(),
+        kind: NodeKind::Chapter,
+        blocks: plate_blocks,
+        children: Vec::new(),
+    }];
+    let mut plate_project = Project::from_work(plate_work);
+    {
+        let l = &mut plate_project.volumes[0].layout;
+        l.include_title_page = false;
+        l.include_end_page = false;
+        l.trim_height_mm = 235.2;
+        l.margin_top_mm = 16.0;
+        l.margin_bottom_mm = 16.0;
+        l.font_size_pt = 10.0;
+        l.leading_pt = 12.0;
+        l.page_number_position = PageNumberPosition::TopOuter;
+        l.page_number_start = PageNumberStart::FirstChapter;
+        l.page_number_first = 241;
+    }
+    plate_project.image_overrides.insert(
+        AssetId("plate".into()),
+        ImageSpec {
+            placement: ImagePlacement::FullPagePlate,
+            ..ImageSpec::default()
+        },
+    );
+    let plate_archive = quire_core::archive::export_project_archive(&plate_project).unwrap();
+    let mut plate_session = quire_core::session::QuireSession::new();
+    plate_session.load_project_archive(&plate_archive).unwrap();
+    plate_session.add_shared_fonts(&fonts);
+
+    let cold_plate_p5 = plate_session
+        .export_test_print_pdf(1, Some(NodeId(1)), 5, false)
+        .expect("cold page 5 proof inside plates");
+    if let Some(txt) = common::pdftotext(&cold_plate_p5, &["-layout"]) {
+        assert!(
+            !txt.contains("245") && !txt.contains("Body "),
+            "page 5 must be an unnumbered plate, not skipped body prose with folio 245: {txt:?}"
+        );
+    }
+
+    // 4. Cached 6-page clipped preview must not prevent a subsequent 32-page Sextodecimo sheet
+    // Test Print from recompiling and covering all 32 plates.
+    let mut sheet_work = Work::default();
+    sheet_work.metadata.title = "Plate Sheet".into();
+    sheet_work.assets.insert("pl", "image/png", png);
+    let mut sheet_blocks = vec![Block::paragraph(vec![Inline::Text("Lead.".into())])];
+    for _ in 0..32 {
+        sheet_blocks.push(Block::Image {
+            asset_id: AssetId("pl".into()),
+            alt: "Plate".into(),
+            caption: None,
+        });
+    }
+    sheet_blocks
+        .extend((0..468).map(|i| Block::paragraph(vec![Inline::Text(format!("End {i}."))])));
+    sheet_work.tree = vec![LiteraryNode {
+        id: NodeId(1),
+        title: "Chapter 1".into(),
+        kind: NodeKind::Chapter,
+        blocks: sheet_blocks,
+        children: Vec::new(),
+    }];
+    let mut sheet_project = Project::from_work(sheet_work);
+    {
+        let l = &mut sheet_project.volumes[0].layout;
+        l.include_title_page = false;
+        l.include_end_page = false;
+        l.trim_height_mm = 235.2;
+        l.margin_top_mm = 16.0;
+        l.margin_bottom_mm = 16.0;
+        l.font_size_pt = 10.0;
+        l.leading_pt = 12.0;
+        sheet_project.volumes[0].imposition.format = ImpositionFormat::Sextodecimo;
+    }
+    sheet_project.image_overrides.insert(
+        AssetId("pl".into()),
+        ImageSpec {
+            placement: ImagePlacement::FullPagePlate,
+            ..ImageSpec::default()
+        },
+    );
+    let sheet_archive = quire_core::archive::export_project_archive(&sheet_project).unwrap();
+    let mut sheet_session = quire_core::session::QuireSession::new();
+    sheet_session.load_project_archive(&sheet_archive).unwrap();
+    sheet_session.add_shared_fonts(&fonts);
+
+    let _prime = sheet_session
+        .preview_chapter_window(1, Some(NodeId(1)), 6, 0, false, PreviewFormat::Svg)
+        .expect("prime 6-page clipped preview");
+    let _sextodecimo = sheet_session
+        .export_test_print_pdf(1, Some(NodeId(1)), 1, true)
+        .expect("Sextodecimo 32-page sheet must bypass shorter clipped cache and succeed");
+
+    // 5. PartAndChapter continuation slice preserves Part title (`North · Harbour`), and a
+    // Part introduction suppresses chapter running heads even on shifted continuation previews.
+    let mut part_work = Work::default();
+    part_work.metadata.title = "Part Book".into();
+    part_work.tree = vec![LiteraryNode {
+        id: NodeId(10),
+        title: "North".into(),
+        kind: NodeKind::Part,
+        blocks: (0..600)
+            .map(|i| Block::paragraph(vec![Inline::Text(format!("Intro line {i}."))]))
+            .collect(),
+        children: vec![LiteraryNode {
+            id: NodeId(11),
+            title: "Harbour".into(),
+            kind: NodeKind::Chapter,
+            blocks: (0..600)
+                .map(|i| Block::paragraph(vec![Inline::Text(format!("Harbour line {i}."))]))
+                .collect(),
+            children: Vec::new(),
+        }],
+    }];
+    let mut part_project = Project::from_work(part_work);
+    {
+        let l = &mut part_project.volumes[0].layout;
+        l.include_title_page = false;
+        l.include_end_page = false;
+        l.running_headers = true;
+        l.running_head_recto = RunningHeadRecto::PartAndChapter;
+        l.page_number_position = PageNumberPosition::TopOuter;
+    }
+    let part_archive = quire_core::archive::export_project_archive(&part_project).unwrap();
+    let mut part_session = quire_core::session::QuireSession::new();
+    part_session.load_project_archive(&part_archive).unwrap();
+    part_session.add_shared_fonts(&fonts);
+
+    let ch_shifted = part_session
+        .preview_chapter_window(1, Some(NodeId(11)), 2, 6, false, PreviewFormat::Pdf)
+        .expect("shifted Harbour chapter preview");
+    if let Some(txt) = common::pdftotext(ch_shifted.pdf_bytes.as_ref().unwrap(), &["-layout"]) {
+        assert!(
+            txt.contains("North") && txt.contains("Harbour"),
+            "PartAndChapter continuation slice must show North · Harbour, got:\n{txt}"
+        );
+    }
+    let intro_shifted = part_session
+        .preview_chapter_window(1, Some(NodeId(10)), 2, 6, false, PreviewFormat::Pdf)
+        .expect("shifted Part intro preview");
+    if let Some(txt) = common::pdftotext(intro_shifted.pdf_bytes.as_ref().unwrap(), &["-layout"]) {
+        assert!(
+            !txt.contains("North"),
+            "Part introduction continuation preview must suppress chapter running heads, got:\n{txt}"
+        );
+    }
+
+    // 6. Unrenderable far-away page inside one giant single block returns explicit InvalidInput.
+    let mut giant_work = Work::default();
+    giant_work.metadata.title = "Single Giant Block".into();
+    giant_work.tree = vec![LiteraryNode {
+        id: NodeId(1),
+        title: "Chapter 1".into(),
+        kind: NodeKind::Chapter,
+        blocks: vec![Block::paragraph(vec![Inline::Text(
+            "Monumental ".repeat(40_000),
+        )])],
+        children: Vec::new(),
+    }];
+    let mut giant_project = Project::from_work(giant_work);
+    giant_project.volumes[0].layout.include_title_page = false;
+    giant_project.volumes[0].layout.include_end_page = false;
+    let giant_archive = quire_core::archive::export_project_archive(&giant_project).unwrap();
+    let mut giant_session = quire_core::session::QuireSession::new();
+    giant_session.load_project_archive(&giant_archive).unwrap();
+    giant_session.add_shared_fonts(&fonts);
+    let err = giant_session
+        .export_test_print_pdf(1, Some(NodeId(1)), 120, false)
+        .expect_err("unrenderable page inside clipped single block must return InvalidInput");
+    assert!(matches!(err, SessionError::InvalidInput(_)));
+}

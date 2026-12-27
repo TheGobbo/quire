@@ -2693,6 +2693,7 @@ impl QuireSession {
                     true,
                     PreviewFormat::Pdf,
                     32,
+                    crate::typeset::PreviewSliceMode::ExactProof,
                 )?;
                 if page_1based > preview.total_chapter_pages {
                     return Err(SessionError::InvalidInput(format!(
@@ -2707,7 +2708,11 @@ impl QuireSession {
                 let covers_sheet = !imposed_sheet
                     || !preview.slice_clipped_tail
                     || preview.rendered_pages >= sample_count;
-                if !covers_target || !covers_sheet {
+                if preview.has_lossy_clip
+                    || preview.tail_clipped_in_window
+                    || !covers_target
+                    || !covers_sheet
+                {
                     return Err(SessionError::InvalidInput(format!(
                         "page {page_1based} of chapter {} could not be rendered within the bounded chapter preview window; compile the full book to export a test print of this page",
                         preview.node_id.0

@@ -732,7 +732,7 @@ pub fn count_script_words(text: &str) -> usize {
 /// [`count_script_words`] over text that arrives in pieces. A word can run from one inline into
 /// the next (`un<em>believ</em>able`), and a book report counts every paragraph, so the pieces
 /// are read in place and never joined into one string.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub struct ScriptWordCounter {
     words: usize,
     in_token: bool,

@@ -1105,6 +1105,7 @@ impl QuireSession {
             allow_unassigned,
             format,
             BOUNDS.preview_pages.max,
+            crate::typeset::PreviewSliceMode::Interactive,
         )
     }
 
@@ -1309,6 +1310,7 @@ impl QuireSession {
         allow_unassigned: bool,
         format: PreviewFormat,
         max_allowed_pages: usize,
+        slice_mode: crate::typeset::PreviewSliceMode,
     ) -> Result<ChapterPreview, SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
@@ -1412,6 +1414,7 @@ impl QuireSession {
                 Some(&mut self.chapter_preview_cache),
                 self.state_version,
                 self.font_rev,
+                slice_mode,
             )?;
             Ok(preview)
         })();

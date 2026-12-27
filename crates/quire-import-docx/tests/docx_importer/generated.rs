@@ -2845,6 +2845,31 @@ fn docx_word_updated_split_contents_produces_no_omitted_field_warning_while_thir
         );
     }
 
+    // An older unterminated generated field (such as a `PAGE` field in a `QuireGeneratedTitle`
+    // paragraph) before a fresh `QuireGeneratedToc` heading must NOT block valid split-Contents
+    // recognition under the new heading.
+    let stale_title_page_field = styled(
+        "QuireGeneratedTitle",
+        &format!(
+            r#"{}<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>{}{}"#,
+            BEGIN,
+            SEPARATE,
+            run("1")
+        ),
+    );
+    let after_stale = import(&format!(
+        "{stale_title_page_field}{title}{pre_toc}{post_toc}{chapter}"
+    ));
+    assert!(
+        !after_stale
+            .structured_import_warnings
+            .iter()
+            .any(|w| matches!(w.detail, Some(WarningDetail::DocxFieldsOmitted { .. }))),
+        "older unterminated generated field before QuireGeneratedToc must not break split TOC: {:?}",
+        after_stale.structured_import_warnings
+    );
+    assert!(!paragraphs(&after_stale).iter().any(|p| p.contains("241")));
+
     // Splitting the companion instruction at EVERY byte boundary (including inside quoted `"C"`)
     // must produce identical generated-companion recognition with zero omission warnings.
     let companion_instr = r#" TOC \f "C" \h \z "#;

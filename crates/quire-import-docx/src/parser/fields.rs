@@ -558,6 +558,16 @@ impl OpenFields {
         })
     }
 
+    /// Whether `field` is nested inside an open generated field active within the current
+    /// contents-title and recovery boundary (ignoring older unterminated generated fields from
+    /// before the contents title or past the recovery horizon).
+    fn has_active_generated_ancestor(&self, field: &ActiveField) -> bool {
+        field.around.generated.is_some_and(|index| {
+            let ancestor = &self.open[index];
+            self.is_heard(ancestor) && Some(ancestor.seen_in) > self.title
+        })
+    }
+
     /// Whether a field of the writer's is open that begins after the title of the last list. The list
     /// under that title does not start in there.
     fn in_writers_since_title(&self) -> bool {
@@ -934,9 +944,13 @@ impl OpenFields {
         if is_list {
             let field_id = top.field_id;
             let is_split_first = field_is_pre_anchor_split_toc(top);
+            let nested_in_active_generated = self
+                .open
+                .last()
+                .is_some_and(|f| self.has_active_generated_ancestor(f));
             if instr_final {
                 match self.split_toc {
-                    SplitTocState::Ready if is_split_first && top.around.generated.is_none() => {
+                    SplitTocState::Ready if is_split_first && !nested_in_active_generated => {
                         self.split_toc = SplitTocState::First(field_id);
                         self.follows_title = true;
                     }

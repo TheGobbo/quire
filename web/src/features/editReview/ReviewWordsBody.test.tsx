@@ -748,3 +748,36 @@ it('clears stale filtered Allowed errors across Rescan, clear-and-reenter, and t
   await scan();
   expect(byId('word-allowed-list').textContent).toContain('l0ve');
 });
+
+it('does not trigger a redundant filtered retry when an initial unfiltered Allowed read finishes at the same revision', async () => {
+  const { client, store } = await mount('The l0ve and etext.');
+  await click(byId('word-allow'));
+  await scan();
+  // Clear cached acceptedWords so switching to Allowed kicks off an unfiltered read we can hold.
+  await act(async () => { store.setState({ acceptedWords: null }); });
+
+  const baseList = client.listAcceptedWords.bind(client);
+  let releaseUnfiltered: () => void = () => {};
+  let filteredCalls = 0;
+  vi.spyOn(client, 'listAcceptedWords').mockImplementation(async (filter?: string) => {
+    if (!filter) {
+      await new Promise<void>((resolve) => { releaseUnfiltered = resolve; });
+      return baseList();
+    }
+    filteredCalls += 1;
+    throw new QuireError('Filtered read failed', 'network_error');
+  });
+
+  await click(byId('accepted-words'));
+  await fill('word-filter', 'l0ve');
+  await scan();
+  expect(filteredCalls).toBe(1);
+  expect(document.body.textContent).toContain('could not be updated');
+
+  // Resolving the pending unfiltered read at the same revision must NOT launch a second
+  // filtered read without changing request identity.
+  releaseUnfiltered();
+  await scan();
+  expect(filteredCalls).toBe(1);
+  expect(byId('accepted-words').textContent).toBe('Allowed (1)');
+});

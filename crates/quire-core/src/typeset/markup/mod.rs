@@ -516,6 +516,38 @@ pub(crate) fn generate_typst_source_with_page_offset(
         resolve_page_number_anchor(l.page_number_start, nodes.iter().map(|n| (n.id, n.kind)))
     };
     let has_num_start_anchor = matches!(anchor, ResolvedPageNumberAnchor::AtNode(_));
+    let mut single_preview_ancestors: Vec<(NodeId, String)> = Vec::new();
+    let mut single_preview_is_part_intro = false;
+    if !emit_dividers && let Some(single) = nodes.first() {
+        fn find_ancestors(nodes: &[LiteraryNode], target: NodeId, out: &mut Vec<NodeId>) -> bool {
+            for n in nodes {
+                if n.id == target {
+                    return true;
+                }
+                if !n.children.is_empty() {
+                    out.push(n.id);
+                    if find_ancestors(&n.children, target, out) {
+                        return true;
+                    }
+                    out.pop();
+                }
+            }
+            false
+        }
+        let mut anc_ids = Vec::new();
+        if find_ancestors(&work.tree, single.id, &mut anc_ids) {
+            let depth = anc_ids.len().min(2);
+            for anc_id in anc_ids.into_iter().take(2) {
+                single_preview_ancestors.push((
+                    anc_id,
+                    work.resolved_node_title(anc_id, lang, chapter_numbers),
+                ));
+            }
+            if let Some(orig) = work.find_node(single.id) {
+                single_preview_is_part_intro = crate::structure::opens_own_divider(orig, depth);
+            }
+        }
+    }
     let first_folio = usize::from(l.page_number_first)
         .clamp(PAGE_NUMBER_FIRST_MIN, PAGE_NUMBER_FIRST_MAX)
         .saturating_add(slice_page_base);
@@ -525,7 +557,12 @@ pub(crate) fn generate_typst_source_with_page_offset(
             let ch_title = text.title(single);
             match l.running_head_recto {
                 RunningHeadRecto::PartAndChapter => {
-                    if let Some((_, part_title)) = text.dividers(single.id).last() {
+                    let part_title = text
+                        .dividers(single.id)
+                        .last()
+                        .map(|&(_, t)| t)
+                        .or_else(|| single_preview_ancestors.last().map(|(_, t)| t.as_str()));
+                    if let Some(part_title) = part_title {
                         format!("{part_title} · {ch_title}")
                     } else {
                         ch_title.to_string()
@@ -1145,7 +1182,13 @@ pub(crate) fn generate_typst_source_with_page_offset(
         } else {
             1
         };
-        let part = ancestors.last().map(|&(_, title)| title);
+        let part = ancestors.last().map(|&(_, title)| title).or_else(|| {
+            (!emit_dividers && idx == 0)
+                .then(|| single_preview_ancestors.last().map(|(_, t)| t.as_str()))
+                .flatten()
+        });
+        let is_part_intro =
+            is_self_container || (!emit_dividers && idx == 0 && single_preview_is_part_intro);
         let mut prelude = continued_headings;
         if tracks_parts && marked_part != Some(part) {
             let value = part.map_or_else(
@@ -1155,7 +1198,7 @@ pub(crate) fn generate_typst_source_with_page_offset(
             let _ = writeln!(prelude, "#metadata({value}) <{PART_TITLE_LABEL}>");
             marked_part = Some(part);
         }
-        if is_self_container {
+        if is_part_intro {
             prelude.push_str("#metadata(true) <quire-part-intro-start>\n");
         }
         active_ancestors = ancestors;
@@ -1184,7 +1227,7 @@ pub(crate) fn generate_typst_source_with_page_offset(
             emitted_any_body,
             idx > 0 && !just_emitted_divider,
             prev_ended_with_plate,
-            is_self_container,
+            is_part_intro,
             is_slice_continuation,
             starts_numbering_at,
             l,
@@ -1195,7 +1238,7 @@ pub(crate) fn generate_typst_source_with_page_offset(
             opener,
             label.as_deref(),
         );
-        if is_self_container {
+        if is_part_intro {
             out.push_str("#metadata(true) <quire-part-intro-end>\n");
         }
         emitted_any_body = true;

@@ -570,6 +570,15 @@ pub struct ChapterPreview {
     /// preview budgets (not merely because earlier blocks were skipped).
     #[serde(skip)]
     pub(crate) slice_clipped_tail: bool,
+    /// `true` when any block in the preview slice was lossily truncated or dropped to fit preview
+    /// budgets. Proof exports (`PreviewSliceMode::ExactProof`) reject lossy slices.
+    #[serde(skip)]
+    pub(crate) has_lossy_clip: bool,
+    /// `true` when `slice_clipped_tail` is set and the returned window reaches the clipped final
+    /// rendered page of the slice (which may differ from the unsliced layout because omitted
+    /// following blocks were not laid out below it).
+    #[serde(skip)]
+    pub(crate) tail_clipped_in_window: bool,
     pub warnings: Vec<String>,
     /// Machine-readable counterpart to `warnings` with stable `WarningCode` tags.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -784,6 +793,15 @@ pub(crate) fn chapter_preview_book(
     }
 }
 
+/// Controls whether chapter window compilation may use estimated mid-chapter slicing and lossy
+/// block truncation (fast interactive browsing) or must preserve exact physical pagination from
+/// block 0 with lossless printable blocks (Test Print PDF proofs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreviewSliceMode {
+    Interactive,
+    ExactProof,
+}
+
 /// Cached compiled chapter preview document for instant spread paging without recompiling Typst.
 pub(crate) struct CachedChapterPreviewDoc {
     pub(crate) state_version: u64,
@@ -801,6 +819,8 @@ pub(crate) struct CachedChapterPreviewDoc {
     pub(crate) was_truncated: bool,
     /// `true` when blocks after this slice were omitted or clipped to stay within preview budgets.
     pub(crate) slice_clipped_tail: bool,
+    /// `true` when a block inside this slice was lossily truncated to stay within preview budgets.
+    pub(crate) has_lossy_clip: bool,
     pub(crate) stable_total_est: Option<usize>,
     pub(crate) total_chapter_pages: usize,
     pub(crate) document: PagedDocument,
@@ -811,6 +831,7 @@ pub(crate) struct CachedChapterPreviewDoc {
 }
 
 impl CachedChapterPreviewDoc {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn covers(
         &self,
         state_version: u64,
@@ -819,11 +840,17 @@ impl CachedChapterPreviewDoc {
         node_id: NodeId,
         page_offset: usize,
         max_pages: usize,
+        slice_mode: PreviewSliceMode,
     ) -> bool {
         if self.state_version != state_version
             || self.font_rev != font_rev
             || self.volume_id != volume_id
             || self.node_id != node_id
+        {
+            return false;
+        }
+        if slice_mode == PreviewSliceMode::ExactProof
+            && (self.slice_start_idx > 0 || self.has_lossy_clip)
         {
             return false;
         }
@@ -837,13 +864,13 @@ impl CachedChapterPreviewDoc {
         let slice_end = self
             .approx_page_base
             .saturating_add(self.document.pages().len());
-        let target_end = page_offset
-            .saturating_add(max_pages.clamp(1, 32))
-            .min(self.total_chapter_pages);
+        let requested_end = page_offset.saturating_add(max_pages.clamp(1, 32));
         if !self.slice_clipped_tail {
             page_offset < slice_end
+        } else if slice_mode == PreviewSliceMode::ExactProof {
+            requested_end < slice_end
         } else {
-            target_end <= slice_end
+            requested_end <= slice_end
         }
     }
 
@@ -959,6 +986,9 @@ impl CachedChapterPreviewDoc {
             pdf_bytes,
             edge_art_pages,
             slice_clipped_tail: self.slice_clipped_tail,
+            has_lossy_clip: self.has_lossy_clip,
+            tail_clipped_in_window: self.slice_clipped_tail
+                && local_offset.saturating_add(rendered_pages) >= slice_pages,
             warnings,
             structured_warnings,
         })
@@ -999,6 +1029,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         None,
         0,
         0,
+        PreviewSliceMode::Interactive,
     )
 }
 
@@ -1021,6 +1052,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
     doc_cache: Option<&mut Option<CachedChapterPreviewDoc>>,
     state_version: u64,
     font_rev: u64,
+    slice_mode: PreviewSliceMode,
 ) -> Result<ChapterPreview, TypesetError> {
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
@@ -1035,6 +1067,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
             node.id,
             page_offset,
             max_pages,
+            slice_mode,
         )
     {
         return cached.render_window(fonts, max_pages, page_offset, format);
@@ -1065,6 +1098,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
         sliced_node_owned,
         was_truncated,
         slice_clipped_tail,
+        has_lossy_clip,
         slice_start_idx,
         approx_page_base,
         stable_total_est,
@@ -1080,18 +1114,27 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
             .max(preview_book.layout.font_size_pt)
             .max(4.0);
         let lines_per_page = (body_h_pt / line_step).max(1.0);
-        let (start_idx, page_base) = compute_preview_slice_origin(
-            &node.blocks,
-            &preview_book.layout,
-            page_offset,
-            lines_per_page,
-        );
+        let exact_proof = slice_mode == PreviewSliceMode::ExactProof;
+        let (start_idx, page_base) = if exact_proof {
+            (0, 0)
+        } else {
+            compute_preview_slice_origin(
+                &node.blocks,
+                &preview_book.layout,
+                page_offset,
+                lines_per_page,
+            )
+        };
         let window_pages = end_target.saturating_sub(page_base);
         let window_line_budget = (window_pages as f64 + 6.0) * lines_per_page;
-        let window_char_budget = window_pages
-            .saturating_add(6)
-            .saturating_mul(4_000)
-            .clamp(16_000, MAX_PREVIEW_CHARS);
+        let window_char_budget = if exact_proof {
+            MAX_PREVIEW_CHARS
+        } else {
+            window_pages
+                .saturating_add(6)
+                .saturating_mul(4_000)
+                .clamp(16_000, MAX_PREVIEW_CHARS)
+        };
 
         let mut kept_blocks = Vec::new();
         let mut acc_lines = 0.0f64;
@@ -1101,6 +1144,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
         let mut clipped_block = false;
         for blk in &node.blocks[start_idx..] {
             let blk_chars = block_text_bytes(blk);
+            let blk_words = blk.word_count();
             let blk_table_cells = crate::structure::count_block_table_cells(blk);
             if !kept_blocks.is_empty()
                 && (kept_blocks.len() >= MAX_PREVIEW_BLOCKS
@@ -1110,37 +1154,43 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
                 break;
             }
             let exceeds_chars = acc_chars.saturating_add(blk_chars) > window_char_budget;
+            let exceeds_words = acc_words.saturating_add(blk_words) > MAX_PREVIEW_WORDS;
             let exceeds_cells =
                 acc_table_cells.saturating_add(blk_table_cells) > MAX_PREVIEW_TABLE_CELLS;
-            if exceeds_chars || exceeds_cells {
-                let remaining_chars = window_char_budget.saturating_sub(acc_chars);
-                let remaining_words = MAX_PREVIEW_WORDS.saturating_sub(acc_words);
-                if kept_blocks.is_empty()
-                    || (acc_lines < window_line_budget
-                        && remaining_chars >= 1_024
-                        && remaining_words > 0)
-                {
-                    let byte_limit = if kept_blocks.is_empty() {
-                        remaining_chars.max(4_096)
-                    } else {
-                        remaining_chars
-                    };
-                    kept_blocks.push(truncate_block_for_preview(
-                        blk,
-                        byte_limit,
-                        remaining_words.max(1),
-                    ));
-                    clipped_block = true;
+            if exceeds_chars || exceeds_words || exceeds_cells {
+                if !exact_proof {
+                    let mut rem_chars = window_char_budget.saturating_sub(acc_chars);
+                    let mut rem_words = MAX_PREVIEW_WORDS.saturating_sub(acc_words);
+                    let mut rem_cells = MAX_PREVIEW_TABLE_CELLS.saturating_sub(acc_table_cells);
+                    if kept_blocks.is_empty() {
+                        rem_chars = rem_chars.clamp(4_096, MAX_PREVIEW_CHARS);
+                        rem_words = rem_words.max(1);
+                    }
+                    if (kept_blocks.is_empty()
+                        || (acc_lines < window_line_budget && rem_chars >= 1_024))
+                        && rem_words > 0
+                        && let Some(truncated_blk) = truncate_block_for_preview(
+                            blk,
+                            &mut rem_chars,
+                            &mut rem_words,
+                            &mut rem_cells,
+                        )
+                    {
+                        kept_blocks.push(truncated_blk);
+                        clipped_block = true;
+                    }
                 }
                 break;
             }
             acc_lines += crate::structure::estimate_block_lines(blk, &preview_book.layout);
-            acc_words = acc_words.saturating_add(blk.word_count());
+            acc_words = acc_words.saturating_add(blk_words);
             acc_chars = acc_chars.saturating_add(blk_chars);
             acc_table_cells = acc_table_cells.saturating_add(blk_table_cells);
             kept_blocks.push(blk.clone());
         }
         let clipped_tail = clipped_block || start_idx + kept_blocks.len() < node.blocks.len();
+        let lossy_clip =
+            clipped_block || (exact_proof && kept_blocks.is_empty() && !node.blocks.is_empty());
         let truncated = start_idx > 0 || clipped_tail;
         let stable_est = truncated.then(|| (est_full_pages.ceil() as usize).max(1));
         (
@@ -1153,12 +1203,13 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
             }),
             truncated,
             clipped_tail,
+            lossy_clip,
             start_idx,
             page_base,
             stable_est,
         )
     } else {
-        (None, false, false, 0, 0, None)
+        (None, false, false, false, 0, 0, None)
     };
     let effective_node = sliced_node_owned.as_ref().unwrap_or(node);
     // Remap `keep_with_next_blocks` and per-occurrence image caption overrides into the sliced
@@ -1288,6 +1339,9 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
     } else {
         approx_page_base.saturating_add(1)
     };
+    let can_cache = !(slice_mode == PreviewSliceMode::ExactProof
+        && effective_node.blocks.is_empty()
+        && !node.blocks.is_empty());
     let cached_doc = CachedChapterPreviewDoc {
         state_version,
         font_rev,
@@ -1300,6 +1354,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
         reusable_start_page,
         was_truncated,
         slice_clipped_tail,
+        has_lossy_clip,
         stable_total_est,
         total_chapter_pages,
         document,
@@ -1309,7 +1364,8 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
         image_pages,
     };
     let res = cached_doc.render_window(fonts, max_pages, page_offset, format);
-    if memory_profile != MemoryProfile::LowMemory
+    if can_cache
+        && memory_profile != MemoryProfile::LowMemory
         && let Some(slot) = doc_cache
     {
         *slot = Some(cached_doc);
@@ -1852,6 +1908,8 @@ fn render_named_preview(
         pdf_bytes,
         edge_art_pages,
         slice_clipped_tail: false,
+        has_lossy_clip: false,
+        tail_clipped_in_window: false,
         warnings,
         structured_warnings,
     })
@@ -2214,14 +2272,15 @@ fn block_text_bytes(block: &crate::model::Block) -> usize {
     }
 }
 
-/// Chooses `(slice_start_idx, approx_page_base)` for a bounded mid-chapter preview slice.
+/// Chooses `(slice_start_idx, approx_page_base)` for a bounded mid-chapter interactive preview.
 ///
 /// Guarantees:
 /// - `approx_page_base.is_multiple_of(2)` so Typst physical recto/verso parity (`inside`/`outside`
 ///   margins and `calc.even(here().page())`) matches the unsliced chapter.
 /// - `(approx_page_base == 0) == (slice_start_idx == 0)` so a shifted slice never advertises page 0.
 /// - When `slice_start_idx > 0`, `approx_page_base <= page_offset.saturating_sub(2)` and
-///   `(skipped_lines / lines_per_page).round() as usize == approx_page_base`.
+///   `skipped_lines / lines_per_page` is within `0.25` pages of `approx_page_base` (never admitting
+///   exact 0.5-page ties).
 fn compute_preview_slice_origin(
     blocks: &[crate::model::Block],
     layout: &LayoutSpec,
@@ -2249,11 +2308,13 @@ fn compute_preview_slice_origin(
         start_idx = i + 1;
     }
 
-    let rounded_pages = |lines: f64| -> usize { (lines / lines_per_page).round() as usize };
+    // Round up only when skipped lines are within 0.25 pages of an integer page boundary so an
+    // exact 0.5-page tie (e.g. 1.5 pages) never rounds up to 2.
+    let est_pages = |lines: f64| -> usize { ((lines / lines_per_page) + 0.25).floor() as usize };
     let mut page_base = if start_idx == 0 {
         0
     } else {
-        rounded_pages(skipped_lines)
+        est_pages(skipped_lines)
     };
     while start_idx > 0 && (page_base == 0 || !page_base.is_multiple_of(2)) {
         let target_even = page_base & !1;
@@ -2270,43 +2331,248 @@ fn compute_preview_slice_origin(
         page_base = if start_idx == 0 {
             0
         } else {
-            rounded_pages(skipped_lines)
+            est_pages(skipped_lines)
         };
     }
     (start_idx, page_base)
 }
 
-fn truncate_block_for_preview(
-    block: &crate::model::Block,
-    max_bytes: usize,
-    max_words: usize,
-) -> crate::model::Block {
-    let raw = block.plain_text();
-    let byte_end = raw
-        .char_indices()
-        .take_while(|(idx, ch)| idx + ch.len_utf8() <= max_bytes)
-        .map(|(idx, ch)| idx + ch.len_utf8())
-        .last()
-        .unwrap_or(0);
-    let prefix = &raw[..byte_end];
-    let mut words = 0usize;
-    let mut in_word = false;
-    let mut end = prefix.len();
-    for (idx, ch) in prefix.char_indices() {
-        if ch.is_whitespace() {
-            in_word = false;
-        } else if !in_word {
-            words += 1;
-            if words > max_words {
-                end = idx;
-                break;
+fn truncate_str_by_budget(s: &str, rem_bytes: &mut usize, rem_words: &mut usize) -> String {
+    use crate::model::work::ScriptWordCounter;
+    if s.is_empty() || *rem_bytes == 0 {
+        return String::new();
+    }
+    let mut counter = ScriptWordCounter::default();
+    let mut end = 0usize;
+    let mut used_bytes = 0usize;
+    for (idx, ch) in s.char_indices() {
+        let ch_len = ch.len_utf8();
+        if used_bytes.saturating_add(ch_len) > *rem_bytes {
+            break;
+        }
+        let mut next = counter;
+        next.push(&s[idx..idx + ch_len]);
+        if next.finish() > *rem_words {
+            break;
+        }
+        counter = next;
+        used_bytes += ch_len;
+        end = idx + ch_len;
+    }
+    let used_words = counter.finish();
+    *rem_bytes = rem_bytes.saturating_sub(used_bytes);
+    *rem_words = rem_words.saturating_sub(used_words);
+    s[..end].to_string()
+}
+
+fn truncate_inlines_for_preview(
+    inlines: &[crate::model::Inline],
+    rem_bytes: &mut usize,
+    rem_words: &mut usize,
+) -> Vec<crate::model::Inline> {
+    use crate::model::Inline;
+    let mut out = Vec::new();
+    for inline in inlines {
+        if *rem_bytes == 0 || *rem_words == 0 {
+            break;
+        }
+        match inline {
+            Inline::Text(s) => {
+                let kept = truncate_str_by_budget(s, rem_bytes, rem_words);
+                let hit_limit = kept.len() < s.len();
+                if !kept.is_empty() {
+                    out.push(Inline::Text(kept));
+                }
+                if hit_limit {
+                    break;
+                }
             }
-            in_word = true;
+            Inline::Superscript(s) => {
+                let kept = truncate_str_by_budget(s, rem_bytes, rem_words);
+                let hit_limit = kept.len() < s.len();
+                if !kept.is_empty() {
+                    out.push(Inline::Superscript(kept));
+                }
+                if hit_limit {
+                    break;
+                }
+            }
+            Inline::Subscript(s) => {
+                let kept = truncate_str_by_budget(s, rem_bytes, rem_words);
+                let hit_limit = kept.len() < s.len();
+                if !kept.is_empty() {
+                    out.push(Inline::Subscript(kept));
+                }
+                if hit_limit {
+                    break;
+                }
+            }
+            Inline::Emphasis(children) => {
+                let kept = truncate_inlines_for_preview(children, rem_bytes, rem_words);
+                if !kept.is_empty() {
+                    out.push(Inline::Emphasis(kept));
+                }
+            }
+            Inline::Strong(children) => {
+                let kept = truncate_inlines_for_preview(children, rem_bytes, rem_words);
+                if !kept.is_empty() {
+                    out.push(Inline::Strong(kept));
+                }
+            }
+            Inline::Footnote(children) => {
+                if *rem_words < 2 || *rem_bytes < 3 {
+                    break;
+                }
+                *rem_bytes = rem_bytes.saturating_sub(3);
+                *rem_words = rem_words.saturating_sub(1);
+                let kept = truncate_inlines_for_preview(children, rem_bytes, rem_words);
+                if !kept.is_empty() {
+                    out.push(Inline::Footnote(kept));
+                }
+            }
+            Inline::Ruby { base, annotation } => {
+                let base_words = crate::model::work::count_script_words(base);
+                let needed_bytes = base.len().saturating_add(annotation.len());
+                if needed_bytes <= *rem_bytes && base_words <= *rem_words {
+                    *rem_bytes -= needed_bytes;
+                    *rem_words -= base_words;
+                    out.push(Inline::Ruby {
+                        base: base.clone(),
+                        annotation: annotation.clone(),
+                    });
+                } else {
+                    break;
+                }
+            }
+            Inline::LineBreak => {
+                *rem_bytes = rem_bytes.saturating_sub(1);
+                out.push(Inline::LineBreak);
+            }
         }
     }
-    crate::model::Block::paragraph(vec![crate::model::Inline::Text(
-        prefix[..end].trim_end().to_string(),
-    )])
+    out
+}
+
+/// Recursively truncates an oversized block for interactive preview while preserving structured
+/// semantics (quotes, lists, tables, hidden/visible images, inline styles) and enforcing Quire's
+/// canonical script-aware word and table-cell ceilings. Never synthesizes `[Image: ...]` text.
+fn truncate_block_for_preview(
+    block: &crate::model::Block,
+    rem_bytes: &mut usize,
+    rem_words: &mut usize,
+    rem_cells: &mut usize,
+) -> Option<crate::model::Block> {
+    use crate::model::Block;
+    match block {
+        Block::Paragraph { content, align } => {
+            let kept = truncate_inlines_for_preview(content, rem_bytes, rem_words);
+            (!kept.is_empty()).then_some(Block::Paragraph {
+                content: kept,
+                align: *align,
+            })
+        }
+        Block::Heading {
+            level,
+            content,
+            align,
+        } => {
+            let kept = truncate_inlines_for_preview(content, rem_bytes, rem_words);
+            (!kept.is_empty()).then_some(Block::Heading {
+                level: *level,
+                content: kept,
+                align: *align,
+            })
+        }
+        Block::Preformatted { content, language } => {
+            let kept = truncate_inlines_for_preview(content, rem_bytes, rem_words);
+            (!kept.is_empty()).then_some(Block::Preformatted {
+                content: kept,
+                language: language.clone(),
+            })
+        }
+        Block::SceneBreak => Some(Block::SceneBreak),
+        Block::Image {
+            asset_id,
+            alt,
+            caption,
+        } => {
+            let kept_caption = caption
+                .as_deref()
+                .map(|cap| truncate_str_by_budget(cap, rem_bytes, rem_words));
+            Some(Block::Image {
+                asset_id: asset_id.clone(),
+                alt: alt.clone(),
+                caption: kept_caption.filter(|c| !c.is_empty()),
+            })
+        }
+        Block::BlockQuote(children) => {
+            let mut kept = Vec::new();
+            for child in children {
+                if *rem_bytes == 0 || *rem_words == 0 {
+                    break;
+                }
+                if let Some(sub) =
+                    truncate_block_for_preview(child, rem_bytes, rem_words, rem_cells)
+                {
+                    kept.push(sub);
+                }
+            }
+            (!kept.is_empty()).then_some(Block::BlockQuote(kept))
+        }
+        Block::List {
+            ordered,
+            items,
+            start,
+            list_style,
+        } => {
+            let mut kept = Vec::new();
+            for item in items {
+                if *rem_bytes == 0 || *rem_words == 0 {
+                    break;
+                }
+                let sub = truncate_inlines_for_preview(item, rem_bytes, rem_words);
+                if !sub.is_empty() {
+                    kept.push(sub);
+                }
+            }
+            (!kept.is_empty()).then_some(Block::List {
+                ordered: *ordered,
+                items: kept,
+                start: *start,
+                list_style: *list_style,
+            })
+        }
+        Block::Table { headers, rows } => {
+            if headers.len() > *rem_cells {
+                return None;
+            }
+            *rem_cells -= headers.len();
+            let kept_headers: Vec<Vec<crate::model::Inline>> = headers
+                .iter()
+                .map(|cell| truncate_inlines_for_preview(cell, rem_bytes, rem_words))
+                .collect();
+            let mut kept_rows = Vec::new();
+            for row in rows {
+                if row.len() > *rem_cells || *rem_bytes == 0 || *rem_words == 0 {
+                    break;
+                }
+                *rem_cells -= row.len();
+                kept_rows.push(
+                    row.iter()
+                        .map(|cell| truncate_inlines_for_preview(cell, rem_bytes, rem_words))
+                        .collect(),
+                );
+            }
+            if kept_headers.is_empty() && kept_rows.is_empty() {
+                None
+            } else {
+                Some(Block::Table {
+                    headers: kept_headers,
+                    rows: kept_rows,
+                })
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4374,6 +4640,7 @@ mod tests {
                 Some(&mut cold_cache),
                 1,
                 1,
+                PreviewSliceMode::Interactive,
             )
             .expect("cold sliced preview");
             let cold_doc = cold_cache.as_ref().expect("cold doc cached");
@@ -4411,6 +4678,7 @@ mod tests {
                 Some(&mut warm_cache),
                 1,
                 1,
+                PreviewSliceMode::Interactive,
             )
             .expect("warm opening preview");
             let warm_doc = warm_cache.as_ref().expect("warm doc cached");
@@ -4484,236 +4752,80 @@ mod tests {
                         .map(|b| crate::structure::estimate_block_lines(b, &layout))
                         .sum();
                     assert_eq!(
-                        (skipped / lines_per_page).round() as usize,
+                        ((skipped / lines_per_page) + 0.25).floor() as usize,
                         page_base,
                         "offset={offset}: skipped_lines={skipped} drifted from page_base={page_base}"
+                    );
+                    assert!(
+                        ((skipped / lines_per_page) - page_base as f64).abs() <= 0.25 + 1e-6,
+                        "offset={offset}: strict <0.5 page tie bound violated ({skipped}/{lines_per_page} vs {page_base})"
                     );
                 }
             }
         }
     }
 
-    fn extract_pdf_text_bytes(pdf: &[u8]) -> String {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-        let mut child = Command::new("pdftotext")
-            .args(["-layout", "-", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("pdftotext must be installed");
-        child
-            .stdin
-            .as_mut()
-            .expect("stdin")
-            .write_all(pdf)
-            .expect("write pdf");
-        let output = child.wait_with_output().expect("wait pdftotext");
-        assert!(
-            output.status.success(),
-            "pdftotext failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    }
-
     #[test]
-    fn sliced_chapter_back_navigation_and_test_print_preserve_opening_and_top_outer_folios() {
-        use crate::model::{NodeKind, PageNumberPosition, PageNumberStart, Project};
-        use crate::session::QuireSession;
-        let mut work = Work::default();
-        work.metadata.title = "Back Nav Book".into();
-        work.tree = vec![LiteraryNode {
-            id: NodeId(1),
-            title: "Chapter 1".into(),
-            kind: NodeKind::Chapter,
-            blocks: (0..1_000)
-                .map(|i| Block::paragraph(vec![Inline::Text(format!("Sentinel line {i}."))]))
+    fn preview_block_truncation_preserves_structure_and_enforces_canonical_cjk_word_ceiling() {
+        let cjk_block = Block::paragraph(vec![Inline::Text("漢".repeat(60_000))]);
+        let mut rem_bytes = 151_995;
+        let mut rem_words = MAX_PREVIEW_WORDS - 1;
+        let mut rem_cells = MAX_PREVIEW_TABLE_CELLS;
+        let clipped =
+            truncate_block_for_preview(&cjk_block, &mut rem_bytes, &mut rem_words, &mut rem_cells)
+                .expect("clipped CJK paragraph");
+        assert!(
+            clipped.word_count() < MAX_PREVIEW_WORDS,
+            "1 + {} must stay <= MAX_PREVIEW_WORDS ({MAX_PREVIEW_WORDS})",
+            clipped.word_count()
+        );
+
+        let quote = Block::BlockQuote(vec![
+            Block::Image {
+                asset_id: AssetId("a".into()),
+                alt: "PRIVATE".into(),
+                caption: None,
+            },
+            Block::paragraph(vec![Inline::Text("word ".repeat(6_000))]),
+        ]);
+        let mut rem_b = 20_000;
+        let mut rem_w = 5_000;
+        let mut rem_c = 100;
+        let clipped_quote = truncate_block_for_preview(&quote, &mut rem_b, &mut rem_w, &mut rem_c)
+            .expect("clipped quote");
+        match &clipped_quote {
+            Block::BlockQuote(children) => {
+                assert!(matches!(
+                    &children[0],
+                    Block::Image { asset_id, alt, .. } if asset_id.0 == "a" && alt == "PRIVATE"
+                ));
+                assert!(matches!(&children[1], Block::Paragraph { .. }));
+            }
+            other => panic!("expected preserved BlockQuote, got {other:?}"),
+        }
+        assert!(clipped_quote.word_count() <= 5_000);
+
+        let table = Block::Table {
+            headers: vec![
+                vec![Inline::Text("Col A".into())],
+                vec![Inline::Text("Col B".into())],
+            ],
+            rows: (0..100)
+                .map(|i| {
+                    vec![
+                        vec![Inline::Text(format!("R{i}"))],
+                        vec![Inline::Text("V".into())],
+                    ]
+                })
                 .collect(),
-            children: Vec::new(),
-        }];
-        let mut project = Project::from_work(work);
-        {
-            let l = &mut project.volumes[0].layout;
-            l.include_title_page = false;
-            l.include_end_page = false;
-            l.trim_height_mm = 210.0;
-            l.margin_top_mm = 16.0;
-            l.margin_bottom_mm = 18.0;
-            l.font_size_pt = 10.0;
-            l.leading_pt = 13.5;
-            l.running_headers = true;
-            l.page_number_position = PageNumberPosition::TopOuter;
-            l.page_number_start = PageNumberStart::FirstChapter;
-            l.page_number_first = 241;
-        }
-        let archive = crate::archive::export_project_archive(&project).unwrap();
-        let mut session = QuireSession::new();
-        session.load_project_archive(&archive).unwrap();
-        session.add_font_bytes(load_bundled_test_font("LiberationSerif-Regular.ttf"));
-
-        // 1. Prime cache at offset 5 (page 6), then navigate backward to page 1 Test Print.
-        let p6 = session
-            .preview_chapter_window(1, Some(NodeId(1)), 1, 5, false, PreviewFormat::Svg)
-            .expect("page 6 preview");
-        assert_eq!(p6.page_offset, 5);
-        assert_eq!(p6.rendered_pages, 1);
-
-        let pdf_p1 = session
-            .export_test_print_pdf(1, Some(NodeId(1)), 1, false)
-            .expect("page 1 test print after offset 5");
-        let p1_text = extract_pdf_text_bytes(&pdf_p1);
-        assert!(
-            p1_text.contains("Sentinel line 0."),
-            "page 1 proof after offset 5 must contain opening paragraph, got: {p1_text}"
-        );
-        assert!(
-            p1_text.contains("241"),
-            "page 1 proof must carry folio 241, got: {p1_text}"
-        );
-        // Page 1 is a chapter opener, so TopOuter folio 241 moves to the bottom (after body text).
-        assert!(
-            p1_text.rfind("241").unwrap() > p1_text.find("Sentinel line 0.").unwrap(),
-            "opener page 1 must place TopOuter folio 241 in footer, got:\n{p1_text}"
-        );
-
-        // 2. Prime cache at offset 7 (page 8), then navigate backward to page 3 (offset 2):
-        // must NOT hit a shifted synthetic chapter opener or move TopOuter folio to the footer.
-        let p8 = session
-            .preview_chapter_window(1, Some(NodeId(1)), 1, 7, false, PreviewFormat::Svg)
-            .expect("page 8 preview");
-        assert_eq!(p8.page_offset, 7);
-        let p3 = session
-            .preview_chapter_window(1, Some(NodeId(1)), 1, 2, false, PreviewFormat::Svg)
-            .expect("page 3 preview after offset 7");
-        assert_eq!(p3.page_offset, 2);
-        let p3_svg = &p3.svgs[0];
-        assert!(
-            !p3_svg.contains("Sentinel line 0."),
-            "page 3 must not contain page 1 opening paragraph"
-        );
-        let pdf_p3 = session
-            .export_test_print_pdf(1, Some(NodeId(1)), 3, false)
-            .expect("page 3 test print");
-        let p3_text = extract_pdf_text_bytes(&pdf_p3);
-        assert!(
-            p3_text.contains("243"),
-            "page 3 proof must carry folio 243, got: {p3_text}"
-        );
-        // Page 3 is an interior recto page, so TopOuter folio 243 prints in the top header
-        // (before body prose) alongside the running head, never as a synthetic chapter opener.
-        let p3_first_sentinel = p3_text
-            .find("Sentinel line")
-            .expect("page 3 body prose must be present");
-        let p3_folio_pos = p3_text.find("243").expect("folio 243");
-        assert!(
-            p3_folio_pos < p3_first_sentinel,
-            "interior page 3 must place TopOuter folio 243 in top header, got:\n{p3_text}"
-        );
-        assert!(
-            p3_text.contains("Chapter 1") && p3_text.find("Chapter 1").unwrap() < p3_first_sentinel,
-            "interior page 3 must print Chapter 1 running head above body, got:\n{p3_text}"
-        );
-
-        // 3. Cold shifted slice at page 6 (offset 5) also renders TopOuter folio 246 in the top
-        // header (no synthetic chapter opener).
-        let pdf_p6 = session
-            .export_test_print_pdf(1, Some(NodeId(1)), 6, false)
-            .expect("page 6 test print");
-        let p6_text = extract_pdf_text_bytes(&pdf_p6);
-        let p6_first_sentinel = p6_text
-            .find("Sentinel line")
-            .expect("page 6 body prose must be present");
-        assert!(
-            p6_text.find("246").expect("folio 246") < p6_first_sentinel,
-            "shifted page 6 must place TopOuter folio 246 in top header, got:\n{p6_text}"
-        );
-    }
-
-    #[test]
-    fn test_print_covers_oversized_second_block_and_rejects_unrenderable_pages() {
-        use crate::error::SessionError;
-        use crate::model::{NodeKind, PageNumberPosition, PageNumberStart, Project};
-        use crate::session::QuireSession;
-        let mut blocks: Vec<Block> = (0..1_000)
-            .map(|i| Block::paragraph(vec![Inline::Text(format!("Short line {i}."))]))
-            .collect();
-        blocks[1] = Block::paragraph(vec![Inline::Text("Book ".repeat(10_000))]);
-        let mut work = Work::default();
-        work.metadata.title = "Oversized Block".into();
-        work.tree = vec![LiteraryNode {
-            id: NodeId(1),
-            title: "Chapter 1".into(),
-            kind: NodeKind::Chapter,
-            blocks,
-            children: Vec::new(),
-        }];
-        let mut project = Project::from_work(work);
-        {
-            let l = &mut project.volumes[0].layout;
-            l.include_title_page = false;
-            l.include_end_page = false;
-            l.trim_height_mm = 210.0;
-            l.margin_top_mm = 16.0;
-            l.margin_bottom_mm = 18.0;
-            l.font_size_pt = 10.0;
-            l.leading_pt = 13.5;
-            l.page_number_position = PageNumberPosition::BottomCenter;
-            l.page_number_start = PageNumberStart::FirstChapter;
-            l.page_number_first = 241;
-        }
-        let archive = crate::archive::export_project_archive(&project).unwrap();
-        let mut session = QuireSession::new();
-        session.load_project_archive(&archive).unwrap();
-        session.add_font_bytes(load_bundled_test_font("LiberationSerif-Regular.ttf"));
-
-        // Cold page-4 single-page test print must render real page 4 (folio 244), never page 1.
-        let pdf_p4 = session
-            .export_test_print_pdf(1, Some(NodeId(1)), 4, false)
-            .expect("cold page 4 test print with oversized second block");
-        let p4_text = extract_pdf_text_bytes(&pdf_p4);
-        assert!(
-            p4_text.contains("244") && !p4_text.contains("Short line 0."),
-            "page 4 proof must carry folio 244 and body prose, got: {p4_text}"
-        );
-
-        // Imposed Folio sheet covering page 4 (pages 1..=4) must also succeed cleanly.
-        let pdf_sheet = session
-            .export_test_print_pdf(1, Some(NodeId(1)), 4, true)
-            .expect("imposed sheet covering page 4");
-        let sheet_text = extract_pdf_text_bytes(&pdf_sheet);
-        assert!(
-            sheet_text.contains("244") && sheet_text.contains("Short line 0."),
-            "imposed sheet must include pages 1 and 4, got: {sheet_text}"
-        );
-
-        // Requesting a far-away page inside one huge single-block chapter beyond MAX_PREVIEW_CHARS
-        // must fail explicitly rather than silently exporting an earlier page.
-        let mut giant_work = Work::default();
-        giant_work.metadata.title = "Single Giant Block".into();
-        giant_work.tree = vec![LiteraryNode {
-            id: NodeId(1),
-            title: "Chapter 1".into(),
-            kind: NodeKind::Chapter,
-            blocks: vec![Block::paragraph(vec![Inline::Text(
-                "Monumental ".repeat(40_000),
-            )])],
-            children: Vec::new(),
-        }];
-        let mut giant_project = Project::from_work(giant_work);
-        giant_project.volumes[0].layout.include_title_page = false;
-        giant_project.volumes[0].layout.include_end_page = false;
-        let giant_archive = crate::archive::export_project_archive(&giant_project).unwrap();
-        let mut giant_session = QuireSession::new();
-        giant_session.load_project_archive(&giant_archive).unwrap();
-        giant_session.add_font_bytes(load_bundled_test_font("LiberationSerif-Regular.ttf"));
-        let err = giant_session
-            .export_test_print_pdf(1, Some(NodeId(1)), 120, false)
-            .expect_err("unrenderable page inside clipped single block must return InvalidInput");
-        assert!(
-            matches!(err, SessionError::InvalidInput(_)),
-            "expected InvalidInput, got: {err:?}"
-        );
+        };
+        let mut rem_tb = 50_000;
+        let mut rem_tw = 10_000;
+        let mut rem_tc = 10;
+        let clipped_table =
+            truncate_block_for_preview(&table, &mut rem_tb, &mut rem_tw, &mut rem_tc)
+                .expect("clipped table");
+        assert!(matches!(clipped_table, Block::Table { .. }));
+        assert!(crate::structure::count_block_table_cells(&clipped_table) <= 10);
     }
 }
