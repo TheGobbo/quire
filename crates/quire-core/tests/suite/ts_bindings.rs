@@ -34,7 +34,7 @@ use quire_core::export::{
     ExportScope, InspectPresetArgs, ManuscriptExportReport, PresetAccentTargets, PresetApplied,
     PresetAssetRef, PresetDirectionSpec, PresetDropCapSpec, PresetExported, PresetImpositionSpec,
     PresetInspection, PresetKeptSettings, PresetLayoutSpec, PresetPageArtworkFraming,
-    PresetPageOrnament, PresetTocConfig,
+    PresetPageNumberStart, PresetPageOrnament, PresetTocConfig,
 };
 use quire_core::images::{
     AssetBatchApplyReport, AssetBatchDpi, AssetBatchFileRange, AssetBatchRow, AssetBatchRowStatus,
@@ -63,10 +63,10 @@ use quire_core::model::{
     ImpositionBounds, Inline, IntBound, LayoutBounds, LayoutSpec, MarginAnchor, NodeId, NodeKind,
     NudgeBounds, NumericBound, OpeningLeadIn, OpeningLeadInStyle, PageArtworkBounds,
     PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch, PageDesignBounds, PageDirection,
-    PageNumberPosition, PageOrnamentBounds, PageOrnamentPatch, PageOrnamentSpec, PageSizeMode,
-    PdfSourceInfo, PlainInlineSpan, PlainSpanKind, ProjectCapabilities, RunningHeadRecto,
-    SourceFormat, SourceKind, SourceWritingMode, TextAlign, TextCase, TextDirection, TocConfig,
-    TocStyle, TrimPreset,
+    PageNumberPosition, PageNumberStart, PageOrnamentBounds, PageOrnamentPatch, PageOrnamentSpec,
+    PageSizeMode, PdfSourceInfo, PlainInlineSpan, PlainSpanKind, ProjectCapabilities,
+    RunningHeadRecto, SourceFormat, SourceKind, SourceWritingMode, TextAlign, TextCase,
+    TextDirection, TocConfig, TocStyle, TrimPreset,
 };
 use quire_core::session::{
     ApplyReplaceManuscriptArgs, ChapterOverridePatch, ChromeAssetAction, ChromeAssetMigrationItem,
@@ -154,6 +154,7 @@ fn render_core_ts() -> String {
     export_decl::<ChapterHeadingStyle>(&cfg, &mut out);
     export_decl::<ChapterHeadingOrnamentPosition>(&cfg, &mut out);
     export_decl::<PageNumberPosition>(&cfg, &mut out);
+    export_decl::<PageNumberStart>(&cfg, &mut out);
     export_decl::<TextCase>(&cfg, &mut out);
     export_decl::<AccentTargets>(&cfg, &mut out);
     export_decl::<AccentTargetsPatch>(&cfg, &mut out);
@@ -332,6 +333,7 @@ fn render_core_ts() -> String {
     export_decl::<PresetAccentTargets>(&cfg, &mut out);
     export_decl::<PresetPageArtworkFraming>(&cfg, &mut out);
     export_decl::<PresetPageOrnament>(&cfg, &mut out);
+    export_decl::<PresetPageNumberStart>(&cfg, &mut out);
     export_decl::<PresetDropCapSpec>(&cfg, &mut out);
     export_decl::<PresetLayoutSpec>(&cfg, &mut out);
     export_decl::<PresetImpositionSpec>(&cfg, &mut out);

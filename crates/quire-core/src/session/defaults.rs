@@ -225,6 +225,12 @@ reset_table! {
         running_headers: d.book.layout.running_headers => d.vol.layout.running_headers,
         page_number_position: d.book.layout.page_number_position
             => d.vol.layout.page_number_position,
+        page_number_size_pt: d.book.layout.page_number_size_pt
+            => d.vol.layout.page_number_size_pt,
+        page_number_start: d.book.layout.page_number_start
+            => d.vol.layout.page_number_start,
+        page_number_first: d.book.layout.page_number_first
+            => d.vol.layout.page_number_first,
         running_head_size_pt: d.book.layout.running_head_size_pt
             => d.vol.layout.running_head_size_pt,
         running_head_case: d.book.layout.running_head_case => d.vol.layout.running_head_case,

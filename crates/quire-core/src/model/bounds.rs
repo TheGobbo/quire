@@ -92,6 +92,14 @@ pub const RUNNING_HEAD_SIZE_MIN_PT: f64 = 6.5;
 pub const RUNNING_HEAD_SIZE_MAX_PT: f64 = 12.0;
 pub const RUNNING_HEAD_SIZE_DEFAULT_PT: f64 = 8.0;
 
+pub const PAGE_NUMBER_SIZE_MIN_PT: f64 = 6.5;
+pub const PAGE_NUMBER_SIZE_MAX_PT: f64 = 12.0;
+pub const PAGE_NUMBER_SIZE_DEFAULT_PT: f64 = 8.5;
+
+pub const PAGE_NUMBER_FIRST_MIN: usize = 1;
+pub const PAGE_NUMBER_FIRST_MAX: usize = 9999;
+pub const PAGE_NUMBER_FIRST_DEFAULT: usize = 1;
+
 pub const RUNNING_HEAD_TRACKING_MIN_EM: f64 = 0.0;
 pub const RUNNING_HEAD_TRACKING_MAX_EM: f64 = 0.3;
 pub const RUNNING_HEAD_TRACKING_DEFAULT_EM: f64 = 0.0;
@@ -318,6 +326,8 @@ pub struct LayoutBounds {
     pub opening_lead_in_words: IntBound,
     pub running_head_size_pt: NumericBound,
     pub running_head_tracking_em: NumericBound,
+    pub page_number_size_pt: NumericBound,
+    pub page_number_first: IntBound,
     pub scene_break_height_mm: NumericBound,
     pub drop_cap_lines: IntBound,
     pub drop_cap_gap_mm: NumericBound,
@@ -628,6 +638,16 @@ impl ContractBounds {
                     min: RUNNING_HEAD_TRACKING_MIN_EM,
                     max: RUNNING_HEAD_TRACKING_MAX_EM,
                     default: RUNNING_HEAD_TRACKING_DEFAULT_EM,
+                },
+                page_number_size_pt: NumericBound {
+                    min: PAGE_NUMBER_SIZE_MIN_PT,
+                    max: PAGE_NUMBER_SIZE_MAX_PT,
+                    default: PAGE_NUMBER_SIZE_DEFAULT_PT,
+                },
+                page_number_first: IntBound {
+                    min: PAGE_NUMBER_FIRST_MIN,
+                    max: PAGE_NUMBER_FIRST_MAX,
+                    default: PAGE_NUMBER_FIRST_DEFAULT,
                 },
                 scene_break_height_mm: NumericBound {
                     min: SCENE_BREAK_HEIGHT_MIN_MM,

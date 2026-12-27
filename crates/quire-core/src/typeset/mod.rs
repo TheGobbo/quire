@@ -3279,12 +3279,14 @@ mod tests {
             ..Default::default()
         };
         let library = new_library();
-        for (size, position) in [
-            (8.0, PageNumberPosition::BottomCenter),
-            (11.0, PageNumberPosition::TopOuter),
+        for (size, folio_size, position) in [
+            (8.0, 8.5, PageNumberPosition::BottomCenter),
+            (11.0, 12.0, PageNumberPosition::TopOuter),
+            (11.0, 8.5, PageNumberPosition::None),
         ] {
             let mut book = Project::from_work(work.clone()).volumes.remove(0);
             book.layout.running_head_size_pt = size;
+            book.layout.page_number_size_pt = folio_size;
             book.layout.page_number_position = position;
             let (doc, _, _) = compile_document_with_library(
                 &work,
@@ -3339,15 +3341,433 @@ mod tests {
                     }
                 });
             }
-            let ctx = format!("{size} pt heads, {position:?}");
-            assert!(head.is_finite() && foot.is_finite(), "{ctx}");
+            let ctx = format!("{size} pt heads, {folio_size} pt folios, {position:?}");
+            assert!(head.is_finite(), "{ctx}");
             assert!(
                 head >= head_edge,
                 "{ctx}: head ink at {head} pt, edge {head_edge} pt"
             );
+            if position == PageNumberPosition::None {
+                assert!(
+                    !foot.is_finite(),
+                    "{ctx}: unexpected footer ink at {foot} pt"
+                );
+                assert_eq!(bottom, l.margin_bottom_mm, "{ctx}");
+            } else {
+                assert!(foot.is_finite(), "{ctx}");
+                assert!(
+                    foot <= foot_edge,
+                    "{ctx}: folio ink at {foot} pt, edge {foot_edge} pt"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn page_numbering_controls_print_honest_folios_parity_sizes_and_toc() {
+        use crate::model::{ChapterStart, NodeKind, PageNumberPosition, PageNumberStart, Project};
+        use typst::foundations::{Label, Selector, Value};
+        use typst::introspection::MetadataElem;
+        use typst::layout::{Frame, FrameItem, Transform};
+
+        let mut fonts = FontRegistry::new();
+        fonts.add_font_bytes(load_bundled_test_font("LiberationSerif-Regular.ttf"));
+        let library = new_library();
+
+        let para = "The sea mist drifted steadily across the harbour wall before sunrise. ";
+        let long_blocks =
+            |count: usize| vec![Block::paragraph(vec![Inline::Text(para.repeat(24))]); count];
+        let work = Work {
+            metadata: crate::model::WorkMetadata {
+                title: "Tide Tables".into(),
+                authors: vec!["Ada Lovelace".into()],
+                ..Default::default()
+            },
+            tree: vec![
+                LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::FrontMatter,
+                    title: "Preface".into(),
+                    blocks: long_blocks(7),
+                    children: Vec::new(),
+                },
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Chapter,
+                    title: "Prologue".into(),
+                    blocks: long_blocks(3),
+                    children: Vec::new(),
+                },
+                LiteraryNode {
+                    id: NodeId(3),
+                    kind: NodeKind::Chapter,
+                    title: "First Crossing".into(),
+                    blocks: long_blocks(7),
+                    children: Vec::new(),
+                },
+                LiteraryNode {
+                    id: NodeId(4),
+                    kind: NodeKind::Chapter,
+                    title: "Second Crossing".into(),
+                    blocks: long_blocks(3),
+                    children: Vec::new(),
+                },
+            ],
+            ..Default::default()
+        };
+
+        let collect_folios = |doc: &PagedDocument| -> Vec<(usize, String)> {
+            let label = Label::new(typst::utils::PicoStr::constant("quire-folio")).unwrap();
+            let intro = doc.introspector();
+            let mut out: Vec<(usize, String)> = intro
+                .elements()
+                .query(&Selector::Label(label))
+                .iter()
+                .filter_map(|elem| {
+                    let meta = elem.to_packed::<MetadataElem>()?;
+                    let Value::Str(num) = &meta.value else {
+                        return None;
+                    };
+                    let pos = intro.position(elem.location()?)?;
+                    Some((pos.page.get(), num.as_str().to_owned()))
+                })
+                .collect();
+            out.sort_by_key(|(pg, _)| *pg);
+            out
+        };
+
+        fn collect_text_runs(frame: &Frame, ts: Transform, out: &mut Vec<(String, f64, f64, f64)>) {
+            for (pos, item) in frame.items() {
+                let local = ts.pre_concat(Transform::translate(pos.x, pos.y));
+                match item {
+                    FrameItem::Group(g) => {
+                        collect_text_runs(&g.frame, local.pre_concat(g.transform), out);
+                    }
+                    FrameItem::Text(run) => {
+                        out.push((
+                            run.text.to_string(),
+                            local.tx.to_pt(),
+                            local.ty.to_pt(),
+                            run.size.to_pt(),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // 1. PageNumberPosition::None omits all folios & TOC page numbers while keeping headers.
+        {
+            let mut book = Project::from_work(work.clone()).volumes.remove(0);
+            book.toc.enabled = true;
+            book.layout.running_headers = true;
+            book.layout.page_number_position = PageNumberPosition::None;
+            let (doc, diag, _) = compile_document_with_library(
+                &work,
+                &book,
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                &book.imposition,
+            )
+            .expect("compile None");
             assert!(
-                foot <= foot_edge,
-                "{ctx}: folio ink at {foot} pt, edge {foot_edge} pt"
+                collect_folios(&doc).is_empty(),
+                "None must print zero folios"
+            );
+            assert!(diag.first_folio.is_none());
+            // TOC page (physical page 3) lists titles with zero page digits.
+            let mut toc_runs = Vec::new();
+            collect_text_runs(&doc.pages()[2].frame, Transform::identity(), &mut toc_runs);
+            let toc_text: String = toc_runs.iter().map(|(s, ..)| s.as_str()).collect();
+            assert!(toc_text.contains("First Crossing"), "toc: {toc_text}");
+            assert!(
+                !toc_runs
+                    .iter()
+                    .any(|(s, ..)| s.trim().chars().all(|c| c.is_ascii_digit())
+                        && !s.trim().is_empty()),
+                "TOC under PageNumberPosition::None must omit page numbers: {toc_runs:?}"
+            );
+            // Running head still prints on Preface page 2 (body page after opener).
+            let preface_start = diag
+                .chapters
+                .iter()
+                .find(|c| c.node_id == NodeId(1))
+                .unwrap()
+                .start_page;
+            let mut body_runs = Vec::new();
+            collect_text_runs(
+                &doc.pages()[preface_start].frame,
+                Transform::identity(),
+                &mut body_runs,
+            );
+            let margin_top_pt = book.layout.margin_top_mm * MM_TO_PT;
+            assert!(
+                body_runs
+                    .iter()
+                    .any(|(s, _, y, _)| *y < margin_top_pt && s.contains("Ada")),
+                "running header must still print when page numbers are None: {body_runs:?}"
+            );
+        }
+
+        // 2. FirstChapter starts printed folio 1 at Prologue (skipping Title, TOC, Preface)
+        //    across Recto, NextPage, and SamePage, while physical chapter start_page stays physical.
+        for chapter_start in [
+            ChapterStart::Recto,
+            ChapterStart::NextPage,
+            ChapterStart::SamePage,
+        ] {
+            let mut book = Project::from_work(work.clone()).volumes.remove(0);
+            book.toc.enabled = true;
+            book.layout.running_headers = true;
+            book.layout.chapter_start = chapter_start;
+            book.layout.page_number_position = PageNumberPosition::TopOuter;
+            book.layout.page_number_start = PageNumberStart::FirstChapter;
+            book.layout.page_number_first = 1;
+            book.layout.running_head_size_pt = 7.0;
+            book.layout.page_number_size_pt = 11.5;
+
+            let (doc, diag, _) = compile_document_with_library(
+                &work,
+                &book,
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                &book.imposition,
+            )
+            .expect("compile FirstChapter");
+            let preface_ch = diag
+                .chapters
+                .iter()
+                .find(|c| c.node_id == NodeId(1))
+                .unwrap();
+            let prologue_ch = diag
+                .chapters
+                .iter()
+                .find(|c| c.node_id == NodeId(2))
+                .unwrap();
+            assert!(
+                prologue_ch.start_page > preface_ch.end_page,
+                "{chapter_start:?}: anchor chapter must start on a fresh page after unnumbered Preface (preface end {}, prologue start {})",
+                preface_ch.end_page,
+                prologue_ch.start_page
+            );
+            let folios = collect_folios(&doc);
+            assert!(!folios.is_empty(), "{chapter_start:?}");
+            assert_eq!(
+                folios[0],
+                (prologue_ch.start_page, "1".to_string()),
+                "{chapter_start:?}: first printed folio must be 1 on Prologue's physical page {}",
+                prologue_ch.start_page
+            );
+            assert!(
+                folios.iter().all(|(pg, _)| *pg >= prologue_ch.start_page),
+                "{chapter_start:?}: no page before anchor may print a folio: {folios:?}"
+            );
+            // Physical page after Prologue's opener prints folio "2" at 11.5pt alongside 7.0pt running head!
+            let ch3 = diag
+                .chapters
+                .iter()
+                .find(|c| c.node_id == NodeId(3))
+                .unwrap();
+            let ch3_body_pg = ch3.start_page + 1;
+            let expected_folio = folios
+                .iter()
+                .find(|(pg, _)| *pg == ch3_body_pg)
+                .map(|(_, f)| f.as_str())
+                .expect("ch3 body folio");
+            let mut runs = Vec::new();
+            collect_text_runs(
+                &doc.pages()[ch3_body_pg - 1].frame,
+                Transform::identity(),
+                &mut runs,
+            );
+            let margin_top_pt = book.layout.margin_top_mm * MM_TO_PT;
+            let header_runs: Vec<_> = runs
+                .iter()
+                .filter(|(_, _, y, _)| *y < margin_top_pt)
+                .collect();
+            let folio_run = header_runs
+                .iter()
+                .find(|(s, ..)| s.trim() == expected_folio)
+                .unwrap_or_else(|| panic!("{chapter_start:?}: missing TopOuter folio {expected_folio} in {header_runs:?}"));
+            assert!(
+                (folio_run.3 - 11.5).abs() < 0.05,
+                "{chapter_start:?}: TopOuter folio must use page_number_size_pt (11.5), got {}",
+                folio_run.3
+            );
+            let head_run = header_runs
+                .iter()
+                .find(|(s, ..)| s.contains("Ada") || s.contains("First"))
+                .unwrap_or_else(|| {
+                    panic!("{chapter_start:?}: missing running head in {header_runs:?}")
+                });
+            assert!(
+                (head_run.3 - 7.0).abs() < 0.05,
+                "{chapter_start:?}: running head must keep running_head_size_pt (7.0), got {}",
+                head_run.3
+            );
+
+            // Preface page 2 (pre-anchor) keeps its running head without a folio beside it.
+            let mut pref_runs = Vec::new();
+            collect_text_runs(
+                &doc.pages()[preface_ch.start_page].frame,
+                Transform::identity(),
+                &mut pref_runs,
+            );
+            let pref_head: Vec<_> = pref_runs
+                .iter()
+                .filter(|(_, _, y, _)| *y < margin_top_pt)
+                .collect();
+            assert!(
+                pref_head
+                    .iter()
+                    .any(|(s, ..)| s.contains("Ada") || s.contains("Preface")),
+                "{chapter_start:?}: pre-anchor Preface body page must still show running head: {pref_head:?}"
+            );
+
+            // TOC omits a page number for Preface and prints "1" for Prologue.
+            let mut toc_runs = Vec::new();
+            collect_text_runs(&doc.pages()[2].frame, Transform::identity(), &mut toc_runs);
+            let toc_by_y = |needle: &str| -> Vec<&(String, f64, f64, f64)> {
+                let y = toc_runs
+                    .iter()
+                    .find(|(s, ..)| s.contains(needle))
+                    .unwrap()
+                    .2;
+                toc_runs
+                    .iter()
+                    .filter(|(_, _, ry, _)| (*ry - y).abs() < 2.0)
+                    .collect()
+            };
+            let pref_row = toc_by_y("Preface");
+            assert!(
+                !pref_row
+                    .iter()
+                    .any(|(s, ..)| s.trim().chars().all(|c| c.is_ascii_digit())
+                        && !s.trim().is_empty()),
+                "{chapter_start:?}: pre-anchor Preface row in TOC must not print a page number: {pref_row:?}"
+            );
+            let prol_row = toc_by_y("Prologue");
+            assert!(
+                prol_row.iter().any(|(s, ..)| s.trim() == "1"),
+                "{chapter_start:?}: Prologue row in TOC must print folio 1: {prol_row:?}"
+            );
+        }
+
+        // 3. Specific Chapter anchor + EVEN first number (240) under Recto + BottomOuter:
+        //    - Prologue stays unnumbered.
+        //    - First Crossing lands on physical ODD (recto) page with printed folio "240".
+        //    - Its BottomOuter folio stands on the RIGHT (physical recto outer edge), NOT left!
+        //    - Next physical EVEN (verso) page prints "241" on the LEFT outer edge!
+        {
+            let mut book = Project::from_work(work.clone()).volumes.remove(0);
+            book.layout.chapter_start = ChapterStart::Recto;
+            book.layout.page_number_position = PageNumberPosition::BottomOuter;
+            book.layout.page_number_start = PageNumberStart::Chapter { node_id: NodeId(3) };
+            book.layout.page_number_first = 240;
+
+            let (doc, diag, _) = compile_document_with_library(
+                &work,
+                &book,
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                &book.imposition,
+            )
+            .expect("compile Specific Chapter 240");
+            let ch3 = diag
+                .chapters
+                .iter()
+                .find(|c| c.node_id == NodeId(3))
+                .unwrap();
+            assert_eq!(
+                ch3.start_page % 2,
+                1,
+                "ChapterStart::Recto must still open on physical odd page even with even folio 240 (got {})",
+                ch3.start_page
+            );
+            let folios = collect_folios(&doc);
+            assert_eq!(folios[0], (ch3.start_page, "240".to_string()));
+            assert_eq!(folios[1], (ch3.start_page + 1, "241".to_string()));
+
+            let half_w = book.layout.trim_width_mm * MM_TO_PT / 2.0;
+            let margin_bottom_pt =
+                (book.layout.trim_height_mm - book.layout.margin_bottom_mm) * MM_TO_PT;
+            let folio_x = |phys_page: usize, label: &str| -> f64 {
+                let mut runs = Vec::new();
+                collect_text_runs(
+                    &doc.pages()[phys_page - 1].frame,
+                    Transform::identity(),
+                    &mut runs,
+                );
+                runs.into_iter()
+                    .find(|(s, _, y, _)| *y > margin_bottom_pt && s.trim() == label)
+                    .unwrap_or_else(|| panic!("missing folio {label} on physical page {phys_page}"))
+                    .1
+            };
+            assert!(
+                folio_x(ch3.start_page, "240") > half_w,
+                "even folio 240 on physical recto must sit on RIGHT outer edge"
+            );
+            assert!(
+                folio_x(ch3.start_page + 1, "241") < half_w,
+                "odd folio 241 on physical verso must sit on LEFT outer edge"
+            );
+        }
+
+        // 4. FirstPage + page_number_first = 241 (Volume 2 blind-folio continuation).
+        {
+            let mut book = Project::from_work(work.clone()).volumes.remove(0);
+            book.toc.enabled = true;
+            book.layout.page_number_start = PageNumberStart::FirstPage;
+            book.layout.page_number_first = 241;
+            let (doc, _, _) = compile_document_with_library(
+                &work,
+                &book,
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                &book.imposition,
+            )
+            .expect("compile FirstPage 241");
+            let folios = collect_folios(&doc);
+            // Physical page 1 is Title, page 2 is blank verso, page 3 is Contents -> folio 243!
+            assert_eq!(folios[0], (3, "243".to_string()));
+        }
+
+        // 5. Graceful degradation: FirstChapter on a FrontMatter-only volume falls back to FirstPage.
+        {
+            let fm_work = Work {
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::FrontMatter,
+                    title: "Only Preface".into(),
+                    blocks: long_blocks(2),
+                    children: Vec::new(),
+                }],
+                ..Default::default()
+            };
+            let mut book = Project::from_work(fm_work.clone()).volumes.remove(0);
+            book.layout.page_number_start = PageNumberStart::FirstChapter;
+            let (doc, _, _) = compile_document_with_library(
+                &fm_work,
+                &book,
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                &book.imposition,
+            )
+            .expect("compile FrontMatter-only fallback");
+            let folios = collect_folios(&doc);
+            assert!(
+                !folios.is_empty(),
+                "FrontMatter-only book must degrade to FirstPage"
             );
         }
     }

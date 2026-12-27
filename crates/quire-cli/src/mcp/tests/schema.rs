@@ -346,6 +346,8 @@ fn mcp_schema_parity_nullable_enums_enforced_required_fields_and_numeric_bounds(
         ("opening_lead_in_words", 2.0, 12.0),
         ("running_head_size_pt", 6.5, 12.0),
         ("running_head_tracking_em", 0.0, 0.3),
+        ("page_number_size_pt", 6.5, 12.0),
+        ("page_number_first", 1.0, 9999.0),
     ] {
         assert_bounds(
             &typo_patch[field],
@@ -595,6 +597,10 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
         }),
         ("running_head_tracking_em", 0.01, |l, v| {
             l.running_head_tracking_em = v
+        }),
+        ("page_number_size_pt", 0.5, |l, v| l.page_number_size_pt = v),
+        ("page_number_first", 1.0, |l, v| {
+            l.page_number_first = v as u16
         }),
     ];
     for (field, eps, set) in layout_cases {

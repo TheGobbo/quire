@@ -1820,6 +1820,8 @@ struct SectionProps {
     margin_refs: String,
     /// `w:type`: the break before the section.
     start: &'static str,
+    /// `w:pgNumType w:start="N"`, restarting printed page numbering at this section.
+    page_num_start: Option<u16>,
     /// `w:vAlign`.
     vertical_align: &'static str,
     /// `w:titlePg`.
@@ -1949,11 +1951,16 @@ impl PageSetup {
             PageDirection::Ltr if !self.binding.follows_text => "<w:rtlGutter w:val=\"0\"/>",
             PageDirection::Ltr => "",
         };
+        let page_num_type_xml = section
+            .page_num_start
+            .map(|n| format!("<w:pgNumType w:start=\"{n}\"/>"))
+            .unwrap_or_default();
         format!(
             "<w:sectPr>\
                {}{}\
                <w:pgSz w:w=\"{}\" w:h=\"{}\"/>\
                <w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/>\
+               {page_num_type_xml}\
                {}{}\
                {text_dir_xml}\
                {bidi_xml}\

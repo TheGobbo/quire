@@ -576,7 +576,12 @@ fn running_heads_and_page_numbers_stand_at_the_outer_edge() {
         (PageDirection::Rtl, TextDirection::Ltr, ["left", "right"]),
         (PageDirection::Rtl, TextDirection::Rtl, ["right", "left"]),
     ] {
-        for position in [BottomCenter, BottomOuter, TopOuter] {
+        for position in [
+            PageNumberPosition::None,
+            BottomCenter,
+            BottomOuter,
+            TopOuter,
+        ] {
             let mut project = with_layout(&plain_book(), |l| {
                 l.page_direction = binding;
                 l.text_direction = direction;
@@ -603,6 +608,11 @@ fn running_heads_and_page_numbers_stand_at_the_outer_edge() {
                     "{context}"
                 );
                 match position {
+                    PageNumberPosition::None => {
+                        assert_eq!(jc.as_deref(), Some(edge), "{context} {page}");
+                        assert!(!fields.iter().any(|f| f == "PAGE"), "{context} {page}");
+                        assert!(foot_fields.is_empty(), "{context} {page}");
+                    }
                     TopOuter => {
                         // The number is outside the head: first on the line where the line
                         // starts from the outer edge.
@@ -630,11 +640,15 @@ fn running_heads_and_page_numbers_stand_at_the_outer_edge() {
                 }
             }
 
-            // A chapter opens with its page number alone, at the foot.
+            // A chapter opens without a running head, and with a footer folio unless disabled.
             let (_, words, fields) = line("headerReference", "first");
             assert!(words.is_empty() && fields.is_empty(), "{context}");
             let (_, _, fields) = line("footerReference", "first");
-            assert_eq!(fields, ["PAGE"], "{context}");
+            if position == PageNumberPosition::None {
+                assert!(fields.is_empty(), "{context}");
+            } else {
+                assert_eq!(fields, ["PAGE"], "{context}");
+            }
             // A divider page has neither.
             let divider = section_with(&document, "Title: 1");
             for kind in ["headerReference", "footerReference"] {
@@ -1035,4 +1049,177 @@ fn an_empty_paragraph_does_not_take_the_flush_start() {
         .expect("opening");
     let first_line = w_child(opening, "ind").and_then(|n| n.attribute((W, "firstLine")));
     assert_eq!(first_line, Some("0"));
+}
+
+#[test]
+fn page_numbering_none_anchor_first_number_and_folio_size_match_print() {
+    use crate::model::{ImagePlacement, ImageSpec, PageNumberStart};
+
+    // 1. PageNumberPosition::None omits PAGE fields, adds \n to TOC, and avoids evenAndOddHeaders
+    //    when running headers are off.
+    let mut none_project = with_layout(&plain_book(), |l| {
+        l.page_number_position = PageNumberPosition::None;
+        l.running_headers = false;
+    });
+    none_project.volumes[0].toc.enabled = true;
+    fn utf8(bytes: &[u8]) -> &str {
+        std::str::from_utf8(bytes).expect("utf-8 xml")
+    }
+    let parts = export(&none_project);
+    let settings = utf8(&parts["word/settings.xml"]);
+    assert!(!settings.contains("evenAndOddHeaders"));
+    for (name, xml) in &parts {
+        if name.starts_with("word/header") || name.starts_with("word/footer") {
+            assert!(
+                !utf8(xml).contains("PAGE"),
+                "{name} must not contain PAGE field"
+            );
+        }
+    }
+    assert!(
+        utf8(&parts["word/document.xml"]).contains("\\n"),
+        "TOC instruction must include \\n when page numbers are None"
+    );
+
+    // 2. TopOuter folio size is explicitly set from page_number_size_pt (11.5pt = 23 half-pts),
+    //    independent of running_head_size_pt (7.0pt = 14 half-pts).
+    let sized = with_layout(&plain_book(), |l| {
+        l.running_headers = true;
+        l.running_head_size_pt = 7.0;
+        l.page_number_position = PageNumberPosition::TopOuter;
+        l.page_number_size_pt = 11.5;
+    });
+    let parts = export(&sized);
+    let styles_xml = utf8(&parts["word/styles.xml"]);
+    assert!(
+        styles_xml.contains("w:styleId=\"QuireGeneratedFolio\"")
+            && styles_xml.contains("w:val=\"23\""),
+        "folio style must declare 11.5pt (23 half-pt)"
+    );
+    let document = part(&parts, "word/document.xml");
+    let ch_sec = section_with(&document, "Title: 2");
+    let header_name = margin_part(&parts, ch_sec, "headerReference", "default");
+    let header_xml = utf8(&parts[&header_name]);
+    assert!(
+        header_xml.contains("<w:sz w:val=\"23\"/>") && header_xml.contains("<w:sz w:val=\"14\"/>"),
+        "TopOuter header must size folio (23) independently from running head (14): {header_xml}"
+    );
+
+    // 3. FirstChapter + page_number_first = 241 + SamePage + FrontMatter + FullPagePlate:
+    //    - FrontMatter suppresses folios while keeping running heads.
+    //    - Chapter 1 promotes from SamePage to nextPage and sets <w:pgNumType w:start="241"/>
+    //      strictly after <w:pgMar> and before <w:titlePg/>.
+    //    - Text after a full-page plate inside Chapter 1 does NOT repeat <w:pgNumType/>.
+    let png = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let mut work = Work {
+        tree: vec![
+            node(
+                1,
+                NodeKind::FrontMatter,
+                vec![Block::paragraph(text("Preface body."))],
+                Vec::new(),
+            ),
+            node(
+                2,
+                NodeKind::Chapter,
+                vec![
+                    Block::paragraph(text("Before plate.")),
+                    Block::Image {
+                        asset_id: crate::model::AssetId("plate.png".into()),
+                        alt: "Plate".into(),
+                        caption: None,
+                    },
+                    Block::paragraph(text("After plate.")),
+                ],
+                Vec::new(),
+            ),
+            node(
+                3,
+                NodeKind::Chapter,
+                vec![Block::paragraph(text("Chapter two."))],
+                Vec::new(),
+            ),
+        ],
+        ..Default::default()
+    };
+    work.assets.insert("plate.png", "image/png", png);
+    let mut anchored = Project::from_work(work);
+    anchored.image_overrides.insert(
+        crate::model::AssetId("plate.png".into()),
+        ImageSpec {
+            placement: ImagePlacement::FullPagePlate,
+            ..Default::default()
+        },
+    );
+    anchored.volumes[0].toc.enabled = true;
+    {
+        let l = &mut anchored.volumes[0].layout;
+        l.chapter_start = ChapterStart::SamePage;
+        l.running_headers = true;
+        l.page_number_position = PageNumberPosition::BottomCenter;
+        l.page_number_start = PageNumberStart::FirstChapter;
+        l.page_number_first = 241;
+    }
+    let parts = export(&anchored);
+    let document = part(&parts, "word/document.xml");
+
+    // Pre-anchor Preface section suppresses PAGE fields in both default & first footers,
+    // while preserving the STYLEREF running head on default header.
+    let pref_sec = section_with(&document, "Preface body.");
+    let (_, _, pref_foot) = margin_line(
+        &parts,
+        &margin_part(&parts, pref_sec, "footerReference", "default"),
+    );
+    assert!(
+        pref_foot.is_empty(),
+        "Preface must suppress folios: {pref_foot:?}"
+    );
+    let (_, _, pref_head) = margin_line(
+        &parts,
+        &margin_part(&parts, pref_sec, "headerReference", "default"),
+    );
+    assert!(!pref_head.is_empty(), "Preface must keep running head");
+
+    // Chapter 1 opening section promotes to nextPage and carries <w:pgNumType w:start="241"/>
+    // in strict ECMA-376 child order (after pgMar, before titlePg).
+    let ch1_sec = section_with(&document, "Before plate.");
+    assert_eq!(
+        w_child(ch1_sec, "type").and_then(|n| n.attribute((W, "val"))),
+        Some("nextPage"),
+        "anchor chapter under SamePage must promote to nextPage"
+    );
+    let pg_num = w_child(ch1_sec, "pgNumType").expect("anchor chapter pgNumType");
+    assert_eq!(pg_num.attribute((W, "start")), Some("241"));
+    let child_names: Vec<&str> = ch1_sec
+        .children()
+        .filter(|n| n.is_element())
+        .map(|n| n.tag_name().name())
+        .collect();
+    let idx_mar = child_names.iter().position(|&n| n == "pgMar").unwrap();
+    let idx_num = child_names.iter().position(|&n| n == "pgNumType").unwrap();
+    let idx_title = child_names.iter().position(|&n| n == "titlePg").unwrap();
+    assert!(
+        idx_mar < idx_num && idx_num < idx_title,
+        "ECMA-376 order: {child_names:?}"
+    );
+
+    // Section after the plate inside Chapter 1 must NOT restart page numbering again.
+    let after_plate_sec = section_with(&document, "After plate.");
+    assert!(
+        w_child(after_plate_sec, "pgNumType").is_none(),
+        "section after full-page plate must never repeat pgNumType"
+    );
+    assert_eq!(
+        utf8(&parts["word/document.xml"])
+            .matches("<w:pgNumType ")
+            .count(),
+        1,
+        "only the anchor section may emit pgNumType"
+    );
 }

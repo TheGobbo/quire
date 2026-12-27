@@ -655,6 +655,9 @@ fn leaves_with_migratable_state(
                 bound_conts.insert(node_id);
             }
         }
+        if let Some(node_id) = vol.layout.page_number_start.node_id() {
+            stateful.insert(node_id);
+        }
     }
     // Uniquely titled bound containers match by title without needing descendant anchors, so
     // only descendants of untitled or duplicate-titled bound containers depend on leaf matching.

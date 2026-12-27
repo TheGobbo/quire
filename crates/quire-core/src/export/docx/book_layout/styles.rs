@@ -11,11 +11,11 @@ use super::super::{DocxBuildCtx, PageSetup, push_xml_text, run_fonts_xml};
 use super::{Edition, twips};
 use crate::error::SessionError;
 use crate::model::bounds::{
-    CHAPTER_AFTER_SPACE_MAX_MM, CHAPTER_AFTER_SPACE_MIN_MM, CHAPTER_TITLE_TRACKING_MAX_EM,
+    BOUNDS, CHAPTER_AFTER_SPACE_MAX_MM, CHAPTER_AFTER_SPACE_MIN_MM, CHAPTER_TITLE_TRACKING_MAX_EM,
     CHAPTER_TITLE_TRACKING_MIN_EM, RUNNING_HEAD_SIZE_MAX_PT, RUNNING_HEAD_SIZE_MIN_PT,
 };
-use crate::model::{ChapterHeadingStyle, LayoutSpec, TextCase, TocStyle};
-use crate::typeset::markup::{FOLIO_SIZE_PT, divider_title_size_pt, heading_title_size_pt};
+use crate::model::{ChapterHeadingStyle, LayoutSpec, PageNumberPosition, TextCase, TocStyle};
+use crate::typeset::markup::{divider_title_size_pt, heading_title_size_pt};
 
 /// A line too low to see or to push anything to another page.
 pub(super) const COLLAPSED_LINE: &str = "w:line=\"20\" w:lineRule=\"exact\"";
@@ -365,6 +365,10 @@ impl BookStyles {
         let head_size = layout
             .running_head_size_pt
             .clamp(RUNNING_HEAD_SIZE_MIN_PT, RUNNING_HEAD_SIZE_MAX_PT);
+        let folio_size = BOUNDS
+            .layout
+            .page_number_size_pt
+            .clamp(layout.page_number_size_pt);
         let rule_color = accent(layout, layout.accent_targets.rules);
         let rule_p_pr = format!(
             "<w:keepNext/><w:pBdr><w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"{}\"/></w:pBdr>\
@@ -399,7 +403,7 @@ impl BookStyles {
             (RULE, &rule_p_pr, RunLook::sized(1.0)),
             (ART, "<w:keepNext/>", RunLook::default()),
             (HEADER, "<w:jc w:val=\"left\"/>", RunLook::sized(head_size)),
-            (FOLIO, "", RunLook::sized(FOLIO_SIZE_PT)),
+            (FOLIO, "", RunLook::sized(folio_size)),
             (PAGE_BREAK, &collapsed, RunLook::sized(1.0)),
         ] {
             Style {
@@ -412,7 +416,12 @@ impl BookStyles {
             .write(&mut generated);
         }
         if let Some(contents) = &edition.contents {
-            contents_entry_styles(&mut generated, contents, &edition.page);
+            contents_entry_styles(
+                &mut generated,
+                contents,
+                &edition.page,
+                layout.page_number_position == PageNumberPosition::None,
+            );
         }
         Self { titles, generated }
     }
@@ -420,10 +429,23 @@ impl BookStyles {
 
 /// The styles of the contents entries. Word sets them on the entries it writes when it updates the
 /// contents.
-fn contents_entry_styles(out: &mut String, contents: &super::Contents, page: &PageSetup) {
+fn contents_entry_styles(
+    out: &mut String,
+    contents: &super::Contents,
+    page: &PageSetup,
+    omit_pages: bool,
+) {
     let leader = match contents.style {
         TocStyle::Classic | TocStyle::Compact => " w:leader=\"dot\"",
         TocStyle::Clean => "",
+    };
+    let tabs = if omit_pages {
+        String::new()
+    } else {
+        format!(
+            "<w:tabs><w:tab w:val=\"right\"{leader} w:pos=\"{}\"/></w:tabs>",
+            page.line_length()
+        )
     };
     let compact = contents.style == TocStyle::Compact;
     for (level, (id, name)) in (1..=contents.levels).zip(CONTENTS_ENTRIES) {
@@ -434,10 +456,9 @@ fn contents_entry_styles(out: &mut String, contents: &super::Contents, page: &Pa
             name,
             based_on: GENERATED_BASE,
             p_pr: format!(
-                "<w:tabs><w:tab w:val=\"right\"{leader} w:pos=\"{}\"/></w:tabs>\
+                "{tabs}\
                  <w:spacing w:after=\"{}\"/><w:ind w:left=\"{indent}\" w:firstLine=\"0\"/>\
                  <w:jc w:val=\"left\"/>",
-                page.line_length(),
                 if compact { 40 } else { 80 },
             ),
             look: RunLook {

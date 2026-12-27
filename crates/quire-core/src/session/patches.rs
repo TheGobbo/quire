@@ -16,8 +16,8 @@ use crate::model::{
     AccentTargetsPatch, AddedPage, AssetId, BookLanguage, ChapterHeadingOrnamentPosition,
     ChapterHeadingStyle, ChapterLabelMode, ChapterLabelWord, ChapterStart, ContractBounds,
     DropCapStyle, LayoutSpec, NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle,
-    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PageOrnamentPatch, PageSizeMode,
-    PdfSourceInfo, ProjectCapabilities, RunningHeadRecto, SourceFormat, SourceKind,
+    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PageNumberStart, PageOrnamentPatch,
+    PageSizeMode, PdfSourceInfo, ProjectCapabilities, RunningHeadRecto, SourceFormat, SourceKind,
     SourceWritingMode, TextCase, TextDirection, TocConfig, TrimPreset,
 };
 use crate::structure::{BookPageEntry, TocPreviewEntry, VolumeEstimate};
@@ -458,10 +458,7 @@ pub struct TypographyPatch {
     pub margin_bottom_mm: Option<f64>,
     /// `fit_sheet` sizes the page to the sheet and fold, keeping the margins' proportions.
     /// A typed trim sets `fixed`.
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "fit_sheet: page = sheet room. Trim sets fixed.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = "fit_sheet or fixed."))]
     pub page_size: Option<PageSizeMode>,
     pub font_family: Option<String>,
     #[cfg_attr(feature = "schemars", schemars(range(min = 4, max = 72)))]
@@ -491,10 +488,7 @@ pub struct TypographyPatch {
     pub text_direction: Option<TextDirection>,
     /// Physical page/binding progression (`"ltr"` = left-bound or `"rtl"` = right-bound).
     /// Kept synchronized with `imposition.page_direction`.
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Binding side (synced with imposition).")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub page_direction: Option<PageDirection>,
     /// Controls how chapters start: `"recto"` (odd page), `"next_page"`, or `"same_page"`.
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
@@ -502,13 +496,13 @@ pub struct TypographyPatch {
     /// Vertical padding in mm before chapters when `chapter_start='same_page'` (default: 12).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 0, max = 100), description = "Same-page chapter gap.")
+        schemars(range(min = 0, max = 100), description = "")
     )]
     pub chapter_break_space_mm: Option<f64>,
     /// Top sink above chapter heading on fresh pages in mm (default: 14).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 0, max = 120), description = "Top sink above heading.")
+        schemars(range(min = 0, max = 120), description = "")
     )]
     pub chapter_top_space_mm: Option<f64>,
     pub chapter_heading_style: Option<ChapterHeadingStyle>,
@@ -533,10 +527,7 @@ pub struct TypographyPatch {
     )]
     #[cfg_attr(
         feature = "schemars",
-        schemars(
-            with = "Option<String>",
-            description = "Preformatted font (null = body)."
-        )
+        schemars(with = "Option<String>", description = "null = body.")
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub monospace_font: Option<Option<String>>,
@@ -567,10 +558,7 @@ pub struct TypographyPatch {
     )]
     #[cfg_attr(
         feature = "schemars",
-        schemars(
-            with = "Option<String>",
-            description = "Label word (null = by language)."
-        )
+        schemars(with = "Option<String>", description = "null = by language.")
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub chapter_label_text: Option<Option<String>>,
@@ -616,6 +604,11 @@ pub struct TypographyPatch {
     pub widow_orphan_control: Option<bool>,
     pub running_headers: Option<bool>,
     pub page_number_position: Option<PageNumberPosition>,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 6.5, max = 12)))]
+    pub page_number_size_pt: Option<f64>,
+    pub page_number_start: Option<PageNumberStart>,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 9999)))]
+    pub page_number_first: Option<u16>,
     #[cfg_attr(feature = "schemars", schemars(range(min = 6.5, max = 12)))]
     pub running_head_size_pt: Option<f64>,
     pub running_head_case: Option<TextCase>,
@@ -740,18 +733,12 @@ pub struct TypographyPatch {
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub end_page_ornament: Option<PageOrnamentPatch>,
     /// Replaces the volume's ordered list of user-added single-page binder inserts.
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Replaces all page inserts.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub added_pages: Option<Vec<AddedPage>>,
     pub drop_cap: Option<DropCapStyle>,
     /// Clears all existing `chapter_overrides` before applying any new entries below.
     #[serde(default)]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Clear chapter_overrides first.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub clear_chapter_overrides: Option<bool>,
     /// Per-chapter nudges merged into `layout.chapter_overrides` (`null` removes an entry; omitted fields keep prior values).
     #[serde(default)]
@@ -845,10 +832,7 @@ pub struct ImpositionPatch {
     )]
     pub sheet_height_mm: Option<f64>,
     /// Folding layout: folio (2-up, 4 pp/sheet), quarto (4-up, 8 pp/sheet), octavo (8-up, 16 pp/sheet), or sextodecimo (16-up, 32 pp/sheet).
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "2, 4, 8 or 16 pages per side.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub format: Option<ImpositionFormat>,
     /// Folded sheets per signature (default: 4).
     #[cfg_attr(
@@ -928,10 +912,7 @@ pub struct ImpositionPatch {
     /// either side. Marks can print in it.
     #[cfg_attr(
         feature = "schemars",
-        schemars(
-            range(min = 0, max = 40),
-            description = "Page inset mm. Marks may print here."
-        )
+        schemars(range(min = 0, max = 40), description = "Page inset mm.")
     )]
     pub sheet_margin_mm: Option<f64>,
     /// `'original'` prints 1:1 (shrinking only if oversized); `'fit'` scales proportionally to fill each cell.

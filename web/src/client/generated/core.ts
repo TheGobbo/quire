@@ -84,7 +84,7 @@ export type NumericBound = { min: number, max: number, default: number, };
 
 export type IntBound = { min: number, max: number, default: number, };
 
-export type LayoutBounds = { trim_width_mm: NumericBound, trim_height_mm: NumericBound, margin_inner_mm: NumericBound, margin_outer_mm: NumericBound, margin_top_mm: NumericBound, margin_bottom_mm: NumericBound, font_size_pt: NumericBound, leading_pt: NumericBound, leading_ratio: NumericBound, indent_em: NumericBound, chapter_top_space_mm: NumericBound, chapter_break_space_mm: NumericBound, chapter_heading_ornament_height_mm: NumericBound, chapter_heading_ornament_opacity: NumericBound, chapter_title_size_pt: NumericBound, chapter_title_tracking_em: NumericBound, chapter_label_max_chars: number, chapter_ornament_gap_mm: NumericBound, chapter_after_space_mm: NumericBound, opening_lead_in_words: IntBound, running_head_size_pt: NumericBound, running_head_tracking_em: NumericBound, scene_break_height_mm: NumericBound, drop_cap_lines: IntBound, drop_cap_gap_mm: NumericBound, toc_depth: IntBound, };
+export type LayoutBounds = { trim_width_mm: NumericBound, trim_height_mm: NumericBound, margin_inner_mm: NumericBound, margin_outer_mm: NumericBound, margin_top_mm: NumericBound, margin_bottom_mm: NumericBound, font_size_pt: NumericBound, leading_pt: NumericBound, leading_ratio: NumericBound, indent_em: NumericBound, chapter_top_space_mm: NumericBound, chapter_break_space_mm: NumericBound, chapter_heading_ornament_height_mm: NumericBound, chapter_heading_ornament_opacity: NumericBound, chapter_title_size_pt: NumericBound, chapter_title_tracking_em: NumericBound, chapter_label_max_chars: number, chapter_ornament_gap_mm: NumericBound, chapter_after_space_mm: NumericBound, opening_lead_in_words: IntBound, running_head_size_pt: NumericBound, running_head_tracking_em: NumericBound, page_number_size_pt: NumericBound, page_number_first: IntBound, scene_break_height_mm: NumericBound, drop_cap_lines: IntBound, drop_cap_gap_mm: NumericBound, toc_depth: IntBound, };
 
 export type NudgeBounds = { max_leading_delta_pt: NumericBound, max_tracking_em: NumericBound, };
 
@@ -191,7 +191,9 @@ export type ChapterHeadingStyle = "centered" | "left" | "ornamental";
 
 export type ChapterHeadingOrnamentPosition = "above" | "below" | "behind";
 
-export type PageNumberPosition = "bottom_center" | "bottom_outer" | "top_outer";
+export type PageNumberPosition = "none" | "bottom_center" | "bottom_outer" | "top_outer";
+
+export type PageNumberStart = { "mode": "first_page" } | { "mode": "first_chapter" } | { "mode": "chapter", node_id: NodeId, };
 
 export type TextCase = "as_written" | "uppercase" | "small_caps";
 
@@ -499,7 +501,7 @@ chapter_heading_ornament_opacity: number, include_title_page: boolean, justify: 
  * Where the page number sits on each body page. Books saved before the rename stored it
  * as `folio_position`.
  */
-page_number_position: PageNumberPosition, running_head_size_pt: number, running_head_case: TextCase, running_head_italic: boolean, 
+page_number_position: PageNumberPosition, page_number_size_pt: number, page_number_start: PageNumberStart, page_number_first: number, running_head_size_pt: number, running_head_case: TextCase, running_head_italic: boolean, 
 /**
  * Running-head letterspacing in em (zeroed for right-to-left and cursive-joining scripts).
  */
@@ -1705,7 +1707,7 @@ chapter_heading_ornament_height_mm?: number,
 /**
  * Ornament opacity when its position is `behind`.
  */
-chapter_heading_ornament_opacity?: number, include_title_page?: boolean, justify?: boolean, hyphenate?: boolean, widow_orphan_control?: boolean, running_headers?: boolean, page_number_position?: PageNumberPosition, running_head_size_pt?: number, running_head_case?: TextCase, running_head_italic?: boolean, running_head_tracking_em?: number, running_head_recto?: RunningHeadRecto, 
+chapter_heading_ornament_opacity?: number, include_title_page?: boolean, justify?: boolean, hyphenate?: boolean, widow_orphan_control?: boolean, running_headers?: boolean, page_number_position?: PageNumberPosition, page_number_size_pt?: number, page_number_start?: PageNumberStart, page_number_first?: number, running_head_size_pt?: number, running_head_case?: TextCase, running_head_italic?: boolean, running_head_tracking_em?: number, running_head_recto?: RunningHeadRecto, 
 /**
  * Shorthand for `toc.enabled`. Both values must agree.
  */
@@ -2210,6 +2212,8 @@ export type PresetPageArtworkFraming = { fit: PageArtworkFit, rotation: ImageRot
 
 export type PresetPageOrnament = { asset?: PresetAssetRef | null, position: ChapterHeadingOrnamentPosition, height_mm: number, opacity: number, gap_mm: number, show_rule: boolean, };
 
+export type PresetPageNumberStart = { "mode": "first_page" } | { "mode": "first_chapter" };
+
 export type PresetDropCapSpec = { "mode": "none" } | { "mode": "typographic", font_family?: string | null, lines: number, gap_mm: number, } | { "mode": "woodcut_images", assets_by_letter: Record<string, PresetAssetRef>, lines: number, gap_mm: number, };
 
 export type PresetLayoutSpec = { trim_width_mm: number, trim_height_mm: number, margin_inner_mm: number, margin_outer_mm: number, margin_top_mm: number, margin_bottom_mm: number, 
@@ -2217,7 +2221,7 @@ export type PresetLayoutSpec = { trim_width_mm: number, trim_height_mm: number, 
  * `fit_sheet` fits the page to the preset's sheet and fold, keeping these margins'
  * proportions to this trim.
  */
-page_size: PageSizeMode, font_family: string, font_size_pt: number, leading_pt: number, indent_em: number, chapter_start: ChapterStart, chapter_break_space_mm: number, chapter_top_space_mm: number, chapter_heading_style: ChapterHeadingStyle, chapter_heading_font?: string | null, monospace_font?: string | null, chapter_title_size_pt: number, chapter_title_case: TextCase, chapter_title_tracking_em: number, accent_color?: string | null, accent_targets: PresetAccentTargets, chapter_label_mode: ChapterLabelMode, chapter_label_text?: string | null, opening_lead_in: OpeningLeadIn, opening_lead_in_words: number, opening_lead_in_style: OpeningLeadInStyle, chapter_ornament_gap_mm: number, chapter_after_space_mm: number, chapter_heading_ornament_asset?: PresetAssetRef | null, chapter_heading_ornament_position: ChapterHeadingOrnamentPosition, chapter_heading_ornament_height_mm: number, chapter_heading_ornament_opacity: number, title_page_ornament: PresetPageOrnament, divider_ornament: PresetPageOrnament, end_page_ornament: PresetPageOrnament, include_title_page: boolean, include_end_page: boolean, justify: boolean, hyphenate: boolean, widow_orphan_control: boolean, running_headers: boolean, page_number_position: PageNumberPosition, running_head_size_pt: number, running_head_case: TextCase, running_head_italic: boolean, running_head_tracking_em: number, running_head_recto: RunningHeadRecto, scene_break_glyph: string, scene_break_asset?: PresetAssetRef | null, scene_break_height_mm: number, drop_cap: PresetDropCapSpec, title_page_framing?: PresetPageArtworkFraming | null, end_page_framing?: PresetPageArtworkFraming | null, };
+page_size: PageSizeMode, font_family: string, font_size_pt: number, leading_pt: number, indent_em: number, chapter_start: ChapterStart, chapter_break_space_mm: number, chapter_top_space_mm: number, chapter_heading_style: ChapterHeadingStyle, chapter_heading_font?: string | null, monospace_font?: string | null, chapter_title_size_pt: number, chapter_title_case: TextCase, chapter_title_tracking_em: number, accent_color?: string | null, accent_targets: PresetAccentTargets, chapter_label_mode: ChapterLabelMode, chapter_label_text?: string | null, opening_lead_in: OpeningLeadIn, opening_lead_in_words: number, opening_lead_in_style: OpeningLeadInStyle, chapter_ornament_gap_mm: number, chapter_after_space_mm: number, chapter_heading_ornament_asset?: PresetAssetRef | null, chapter_heading_ornament_position: ChapterHeadingOrnamentPosition, chapter_heading_ornament_height_mm: number, chapter_heading_ornament_opacity: number, title_page_ornament: PresetPageOrnament, divider_ornament: PresetPageOrnament, end_page_ornament: PresetPageOrnament, include_title_page: boolean, include_end_page: boolean, justify: boolean, hyphenate: boolean, widow_orphan_control: boolean, running_headers: boolean, page_number_position: PageNumberPosition, page_number_size_pt: number, page_number_start: PresetPageNumberStart, running_head_size_pt: number, running_head_case: TextCase, running_head_italic: boolean, running_head_tracking_em: number, running_head_recto: RunningHeadRecto, scene_break_glyph: string, scene_break_asset?: PresetAssetRef | null, scene_break_height_mm: number, drop_cap: PresetDropCapSpec, title_page_framing?: PresetPageArtworkFraming | null, end_page_framing?: PresetPageArtworkFraming | null, };
 
 export type PresetImpositionSpec = { sheet_width_mm: number, sheet_height_mm: number, format: ImpositionFormat, sheets_per_signature: number, balance_signatures: boolean, uniform_signatures: boolean, flip_edge: FlipEdge, duplex_mode: DuplexMode, reverse_manual_backs: boolean, creep_mm: number, creep_mode: CreepMode, 
 /**

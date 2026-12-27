@@ -17,18 +17,18 @@ use crate::images::{
     plate_frame_mm_with_caption,
 };
 use crate::model::bounds::{
-    CHAPTER_AFTER_SPACE_MAX_MM, CHAPTER_AFTER_SPACE_MIN_MM, CHAPTER_TITLE_TRACKING_MAX_EM,
-    CHAPTER_TITLE_TRACKING_MIN_EM, RUNNING_HEAD_SIZE_MAX_PT, RUNNING_HEAD_SIZE_MIN_PT,
+    BOUNDS, CHAPTER_AFTER_SPACE_MAX_MM, CHAPTER_AFTER_SPACE_MIN_MM, CHAPTER_TITLE_TRACKING_MAX_EM,
+    CHAPTER_TITLE_TRACKING_MIN_EM, PAGE_NUMBER_FIRST_MAX, PAGE_NUMBER_FIRST_MIN,
     RUNNING_HEAD_TRACKING_MAX_EM, RUNNING_HEAD_TRACKING_MIN_EM,
 };
 use crate::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, Caption,
     ChapterHeadingStyle, ChapterLabelMode, ChapterNumbers, ChapterStart, DropCapStyle,
     ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode,
-    MM_TO_PT, NodeId, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit, PageArtworkFraming,
-    PageDirection, PageNumberPosition, PhysicalBook, RunningHeadRecto, TextAlign, TextCase,
-    TextDirection, TocStyle, Work, has_visible_text, is_verse_paragraph, primary_lang_subtag,
-    split_inline_lines, trim_blank_edge_lines, typst_lang,
+    MM_TO_PT, NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
+    PageArtworkFraming, PageDirection, PageNumberPosition, PageNumberStart, PhysicalBook,
+    RunningHeadRecto, TextAlign, TextCase, TextDirection, TocStyle, Work, has_visible_text,
+    is_verse_paragraph, primary_lang_subtag, split_inline_lines, trim_blank_edge_lines, typst_lang,
 };
 
 use super::fonts::FontRegistry;
@@ -66,8 +66,6 @@ const PART_TITLE_LABEL: &str = "quire-part-title";
 // top-aligns the footer in the bottom margin less `FOOTER_DESCENT_PCT`.
 const HEADER_ASCENT_PCT: f64 = 28.0;
 const FOOTER_DESCENT_PCT: f64 = 32.0;
-/// A folio set on its own line, in the footer or in a head without running text.
-pub(crate) const FOLIO_SIZE_PT: f64 = 8.5;
 /// The line box's bottom edge below the baseline, as the text rules set it.
 const LINE_BOX_DESCENT_EM: f64 = 0.28;
 /// The highest ink a running head prints above its baseline. An accented
@@ -77,32 +75,75 @@ const LINE_BOX_DESCENT_EM: f64 = 0.28;
 /// title, so no superscript sets higher.
 const HEAD_INK_ASCENT_EM: f64 = 0.91;
 
+/// Where printed page numbering begins for one volume or export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResolvedPageNumberAnchor {
+    FirstPage,
+    AtNode(NodeId),
+}
+
+/// Resolves `PageNumberStart` against the ordered printable content nodes `(id, kind)` of one
+/// volume or export. Missing, excluded, or out-of-volume targets degrade cleanly to the first
+/// body `NodeKind::Chapter`, and then to `FirstPage`.
+pub(crate) fn resolve_page_number_anchor(
+    start: PageNumberStart,
+    nodes: impl IntoIterator<Item = (NodeId, NodeKind)> + Clone,
+) -> ResolvedPageNumberAnchor {
+    let first_chapter = || {
+        nodes
+            .clone()
+            .into_iter()
+            .find(|&(_, kind)| kind == NodeKind::Chapter)
+            .map_or(ResolvedPageNumberAnchor::FirstPage, |(id, _)| {
+                ResolvedPageNumberAnchor::AtNode(id)
+            })
+    };
+    match start {
+        PageNumberStart::FirstPage => ResolvedPageNumberAnchor::FirstPage,
+        PageNumberStart::FirstChapter => first_chapter(),
+        PageNumberStart::Chapter { node_id } => {
+            if nodes.clone().into_iter().any(|(id, _)| id == node_id) {
+                ResolvedPageNumberAnchor::AtNode(node_id)
+            } else {
+                first_chapter()
+            }
+        }
+    }
+}
+
 /// How far the running-head and folio lines stay from the trim's top and bottom
 /// edges, as `(top, bottom)` in mm. The head line's box sits on the head
 /// margin less its ascent share, and its ink reaches `HEAD_INK_ASCENT_EM`
 /// above the baseline. The folio line's box is 1 em tall below the foot
-/// margin's descent share. Without a head line the whole top margin is blank.
+/// margin's descent share. Without a head or footer line the corresponding
+/// margin is completely blank.
 pub(crate) fn marginal_clearance_mm(l: &LayoutSpec) -> (f64, f64) {
+    let folio_pt = BOUNDS
+        .layout
+        .page_number_size_pt
+        .clamp(l.page_number_size_pt);
+    let has_folio = l.page_number_position != PageNumberPosition::None;
     let folio_head = l.page_number_position == PageNumberPosition::TopOuter;
     let head_pt = if l.running_headers {
-        let size = l
+        let size = BOUNDS
+            .layout
             .running_head_size_pt
-            .clamp(RUNNING_HEAD_SIZE_MIN_PT, RUNNING_HEAD_SIZE_MAX_PT);
-        // A part introduction keeps the folio at its own size.
-        Some(if folio_head {
-            size.max(FOLIO_SIZE_PT)
-        } else {
-            size
-        })
+            .clamp(l.running_head_size_pt);
+        Some(if folio_head { size.max(folio_pt) } else { size })
     } else {
-        folio_head.then_some(FOLIO_SIZE_PT)
+        folio_head.then_some(folio_pt)
     };
     let top = head_pt.map_or(l.margin_top_mm, |pt| {
         l.margin_top_mm * (1.0 - HEADER_ASCENT_PCT / 100.0)
             - (LINE_BOX_DESCENT_EM + HEAD_INK_ASCENT_EM) * pt / MM_TO_PT
     });
-    // Every position prints a folio in the footer of some page.
-    let bottom = l.margin_bottom_mm * (1.0 - FOOTER_DESCENT_PCT / 100.0) - FOLIO_SIZE_PT / MM_TO_PT;
+    // Every position except `None` prints a folio in the footer of some page
+    // (`TopOuter` moves chapter-opener and contents folios to the footer).
+    let bottom = if has_folio {
+        l.margin_bottom_mm * (1.0 - FOOTER_DESCENT_PCT / 100.0) - folio_pt / MM_TO_PT
+    } else {
+        l.margin_bottom_mm
+    };
     (top.max(0.0), bottom.max(0.0))
 }
 
@@ -440,14 +481,38 @@ pub(crate) fn generate_typst_source_with_options(
     } else {
         SmallCaps::for_family(fonts, heading_family)
     };
+    let anchor = if l.page_number_position == PageNumberPosition::None {
+        ResolvedPageNumberAnchor::FirstPage
+    } else {
+        resolve_page_number_anchor(l.page_number_start, nodes.iter().map(|n| (n.id, n.kind)))
+    };
+    let has_num_start_anchor = matches!(anchor, ResolvedPageNumberAnchor::AtNode(_));
+    let first_folio =
+        usize::from(l.page_number_first).clamp(PAGE_NUMBER_FIRST_MIN, PAGE_NUMBER_FIRST_MAX);
+
     let header_body = build_header_snippet(
         l,
         header_left,
         &book.title,
         zero_heading_tracking,
         body_small_caps,
+        has_num_start_anchor,
     );
-    let footer_body = build_footer_snippet(l);
+    let footer_body = build_footer_snippet(l, has_num_start_anchor);
+    let page_header_expr = if header_body.is_empty() {
+        "none".to_string()
+    } else {
+        format!(
+            "context {{\n    let p = counter(page).get().first()\n    let pg = here().page()\n    if quire-unnumbered-page(pg) or quire-footer-only-page(pg) {{ return }}\n    {header_body}\n  }}"
+        )
+    };
+    let page_footer_expr = if footer_body.is_empty() {
+        "none".to_string()
+    } else {
+        format!(
+            "context {{\n    let p = counter(page).get().first()\n    let pg = here().page()\n    if quire-unnumbered-page(pg) {{ return }}\n    {footer_body}\n  }}"
+        )
+    };
 
     // Explicit `top-edge: 0.72em, bottom-edge: -0.28em` locks Typst's line box height to
     // EXACTLY 1.00em (`font_size_pt`), so `par.leading = leading_pt - font_size_pt` produces
@@ -602,6 +667,11 @@ pub(crate) fn generate_typst_source_with_options(
   idx >= 0 and idx < ends.len() and ends.at(idx).location().page() >= target
 }}
 
+#let quire-before-num-start(target) = {{
+  let starts = quire-items(<quire-num-start>)
+  starts.len() > 0 and target < starts.first().location().page()
+}}
+
 #let quire-plain(c) = {{
   if type(c) == str {{ c }}
   else if c == [ ] {{ " " }}
@@ -666,18 +736,8 @@ pub(crate) fn generate_typst_source_with_options(
   margin: (inside: {mi}mm, outside: {mo}mm, top: {mt}mm, bottom: {mb}mm),
   header-ascent: {HEADER_ASCENT_PCT}%,
   footer-descent: {FOOTER_DESCENT_PCT}%,
-  header: context {{
-    let p = counter(page).get().first()
-    let pg = here().page()
-    if quire-unnumbered-page(pg) or quire-footer-only-page(pg) {{ return }}
-    {header_body}
-  }},
-  footer: context {{
-    let p = counter(page).get().first()
-    let pg = here().page()
-    if quire-unnumbered-page(pg) {{ return }}
-    {footer_body}
-  }},
+  header: {page_header_expr},
+  footer: {page_footer_expr},
 )
 #set text(
   font: {font_expr},
@@ -865,8 +925,8 @@ pub(crate) fn generate_typst_source_with_options(
         mo = l.margin_outer_mm,
         mt = l.margin_top_mm,
         mb = l.margin_bottom_mm,
-        header_body = header_body,
-        footer_body = footer_body,
+        page_header_expr = page_header_expr,
+        page_footer_expr = page_footer_expr,
         font_expr = font_expr,
         size = l.font_size_pt,
         text_dir = text_dir_str,
@@ -889,6 +949,13 @@ pub(crate) fn generate_typst_source_with_options(
             &font_stack.extra_script_fallbacks,
         );
         let _ = writeln!(out, "#let {MONOSPACE_FONT_BINDING} = {mono_expr}");
+    }
+
+    if l.page_number_position != PageNumberPosition::None
+        && anchor == ResolvedPageNumberAnchor::FirstPage
+        && first_folio != 1
+    {
+        let _ = writeln!(out, "#counter(page).update({first_folio})");
     }
 
     let mut emitted_any_body = false;
@@ -944,7 +1011,14 @@ pub(crate) fn generate_typst_source_with_options(
             && nodes
                 .iter()
                 .any(|node| !node.children.is_empty() || !text.dividers(node.id).is_empty());
-        emit_toc(&mut out, &book.toc, toc_title, has_containers);
+        emit_toc(
+            &mut out,
+            &book.toc,
+            toc_title,
+            has_containers,
+            l.page_number_position == PageNumberPosition::None,
+            has_num_start_anchor,
+        );
         out.push_str("#metadata(true) <quire-toc-end>\n");
         emitted_any_body = true;
     }
@@ -1046,6 +1120,8 @@ pub(crate) fn generate_typst_source_with_options(
             &opening,
             &mut warnings,
         );
+        let starts_numbering_at =
+            (anchor == ResolvedPageNumberAnchor::AtNode(node.id)).then_some(first_folio);
         prev_ended_with_plate = emit_chapter(
             &mut out,
             node,
@@ -1055,6 +1131,7 @@ pub(crate) fn generate_typst_source_with_options(
             idx > 0 && !just_emitted_divider,
             prev_ended_with_plate,
             is_self_container,
+            starts_numbering_at,
             l,
             prepared_assets,
             image_overrides,
@@ -1425,6 +1502,8 @@ fn emit_toc(
     toc: &crate::model::TocConfig,
     toc_title: &str,
     has_containers: bool,
+    omit_all_pages: bool,
+    has_num_start_anchor: bool,
 ) {
     let title = escape_typst_markup(toc_title);
     let depth = toc.depth.clamp(1, 3);
@@ -1437,8 +1516,24 @@ fn emit_toc(
     // U+2060 (Word Joiner) before every page number and U+202B/U+202C bidi controls in RTL
     // into the PDF text layer. A 2-column `(1fr, auto)` grid isolates body and page number
     // across LTR/RTL and multi-line wrapping without invisible formatting characters.
-    let dotted_entry = "  #show outline.entry: it => link(it.element.location(), it.indented(it.prefix(), grid(columns: (1fr, auto), column-gutter: 0.35em, align: (start + bottom, end + bottom), [#it.body()#h(0.25em, weak: true)#box(width: 1fr, it.fill)], it.page())))\n";
-    let clean_entry = "  #show outline.entry: it => link(it.element.location(), it.indented(it.prefix(), grid(columns: (1fr, auto), column-gutter: 0.8em, align: (start + bottom, end + bottom), it.body(), it.page())))\n";
+    let dotted_grid = "grid(columns: (1fr, auto), column-gutter: 0.35em, align: (start + bottom, end + bottom), [#it.body()#h(0.25em, weak: true)#box(width: 1fr, it.fill)], it.page())";
+    let clean_grid = "grid(columns: (1fr, auto), column-gutter: 0.8em, align: (start + bottom, end + bottom), it.body(), it.page())";
+    let wrap_entry = |grid: &str| {
+        if omit_all_pages {
+            "  #show outline.entry: it => link(it.element.location(), it.indented(it.prefix(), it.body()))\n"
+                .to_string()
+        } else if has_num_start_anchor {
+            format!(
+                "  #show outline.entry: it => link(it.element.location(), it.indented(it.prefix(), if quire-before-num-start(it.element.location().page()) {{ it.body() }} else {{ {grid} }}))\n"
+            )
+        } else {
+            format!(
+                "  #show outline.entry: it => link(it.element.location(), it.indented(it.prefix(), {grid}))\n"
+            )
+        }
+    };
+    let dotted_entry = wrap_entry(dotted_grid);
+    let clean_entry = wrap_entry(clean_grid);
     match toc.style {
         TocStyle::Classic => {
             let _ = writeln!(
@@ -1467,13 +1562,15 @@ fn build_header_snippet(
     book_title: &str,
     zero_heading_tracking: bool,
     small_caps: SmallCaps,
+    has_num_start_anchor: bool,
 ) -> String {
     let left_txt = escape_typst_markup(header_left);
     let right_txt = escape_typst_markup(book_title);
     let rtl_pages = l.page_direction == PageDirection::Rtl;
     let rtl_text = l.text_direction == TextDirection::Rtl;
 
-    // Physical outer alignment:
+    // Physical outer alignment (always keyed to physical `pg = here().page()`, never `counter(page)`,
+    // so starting a recto chapter on an even folio or starting on a verso never swaps outer/inner).
     // - Left-bound (`ltr`): even pages have outer = left, odd pages have outer = right.
     // - Right-bound (`rtl`): even pages have outer = right, odd pages have outer = left.
     let (even_outer, odd_outer) = if rtl_pages {
@@ -1487,20 +1584,30 @@ fn build_header_snippet(
         ("right", "left")
     };
 
-    let size = l
+    let size = BOUNDS
+        .layout
         .running_head_size_pt
-        .clamp(RUNNING_HEAD_SIZE_MIN_PT, RUNNING_HEAD_SIZE_MAX_PT);
+        .clamp(l.running_head_size_pt);
+    let folio_size = BOUNDS
+        .layout
+        .page_number_size_pt
+        .clamp(l.page_number_size_pt);
+    let before_guard = if has_num_start_anchor {
+        "if quire-before-num-start(pg) { return }\n    "
+    } else {
+        ""
+    };
     if !l.running_headers {
         return if l.page_number_position == PageNumberPosition::TopOuter {
             format!(
-                "set text(size: {FOLIO_SIZE_PT}pt)\n    if calc.even(p) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}"
+                "{before_guard}set text(size: {folio_size}pt)\n    if calc.even(pg) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}"
             )
         } else {
             String::new()
         };
     }
 
-    // The head text takes the style; the folio beside it keeps plain ink.
+    // The head text takes the style; the folio beside it keeps plain ink at its own size.
     let mut style = Vec::new();
     if l.running_head_italic {
         style.push("style: \"italic\"".to_string());
@@ -1537,9 +1644,15 @@ fn build_header_snippet(
     // A part introduction has no chapter heading. A lookup there would find the previous chapter.
     let suppress_part_intro_guard = if l.running_head_recto != RunningHeadRecto::Book {
         if l.page_number_position == PageNumberPosition::TopOuter {
-            format!(
-                "if quire-is-part-intro-page(pg) {{ set text(size: {FOLIO_SIZE_PT}pt); if calc.even(p) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}; return }}\n    "
-            )
+            if has_num_start_anchor {
+                format!(
+                    "if quire-is-part-intro-page(pg) {{ if not quire-before-num-start(pg) {{ set text(size: {folio_size}pt); if calc.even(pg) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }} }}; return }}\n    "
+                )
+            } else {
+                format!(
+                    "if quire-is-part-intro-page(pg) {{ set text(size: {folio_size}pt); if calc.even(pg) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}; return }}\n    "
+                )
+            }
         } else {
             "if quire-is-part-intro-page(pg) { return }\n    ".to_string()
         }
@@ -1549,31 +1662,53 @@ fn build_header_snippet(
 
     if l.page_number_position == PageNumberPosition::TopOuter {
         // In Typst, `grid` places column 0 on the start edge (left in LTR text, right in RTL text).
+        let folio_cell = format!("text(size: {folio_size}pt)[#quire-folio(p)]");
         let even_folio_first = (even_outer == "left") != rtl_text;
         let odd_folio_first = (odd_outer == "left") != rtl_text;
         let even_row = if even_folio_first {
-            format!("grid(columns: (auto, 1fr), [#quire-folio(p)], align({even_inner})[#{verso}])")
+            format!(
+                "grid(columns: (auto, 1fr), align: bottom, {folio_cell}, align({even_inner})[#{verso}])"
+            )
         } else {
-            format!("grid(columns: (1fr, auto), align({even_inner})[#{verso}], [#quire-folio(p)])")
+            format!(
+                "grid(columns: (1fr, auto), align: bottom, align({even_inner})[#{verso}], {folio_cell})"
+            )
         };
         let odd_row = if odd_folio_first {
-            format!("grid(columns: (auto, 1fr), [#quire-folio(p)], align({odd_inner})[#{recto}])")
+            format!(
+                "grid(columns: (auto, 1fr), align: bottom, {folio_cell}, align({odd_inner})[#{recto}])"
+            )
         } else {
-            format!("grid(columns: (1fr, auto), align({odd_inner})[#{recto}], [#quire-folio(p)])")
+            format!(
+                "grid(columns: (1fr, auto), align: bottom, align({odd_inner})[#{recto}], {folio_cell})"
+            )
         };
-        format!(
-            r#"{suppress_part_intro_guard}set text(size: {size}pt)
-    if calc.even(p) {{
+        if has_num_start_anchor {
+            format!(
+                r#"{suppress_part_intro_guard}set text(size: {size}pt)
+    let show-folio = not quire-before-num-start(pg)
+    if calc.even(pg) {{
+      if show-folio {{ {even_row} }} else {{ align({even_outer})[#{verso}] }}
+    }} else {{
+      {recto_title}
+      if show-folio {{ {odd_row} }} else {{ align({odd_outer})[#{recto}] }}
+    }}"#
+            )
+        } else {
+            format!(
+                r#"{suppress_part_intro_guard}set text(size: {size}pt)
+    if calc.even(pg) {{
       {even_row}
     }} else {{
       {recto_title}
       {odd_row}
     }}"#
-        )
+            )
+        }
     } else {
         format!(
             r#"{suppress_part_intro_guard}set text(size: {size}pt)
-    if calc.even(p) {{
+    if calc.even(pg) {{
       align({even_outer})[#{verso}]
     }} else {{
       {recto_title}
@@ -1583,22 +1718,34 @@ fn build_header_snippet(
     }
 }
 
-pub(super) fn build_footer_snippet(l: &LayoutSpec) -> String {
+pub(super) fn build_footer_snippet(l: &LayoutSpec, has_num_start_anchor: bool) -> String {
     let (even_outer, odd_outer) = if l.page_direction == PageDirection::Rtl {
         ("right", "left")
     } else {
         ("left", "right")
     };
+    let folio_size = BOUNDS
+        .layout
+        .page_number_size_pt
+        .clamp(l.page_number_size_pt);
+    let before_guard = if has_num_start_anchor {
+        "if quire-before-num-start(pg) { return }\n    "
+    } else {
+        ""
+    };
     match l.page_number_position {
+        PageNumberPosition::None => String::new(),
         PageNumberPosition::BottomCenter => {
-            format!("set text(size: {FOLIO_SIZE_PT}pt)\n    align(center)[#quire-folio(p)]")
+            format!(
+                "{before_guard}set text(size: {folio_size}pt)\n    align(center)[#quire-folio(p)]"
+            )
         }
         PageNumberPosition::BottomOuter => format!(
-            "set text(size: {FOLIO_SIZE_PT}pt)\n    if calc.even(p) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}"
+            "{before_guard}set text(size: {folio_size}pt)\n    if calc.even(pg) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}"
         ),
         PageNumberPosition::TopOuter => {
             format!(
-                "if not quire-footer-only-page(pg) {{ return }}\n    set text(size: {FOLIO_SIZE_PT}pt)\n    align(center)[#quire-folio(p)]"
+                "{before_guard}if not quire-footer-only-page(pg) {{ return }}\n    set text(size: {folio_size}pt)\n    align(center)[#quire-folio(p)]"
             )
         }
     }
@@ -1778,6 +1925,7 @@ fn emit_chapter(
     same_page_continuation: bool,
     prev_ended_with_plate: bool,
     suppress_heading: bool,
+    starts_numbering_at: Option<usize>,
     layout: &LayoutSpec,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
@@ -1803,7 +1951,9 @@ fn emit_chapter(
             if after_preceding_content && !same_page_continuation {
                 emit_recto_break(out);
                 true
-            } else if same_page_continuation && prev_ended_with_plate {
+            } else if same_page_continuation
+                && (prev_ended_with_plate || starts_numbering_at.is_some())
+            {
                 out.push_str("#pagebreak(weak: true)\n");
                 true
             } else if same_page_continuation {
@@ -1820,6 +1970,11 @@ fn emit_chapter(
             }
         }
     };
+
+    if let Some(first_num) = starts_numbering_at {
+        out.push_str("#metadata(true) <quire-num-start>\n");
+        let _ = writeln!(out, "#counter(page).update({first_num})");
+    }
 
     out.push_str(page_prelude);
 

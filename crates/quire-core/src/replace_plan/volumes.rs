@@ -68,6 +68,12 @@ fn migrate_volume_bindings(
             true
         }
     });
+
+    if let crate::model::PageNumberStart::Chapter { node_id } = vol.layout.page_number_start
+        && (drop_all || !node_map.matched_leaves.contains(&node_id))
+    {
+        vol.layout.page_number_start = crate::model::PageNumberStart::FirstChapter;
+    }
 }
 
 fn try_preserve_multi_volume(

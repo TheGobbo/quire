@@ -9581,3 +9581,194 @@ fn with_manifest_version(archive: &[u8], version: &str) -> Vec<u8> {
     }
     out.finish().unwrap().into_inner()
 }
+
+#[test]
+fn page_number_start_node_lifecycle_reset_and_preset_scrubbing() {
+    use quire_core::export::{ApplyPresetArgs, ExportPresetArgs};
+    use quire_core::model::{PageNumberPosition, PageNumberStart};
+    use quire_core::session::TypographyPatch;
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Numbering Lifecycle".into(),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Part,
+                title: "Part One".into(),
+                blocks: Vec::new(),
+                children: vec![
+                    LiteraryNode {
+                        id: NodeId(2),
+                        kind: NodeKind::Chapter,
+                        title: "Prologue".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text("Intro.".into())])],
+                        children: Vec::new(),
+                    },
+                    LiteraryNode {
+                        id: NodeId(3),
+                        kind: NodeKind::Chapter,
+                        title: "Chapter 1".into(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text("First body.".into())])],
+                        children: Vec::new(),
+                    },
+                ],
+            },
+            LiteraryNode {
+                id: NodeId(4),
+                kind: NodeKind::Part,
+                title: "Part Two".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Part intro.".into())])],
+                children: vec![LiteraryNode {
+                    id: NodeId(5),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 2".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text("Second body.".into())])],
+                    children: Vec::new(),
+                }],
+            },
+        ],
+        next_node_id: Some(6),
+        ..Default::default()
+    };
+
+    let mut sess = common::make_session(work, false).unwrap();
+
+    // Reject unknown node_id and blockless divider container node_id.
+    assert!(matches!(
+        sess.set_typography(
+            1,
+            TypographyPatch {
+                page_number_start: Some(PageNumberStart::Chapter {
+                    node_id: NodeId(999),
+                }),
+                ..Default::default()
+            }
+        ),
+        Err(SessionError::NodeNotFound(999))
+    ));
+    assert!(matches!(
+        sess.set_typography(
+            1,
+            TypographyPatch {
+                page_number_start: Some(PageNumberStart::Chapter { node_id: NodeId(1) }),
+                ..Default::default()
+            }
+        ),
+        Err(SessionError::InvalidInput(_))
+    ));
+
+    // Select specific chapter NodeId(3), custom size & first number.
+    sess.set_typography(
+        1,
+        TypographyPatch {
+            page_number_position: Some(PageNumberPosition::TopOuter),
+            page_number_size_pt: Some(10.5),
+            page_number_start: Some(PageNumberStart::Chapter { node_id: NodeId(3) }),
+            page_number_first: Some(241),
+            ..Default::default()
+        },
+    )
+    .expect("valid chapter anchor");
+    let view = sess.get_volume_settings(1).unwrap();
+    for field in [
+        "page_number_position",
+        "page_number_size_pt",
+        "page_number_start",
+        "page_number_first",
+    ] {
+        assert!(
+            view.non_default.typography.iter().any(|f| f == field),
+            "expected {field} in non_default.typography: {:?}",
+            view.non_default.typography
+        );
+    }
+
+    // Export preset scrubs Chapter { node_id: 3 } to FirstChapter and does not carry page_number_first.
+    let exported = sess
+        .export_preset(&ExportPresetArgs {
+            volume_id: Some(1),
+            name: Some("Craft".into()),
+            description: None,
+            include_direction: false,
+        })
+        .expect("export preset");
+    assert!(!exported.preset_json.contains("\"node_id\""));
+    assert!(exported.preset_json.contains("\"first_chapter\""));
+    assert!(!exported.preset_json.contains("241"));
+
+    // Merging Chapter 1 (NodeId(3)) into Prologue (NodeId(2)) remaps the anchor cleanly.
+    sess.merge_literary_with_previous(NodeId(3)).unwrap();
+    assert_eq!(
+        sess.project().unwrap().volumes[0].layout.page_number_start,
+        PageNumberStart::Chapter { node_id: NodeId(2) }
+    );
+    sess.project()
+        .unwrap()
+        .validate()
+        .expect("valid after merge");
+
+    // Anchor on container with intro blocks (NodeId(4)), then deleting its only block empties
+    // the container and degrades page_number_start cleanly to FirstChapter before ungrouping.
+    sess.set_typography(
+        1,
+        TypographyPatch {
+            page_number_start: Some(PageNumberStart::Chapter { node_id: NodeId(4) }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    sess.delete_blocks(NodeId(4), &[0]).unwrap();
+    assert_eq!(
+        sess.project().unwrap().volumes[0].layout.page_number_start,
+        PageNumberStart::FirstChapter
+    );
+    sess.ungroup_literary(NodeId(4)).unwrap();
+    sess.project()
+        .unwrap()
+        .validate()
+        .expect("valid after delete_blocks + ungroup");
+
+    // Reset settings restores all four page-numbering fields to defaults.
+    sess.reset_settings(
+        1,
+        &[
+            "page_number_position".into(),
+            "page_number_size_pt".into(),
+            "page_number_start".into(),
+            "page_number_first".into(),
+        ],
+        &[],
+        None,
+    )
+    .unwrap();
+    let reset = &sess.project().unwrap().volumes[0].layout;
+    assert_eq!(reset.page_number_position, PageNumberPosition::BottomCenter);
+    assert_eq!(reset.page_number_size_pt, 8.5);
+    assert_eq!(reset.page_number_start, PageNumberStart::FirstPage);
+    assert_eq!(reset.page_number_first, 1);
+
+    // Applying the exported preset preserves target volume's page_number_first while setting
+    // portable position, size, and FirstChapter start.
+    sess.set_typography(
+        1,
+        TypographyPatch {
+            page_number_first: Some(101),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    sess.apply_preset(&ApplyPresetArgs {
+        preset_json: exported.preset_json,
+        volume_id: Some(1),
+        apply_direction: false,
+    })
+    .unwrap();
+    let applied = &sess.project().unwrap().volumes[0].layout;
+    assert_eq!(applied.page_number_position, PageNumberPosition::TopOuter);
+    assert_eq!(applied.page_number_size_pt, 10.5);
+    assert_eq!(applied.page_number_start, PageNumberStart::FirstChapter);
+    assert_eq!(applied.page_number_first, 101);
+}

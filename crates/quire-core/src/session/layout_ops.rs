@@ -283,6 +283,26 @@ pub(super) fn apply_typography_patch(
     if let Some(v) = patch.page_number_position {
         next.layout.page_number_position = v;
     }
+    if let Some(v) = patch.page_number_size_pt {
+        next.layout.page_number_size_pt = v;
+    }
+    if let Some(v) = patch.page_number_start {
+        if let crate::model::PageNumberStart::Chapter { node_id } = v {
+            let Some(node) = work.find_node(node_id) else {
+                return Err(SessionError::NodeNotFound(node_id.0));
+            };
+            if node.blocks.is_empty() && !node.children.is_empty() {
+                return Err(SessionError::InvalidInput(format!(
+                    "page_number_start node {} is a divider container without chapter text",
+                    node_id.0
+                )));
+            }
+        }
+        next.layout.page_number_start = v;
+    }
+    if let Some(v) = patch.page_number_first {
+        next.layout.page_number_first = v;
+    }
     if let Some(v) = patch.running_head_size_pt {
         next.layout.running_head_size_pt = v;
     }

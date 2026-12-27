@@ -18,9 +18,9 @@ use crate::model::{
     ChapterHeadingStyle, ChapterLabelMode, ChapterStart, CreepMode, DEFAULT_PAPER_CALIPER_MM,
     DropCapStyle, DuplexMode, FlipEdge, ImageRotation, ImpositionFormat, ImpositionSpec,
     LayoutSpec, MarkLineStyle, MarkTone, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
-    PageArtworkFraming, PageDirection, PageNumberPosition, PageOrnamentSpec, PagePositioning,
-    PageSizeMode, PhysicalBook, Project, QUIRE_VERSION, RunningHeadRecto, ScalingMode,
-    SewingMarksSpec, SourceRotation, TextCase, TextDirection, TocConfig, TocStyle,
+    PageArtworkFraming, PageDirection, PageNumberPosition, PageNumberStart, PageOrnamentSpec,
+    PagePositioning, PageSizeMode, PhysicalBook, Project, QUIRE_VERSION, RunningHeadRecto,
+    ScalingMode, SewingMarksSpec, SourceRotation, TextCase, TextDirection, TocConfig, TocStyle,
     normalize_hex_color, validate_text_field,
 };
 use crate::sha256::sha256_hex;
@@ -210,6 +210,60 @@ where
                 return Ok(PresetDropCapSpec::None);
             }
             Err(serde::de::Error::custom(err))
+        }
+    }
+}
+
+fn de_page_number_start<'de, D>(deserializer: D) -> Result<PresetPageNumberStart, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    match serde_json::from_value::<PresetPageNumberStart>(val.clone()) {
+        Ok(parsed) => Ok(parsed),
+        Err(err) => {
+            if let Some(mode) = val
+                .as_object()
+                .and_then(|o| o.get("mode"))
+                .and_then(|v| v.as_str())
+            {
+                if mode == "chapter" {
+                    return Ok(PresetPageNumberStart::FirstChapter);
+                }
+                record_unknown_preset_enum("layout.page_number_start.mode", mode.to_string());
+                return Ok(PresetPageNumberStart::FirstPage);
+            }
+            Err(serde::de::Error::custom(err))
+        }
+    }
+}
+
+/// Portable page-number start rule carried in a `.quire-preset.json`. Book-specific chapter
+/// node IDs scrub down to `FirstChapter` so presets never bind foreign node IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum PresetPageNumberStart {
+    #[default]
+    FirstPage,
+    FirstChapter,
+}
+
+impl From<PageNumberStart> for PresetPageNumberStart {
+    fn from(start: PageNumberStart) -> Self {
+        match start {
+            PageNumberStart::FirstPage => Self::FirstPage,
+            PageNumberStart::FirstChapter | PageNumberStart::Chapter { .. } => Self::FirstChapter,
+        }
+    }
+}
+
+impl From<PresetPageNumberStart> for PageNumberStart {
+    fn from(start: PresetPageNumberStart) -> Self {
+        match start {
+            PresetPageNumberStart::FirstPage => Self::FirstPage,
+            PresetPageNumberStart::FirstChapter => Self::FirstChapter,
         }
     }
 }
@@ -663,6 +717,9 @@ pub struct PresetLayoutSpec {
     pub running_headers: bool,
     #[serde(deserialize_with = "de_page_number_position")]
     pub page_number_position: PageNumberPosition,
+    pub page_number_size_pt: f64,
+    #[serde(deserialize_with = "de_page_number_start")]
+    pub page_number_start: PresetPageNumberStart,
     pub running_head_size_pt: f64,
     #[serde(deserialize_with = "de_running_head_case")]
     pub running_head_case: TextCase,
@@ -733,6 +790,8 @@ impl Default for PresetLayoutSpec {
             widow_orphan_control: d.widow_orphan_control,
             running_headers: d.running_headers,
             page_number_position: d.page_number_position,
+            page_number_size_pt: d.page_number_size_pt,
+            page_number_start: d.page_number_start.into(),
             running_head_size_pt: d.running_head_size_pt,
             running_head_case: d.running_head_case,
             running_head_italic: d.running_head_italic,
@@ -1212,6 +1271,8 @@ pub(crate) fn build_craft_preset(
         widow_orphan_control: layout.widow_orphan_control,
         running_headers: layout.running_headers,
         page_number_position: layout.page_number_position,
+        page_number_size_pt: layout.page_number_size_pt,
+        page_number_start: layout.page_number_start.into(),
         running_head_size_pt: layout.running_head_size_pt,
         running_head_case: layout.running_head_case,
         running_head_italic: layout.running_head_italic,
@@ -1503,6 +1564,8 @@ fn apply_layout_from_preset(l: &mut LayoutSpec, preset: &PresetLayoutSpec) {
     l.widow_orphan_control = preset.widow_orphan_control;
     l.running_headers = preset.running_headers;
     l.page_number_position = preset.page_number_position;
+    l.page_number_size_pt = preset.page_number_size_pt;
+    l.page_number_start = preset.page_number_start.into();
     l.running_head_size_pt = preset.running_head_size_pt;
     l.running_head_case = preset.running_head_case;
     l.running_head_italic = preset.running_head_italic;
@@ -2601,7 +2664,7 @@ mod tests {
     fn craft_settings_round_trip_through_presets_and_legacy_monospace_name_applies() {
         use crate::model::{
             AccentTargets, ChapterHeadingOrnamentPosition, ChapterLabelMode, OpeningLeadIn,
-            OpeningLeadInStyle, RunningHeadRecto, TextCase,
+            OpeningLeadInStyle, PageNumberPosition, PageNumberStart, RunningHeadRecto, TextCase,
         };
         let craft = |l: &LayoutSpec| {
             serde_json::json!([
@@ -2623,6 +2686,9 @@ mod tests {
                 l.title_page_ornament,
                 l.divider_ornament,
                 l.end_page_ornament,
+                l.page_number_position,
+                l.page_number_size_pt,
+                l.page_number_start,
                 l.running_head_size_pt,
                 l.running_head_case,
                 l.running_head_italic,
@@ -2667,6 +2733,9 @@ mod tests {
             ornament.gap_mm = 9.0 + step;
             ornament.show_rule = !ornament.show_rule;
         }
+        l.page_number_position = PageNumberPosition::None;
+        l.page_number_size_pt = 10.5;
+        l.page_number_start = PageNumberStart::FirstChapter;
         l.running_head_size_pt = 9.5;
         l.running_head_case = TextCase::Uppercase;
         l.running_head_italic = false;

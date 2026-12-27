@@ -36,11 +36,13 @@ use crate::export::{
     ExportBlock, ExportManuscriptArgs, ExportNode, ExportScope, resolve_export_blocks_with_source,
     resolve_target_volume,
 };
+use crate::model::bounds::{PAGE_NUMBER_FIRST_MAX, PAGE_NUMBER_FIRST_MIN};
 use crate::model::{
     AddedPageKind, AddedPagePosition, AddedPageStart, ChapterNumbers, ChapterStart, LayoutSpec,
-    LiteraryNode, NodeId, PhysicalBook, TocStyle, Work,
+    LiteraryNode, NodeId, PageNumberPosition, PhysicalBook, TocStyle, Work,
 };
 use crate::structure::volume_openings;
+use crate::typeset::markup::{ResolvedPageNumberAnchor, resolve_page_number_anchor};
 use crate::typeset::{effective_chapter_break_space_mm, volume_zero_heading_tracking};
 
 /// The deepest level that Word counts titles to and has contents styles for. Titles below it
@@ -352,10 +354,52 @@ impl<'a> DocxBuildCtx<'a> {
             }
         };
 
+        let anchor = if layout.page_number_position == PageNumberPosition::None {
+            ResolvedPageNumberAnchor::FirstPage
+        } else {
+            resolve_page_number_anchor(
+                layout.page_number_start,
+                units.iter().filter_map(|unit| match unit {
+                    Unit::Introduction(t) | Unit::Chapter { title: t, .. } => {
+                        Some((t.node.node_id, t.node.kind))
+                    }
+                    _ => None,
+                }),
+            )
+        };
+        let first_folio = layout
+            .page_number_first
+            .clamp(PAGE_NUMBER_FIRST_MIN as u16, PAGE_NUMBER_FIRST_MAX as u16);
+        let mut before_num_start = matches!(anchor, ResolvedPageNumberAnchor::AtNode(_));
+        let mut pending_first_page_num = (layout.page_number_position != PageNumberPosition::None
+            && anchor == ResolvedPageNumberAnchor::FirstPage
+            && first_folio != 1)
+            .then_some(first_folio);
+
         let mut sections = BodySections::default();
         let mut page_end = PageEnd::Page;
         for unit in &units {
-            let section = self.section_of(unit, page_end, &edition);
+            let is_num_start_unit = matches!(
+                unit,
+                Unit::Introduction(t) | Unit::Chapter { title: t, .. }
+                    if anchor == ResolvedPageNumberAnchor::AtNode(t.node.node_id)
+            );
+            if is_num_start_unit {
+                before_num_start = false;
+            }
+            let page_num_start = if is_num_start_unit {
+                Some(first_folio)
+            } else {
+                pending_first_page_num.take()
+            };
+            let section = self.section_of(
+                unit,
+                page_end,
+                &edition,
+                before_num_start,
+                page_num_start,
+                is_num_start_unit,
+            );
             let flows = section.start == SectionStart::SamePage;
             sections.begin(self, section, &edition)?;
             self.emit_unit(unit, flows, &units, &mut sections, &edition)?;
@@ -386,9 +430,18 @@ impl<'a> DocxBuildCtx<'a> {
     }
 
     /// The section `unit` prints in. `page_end` is what comes right before it: a chapter that
-    /// starts on the same page goes under text, and on a new page after a plate.
-    fn section_of(&self, unit: &Unit<'_, 'a>, page_end: PageEnd, edition: &Edition<'_>) -> Section {
-        let start_of_text = match (self.layout.chapter_start, page_end) {
+    /// starts on the same page goes under text, and on a new page after a plate or when page
+    /// numbering begins at this chapter.
+    fn section_of(
+        &self,
+        unit: &Unit<'_, 'a>,
+        page_end: PageEnd,
+        edition: &Edition<'_>,
+        suppress_folio: bool,
+        page_num_start: Option<u16>,
+        is_num_start_unit: bool,
+    ) -> Section {
+        let mut start_of_text = match (self.layout.chapter_start, page_end) {
             (ChapterStart::SamePage, PageEnd::Text) => SectionStart::SamePage,
             (ChapterStart::SamePage, PageEnd::Plate) | (ChapterStart::NextPage, _) => {
                 SectionStart::NextPage
@@ -397,6 +450,9 @@ impl<'a> DocxBuildCtx<'a> {
                 SectionStart::Recto
             }
         };
+        if is_num_start_unit && start_of_text == SectionStart::SamePage {
+            start_of_text = SectionStart::NextPage;
+        }
         let (start, margins, vertical_align) = match unit {
             Unit::TitlePage | Unit::Divider { .. } | Unit::EndPage => {
                 (SectionStart::Recto, Margins::Blank, "")
@@ -434,6 +490,8 @@ impl<'a> DocxBuildCtx<'a> {
             margins,
             vertical_align,
             bleeds: false,
+            suppress_folio,
+            page_num_start,
         }
     }
 

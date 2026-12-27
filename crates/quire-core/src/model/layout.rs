@@ -12,10 +12,10 @@ use super::bounds::{
     MARGIN_BOTTOM_DEFAULT_MM, MARGIN_INNER_DEFAULT_MM, MARGIN_OUTER_DEFAULT_MM,
     MARGIN_TOP_DEFAULT_MM, MAX_ADDED_PAGE_NAME_CHARS, MAX_ADDED_PAGE_SOURCE_CHARS,
     MAX_ADDED_PAGE_TEXT_CHARS, MAX_ADDED_PAGES, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS,
-    NumericBound, OPENING_LEAD_IN_WORDS_DEFAULT, PAGE_ORNAMENT_GAP_DEFAULT_MM,
-    PAGE_ORNAMENT_HEIGHT_DEFAULT_MM, PAGE_ORNAMENT_OPACITY_DEFAULT, RUNNING_HEAD_SIZE_DEFAULT_PT,
-    SCENE_BREAK_HEIGHT_DEFAULT_MM, TEXT_BLOCK_MIN_MM, TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM,
-    TRIM_WIDTH_DEFAULT_MM,
+    NumericBound, OPENING_LEAD_IN_WORDS_DEFAULT, PAGE_NUMBER_FIRST_DEFAULT,
+    PAGE_NUMBER_SIZE_DEFAULT_PT, PAGE_ORNAMENT_GAP_DEFAULT_MM, PAGE_ORNAMENT_HEIGHT_DEFAULT_MM,
+    PAGE_ORNAMENT_OPACITY_DEFAULT, RUNNING_HEAD_SIZE_DEFAULT_PT, SCENE_BREAK_HEIGHT_DEFAULT_MM,
+    TEXT_BLOCK_MIN_MM, TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM, TRIM_WIDTH_DEFAULT_MM,
 };
 use super::imposition::ImpositionSpec;
 use super::language::{normalize_language_tag, primary_lang_subtag};
@@ -268,14 +268,44 @@ pub fn normalize_hex_color(raw: &str) -> Option<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PageNumberPosition {
+    None,
     #[default]
     BottomCenter,
     BottomOuter,
-    /// Classic trade-book page number on the outer edge of the running header.
+    // Classic trade-book page number on the outer edge of the running header.
     TopOuter,
+}
+
+/// Where printed page numbering begins. Physical page indices used for imposition and spreads
+/// never shift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PageNumberStart {
+    // Blind-folio counting from physical leaf 1 (front-matter pages stay unnumbered).
+    #[default]
+    FirstPage,
+    // Start printed numbering at the first body `NodeKind::Chapter`; earlier pages stay unnumbered.
+    FirstChapter,
+    // Start printed numbering at one specific chapter in the book.
+    Chapter {
+        node_id: NodeId,
+    },
+}
+
+impl PageNumberStart {
+    pub const fn node_id(self) -> Option<NodeId> {
+        match self {
+            Self::Chapter { node_id } => Some(node_id),
+            Self::FirstPage | Self::FirstChapter => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1051,6 +1081,14 @@ fn default_chapter_after_space_mm() -> f64 {
 
 fn default_running_head_size_pt() -> f64 {
     RUNNING_HEAD_SIZE_DEFAULT_PT
+}
+
+fn default_page_number_size_pt() -> f64 {
+    PAGE_NUMBER_SIZE_DEFAULT_PT
+}
+
+fn default_page_number_first() -> u16 {
+    PAGE_NUMBER_FIRST_DEFAULT as u16
 }
 
 fn default_page_ornament_height_mm() -> f64 {
@@ -1899,6 +1937,14 @@ pub struct LayoutSpec {
     /// as `folio_position`.
     #[serde(default, alias = "folio_position")]
     pub page_number_position: PageNumberPosition,
+    #[serde(default = "default_page_number_size_pt")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 6.5, max = 12.0)))]
+    pub page_number_size_pt: f64,
+    #[serde(default)]
+    pub page_number_start: PageNumberStart,
+    #[serde(default = "default_page_number_first")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 9999)))]
+    pub page_number_first: u16,
     #[serde(default = "default_running_head_size_pt")]
     #[cfg_attr(feature = "schemars", schemars(range(min = 6.5, max = 12.0)))]
     pub running_head_size_pt: f64,
@@ -2349,6 +2395,16 @@ impl LayoutSpec {
             self.running_head_size_pt,
             Some(RangeUnit::Pt),
         )?;
+        b.page_number_size_pt.check(
+            "page_number_size_pt",
+            self.page_number_size_pt,
+            Some(RangeUnit::Pt),
+        )?;
+        b.page_number_first.check(
+            "page_number_first",
+            usize::from(self.page_number_first),
+            None,
+        )?;
         b.running_head_tracking_em.check(
             "running_head_tracking_em",
             self.running_head_tracking_em,
@@ -2663,6 +2719,9 @@ impl Default for LayoutSpec {
             widow_orphan_control: true,
             running_headers: true,
             page_number_position: PageNumberPosition::BottomCenter,
+            page_number_size_pt: default_page_number_size_pt(),
+            page_number_start: PageNumberStart::FirstPage,
+            page_number_first: default_page_number_first(),
             running_head_size_pt: default_running_head_size_pt(),
             running_head_case: TextCase::AsWritten,
             running_head_italic: true,

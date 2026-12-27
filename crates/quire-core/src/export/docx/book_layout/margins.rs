@@ -8,8 +8,8 @@ use super::styles::{self, COLLAPSED_LINE, RunLook, accent, text_runs};
 use super::{Edition, twips};
 use crate::error::SessionError;
 use crate::model::bounds::{
-    RUNNING_HEAD_SIZE_MAX_PT, RUNNING_HEAD_SIZE_MIN_PT, RUNNING_HEAD_TRACKING_MAX_EM,
-    RUNNING_HEAD_TRACKING_MIN_EM,
+    BOUNDS, PAGE_NUMBER_SIZE_MAX_PT, RUNNING_HEAD_SIZE_MAX_PT, RUNNING_HEAD_SIZE_MIN_PT,
+    RUNNING_HEAD_TRACKING_MAX_EM, RUNNING_HEAD_TRACKING_MIN_EM,
 };
 use crate::model::{LayoutSpec, MM_TO_PT, PageDirection, PageNumberPosition, RunningHeadRecto};
 use crate::typeset::markup::marginal_clearance_mm;
@@ -89,6 +89,10 @@ pub(super) struct Section {
     pub(super) opens_text: bool,
     /// Whether a picture reaches the edges of its pages.
     pub(super) bleeds: bool,
+    /// Suppresses printed folios on pages before the numbering anchor while keeping running heads.
+    pub(super) suppress_folio: bool,
+    /// Restarts printed page numbering at this section (`<w:pgNumType w:start="N"/>`).
+    pub(super) page_num_start: Option<u16>,
 }
 
 /// A side of the page as it lies open.
@@ -108,14 +112,18 @@ enum FolioPlace {
 
 /// Whether left and right pages differ in their margins.
 pub(super) fn facing_pages_differ(layout: &LayoutSpec) -> bool {
-    layout.running_headers || layout.page_number_position != PageNumberPosition::BottomCenter
+    layout.running_headers
+        || matches!(
+            layout.page_number_position,
+            PageNumberPosition::BottomOuter | PageNumberPosition::TopOuter
+        )
 }
 
 /// Places the running head and the page number where print has them: the head on its line and the
 /// foot of the page number each keep their distance to the edge of the paper.
 pub(super) fn set_margin_lines(page: &mut PageSetup, layout: &LayoutSpec) {
     let (head_mm, foot_mm) = marginal_clearance_mm(layout);
-    let line_mm = 1.25 * RUNNING_HEAD_SIZE_MAX_PT / MM_TO_PT;
+    let line_mm = 1.25 * RUNNING_HEAD_SIZE_MAX_PT.max(PAGE_NUMBER_SIZE_MAX_PT) / MM_TO_PT;
     // A header or footer that reaches the text moves the text.
     let within = |clearance_mm: f64, margin: u32| {
         twips(clearance_mm).min(margin.saturating_sub(twips(line_mm)))
@@ -178,16 +186,22 @@ impl MarginParts {
         section: &Section,
         edition: &Edition<'_>,
     ) -> Result<SectionProps, SessionError> {
+        let effective_position = if section.suppress_folio {
+            PageNumberPosition::None
+        } else {
+            ctx.layout.page_number_position
+        };
         let lines = MarginLines {
             layout: ctx.layout,
+            effective_position,
             is_rtl: ctx.is_rtl,
             right_bound: edition.page.binding.side == PageDirection::Rtl,
             edition,
         };
         // A chapter opens without its running head. With nothing at the top of any page the first
         // one is like the others.
-        let has_top_line = ctx.layout.running_headers
-            || ctx.layout.page_number_position == PageNumberPosition::TopOuter;
+        let has_top_line =
+            ctx.layout.running_headers || effective_position == PageNumberPosition::TopOuter;
         let opens_page = has_top_line && section.opens_text;
         let mut pages = vec![("default", lines.of_page(&section.margins, true))];
         if facing_pages_differ(ctx.layout) {
@@ -217,6 +231,7 @@ impl MarginParts {
                 SectionStart::NextPage => "<w:type w:val=\"nextPage\"/>",
                 SectionStart::SamePage => "<w:type w:val=\"continuous\"/>",
             },
+            page_num_start: section.page_num_start,
             vertical_align: section.vertical_align,
             title_page: if opens_page { "<w:titlePg/>" } else { "" },
         })
@@ -226,6 +241,7 @@ impl MarginParts {
 /// Writes the lines of the top and bottom margins.
 struct MarginLines<'e> {
     layout: &'e LayoutSpec,
+    effective_position: PageNumberPosition,
     is_rtl: bool,
     right_bound: bool,
     edition: &'e Edition<'e>,
@@ -243,20 +259,22 @@ impl MarginLines<'_> {
 
     /// The header and the footer of a page inside a section.
     fn of_page(&self, margins: &Margins, is_recto: bool) -> (String, String) {
-        let position = self.layout.page_number_position;
+        let position = self.effective_position;
         let outer = self.outer(is_recto);
         let folio_foot = match position {
+            PageNumberPosition::None | PageNumberPosition::TopOuter => blank(),
             PageNumberPosition::BottomCenter => self.folio(FolioPlace::Center),
             PageNumberPosition::BottomOuter => self.folio(FolioPlace::Side(outer)),
-            PageNumberPosition::TopOuter => blank(),
         };
         let head = match margins {
             Margins::Blank => return (blank(), blank()),
             Margins::Contents => {
-                return if position == PageNumberPosition::TopOuter {
-                    (blank(), self.folio(FolioPlace::Center))
-                } else {
-                    (blank(), folio_foot)
+                return match position {
+                    PageNumberPosition::None => (blank(), blank()),
+                    PageNumberPosition::TopOuter => (blank(), self.folio(FolioPlace::Center)),
+                    PageNumberPosition::BottomCenter | PageNumberPosition::BottomOuter => {
+                        (blank(), folio_foot)
+                    }
                 };
             }
             Margins::Introduction if self.layout.running_head_recto != RunningHeadRecto::Book => {
@@ -279,7 +297,8 @@ impl MarginLines<'_> {
     /// The header and the footer of the page a chapter opens on, which has no running head. A page
     /// number that belongs beside the head goes to the foot.
     fn of_opening_page(&self, start: SectionStart) -> (String, String) {
-        let place = match self.layout.page_number_position {
+        let place = match self.effective_position {
+            PageNumberPosition::None => return (blank(), blank()),
             PageNumberPosition::BottomCenter | PageNumberPosition::TopOuter => FolioPlace::Center,
             PageNumberPosition::BottomOuter if start == SectionStart::Recto => {
                 FolioPlace::Side(self.outer(true))
@@ -330,6 +349,12 @@ impl MarginLines<'_> {
 
     fn page_number(&self) -> String {
         let look = RunLook {
+            size_pt: Some(
+                BOUNDS
+                    .layout
+                    .page_number_size_pt
+                    .clamp(self.layout.page_number_size_pt),
+            ),
             rtl: self.is_rtl,
             ..RunLook::default()
         };

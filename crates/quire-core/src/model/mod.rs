@@ -42,7 +42,7 @@ pub use layout::{
     ChapterStart, DropCapStyle, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec,
     ImageSpecPatch, LayoutSpec, MAX_IMAGE_CAPTION_CHARS, MAX_OCCURRENCE_CAPTION_OVERRIDES,
     MarginAnchor, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit, PageArtworkFraming,
-    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PageOrnamentPatch,
+    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PageNumberStart, PageOrnamentPatch,
     PageOrnamentSpec, PageSizeMode, RunningHeadRecto, SourceWritingMode, TextCase, TextDirection,
     TocConfig, TocStyle, TrimPreset, format_f64_compact, initial_asset_letter, normalize_hex_color,
     validate_text_field,
@@ -706,6 +706,14 @@ impl Project {
                     }
                 }
             }
+            if let PageNumberStart::Chapter { node_id } = vol.layout.page_number_start
+                && !node_map.contains_key(&node_id)
+            {
+                return Err(SpecError::Structure(format!(
+                    "volume {} page_number_start references unknown node_id {}",
+                    vol.id, node_id.0
+                )));
+            }
             for (&nid, indices) in &vol.layout.keep_with_next_blocks {
                 let Some(&node) = node_map.get(&nid) else {
                     return Err(SpecError::Structure(format!(
@@ -894,6 +902,12 @@ impl Project {
                 return Err(SpecError::Structure(format!(
                     "PDF volume {} must not contain added_pages",
                     vol.id
+                )));
+            }
+            if let PageNumberStart::Chapter { node_id } = vol.layout.page_number_start {
+                return Err(SpecError::Structure(format!(
+                    "PDF volume {} page_number_start must not reference literary node_id {}",
+                    vol.id, node_id.0
                 )));
             }
             if !vol.node_ids.is_empty() {

@@ -352,6 +352,7 @@ fn live_max_node_id(project: &Project) -> u32 {
                 .chain(v.layout.chapter_overrides.keys())
                 .chain(v.layout.keep_with_next_blocks.keys())
                 .copied()
+                .chain(v.layout.page_number_start.node_id())
                 .chain(
                     v.layout
                         .added_pages
@@ -1186,6 +1187,12 @@ pub fn append_into_with_limit(
         layout.divider_page_framings.clear();
         layout.keep_with_next_blocks.clear();
         layout.added_pages.clear();
+        if matches!(
+            layout.page_number_start,
+            crate::model::PageNumberStart::Chapter { .. }
+        ) {
+            layout.page_number_start = crate::model::PageNumberStart::FirstChapter;
+        }
         project.volumes.push(PhysicalBook {
             id: next_vol_id,
             title: new_title,

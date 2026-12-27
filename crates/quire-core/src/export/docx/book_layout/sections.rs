@@ -43,7 +43,10 @@ impl BodySections {
     ) -> Result<(), SessionError> {
         self.after_plate = None;
         let stays = section.start == SectionStart::SamePage
-            && (self.open.as_ref()).is_some_and(|(open, _)| open.margins == section.margins);
+            && section.page_num_start.is_none()
+            && (self.open.as_ref()).is_some_and(|(open, _)| {
+                open.margins == section.margins && open.suppress_folio == section.suppress_folio
+            });
         if stays {
             return Ok(());
         }
@@ -61,16 +64,19 @@ impl BodySections {
         edition: &Edition<'_>,
     ) -> Result<(), SessionError> {
         let mut start = SectionStart::NextPage;
+        let mut plate_page_num_start = None;
         if self.after_plate.is_none()
             && let Some((text, from)) = &self.open
         {
             self.after_plate = Some(Section {
                 start: SectionStart::NextPage,
                 opens_text: false,
+                page_num_start: None,
                 ..text.clone()
             });
             if *from == ctx.body_xml.len() {
                 start = text.start;
+                plate_page_num_start = text.page_num_start;
                 self.open = None;
             }
         }
@@ -81,6 +87,8 @@ impl BodySections {
             vertical_align: "",
             opens_text: false,
             bleeds,
+            suppress_folio: true,
+            page_num_start: plate_page_num_start,
         };
         self.open = Some((plate, ctx.body_xml.len()));
         Ok(())

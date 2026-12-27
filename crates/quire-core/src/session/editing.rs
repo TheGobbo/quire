@@ -686,6 +686,7 @@ impl QuireSession {
                         .chain(v.layout.chapter_overrides.keys())
                         .chain(v.layout.keep_with_next_blocks.keys())
                         .copied()
+                        .chain(v.layout.page_number_start.node_id())
                         .chain(
                             v.layout
                                 .added_pages
@@ -774,6 +775,9 @@ impl QuireSession {
                         AddedPagePosition::AfterDivider { node_id } if node_id == container_id
                     )
                 });
+                if vol.layout.page_number_start.node_id() == Some(container_id) {
+                    vol.layout.page_number_start = crate::model::PageNumberStart::FirstChapter;
+                }
             }
             prune_occurrence_caption_overrides_for_node(&mut project.image_overrides, container_id);
             self.project_mut()?.refresh_book_subtitles()?;
@@ -1123,6 +1127,10 @@ impl QuireSession {
                         AddedPagePosition::AfterDivider { node_id: nid } if nid == node_id
                     )
                 });
+                if vol.layout.page_number_start.node_id() == Some(node_id) {
+                    vol.layout.page_number_start =
+                        crate::model::PageNumberStart::Chapter { node_id: target_id };
+                }
             }
 
             // Drop any volume emptied by removing `node_id` (only possible when another volume
@@ -1865,8 +1873,18 @@ impl QuireSession {
                 .ok_or(SessionError::UnsupportedForPdf("delete_blocks"))?;
             let n =
                 delete_blocks(work, node_id, block_indices).map_err(SessionError::InvalidInput)?;
+            let became_empty_container = work
+                .find_node(node_id)
+                .is_some_and(|node| node.blocks.is_empty() && !node.children.is_empty());
             BlockRelocation::delete(node_id, block_indices)
                 .apply(&mut project.volumes, &mut project.image_overrides);
+            if became_empty_container {
+                for vol in &mut project.volumes {
+                    if vol.layout.page_number_start.node_id() == Some(node_id) {
+                        vol.layout.page_number_start = crate::model::PageNumberStart::FirstChapter;
+                    }
+                }
+            }
             Ok(n)
         })();
         if let (Ok(1), Some(edit)) = (&res, &mut pending) {
@@ -2843,6 +2861,7 @@ fn max_volume_node_ref(volumes: &[PhysicalBook]) -> u32 {
                 .chain(v.layout.chapter_overrides.keys())
                 .chain(v.layout.keep_with_next_blocks.keys())
                 .copied()
+                .chain(v.layout.page_number_start.node_id())
                 .chain(
                     v.layout
                         .added_pages

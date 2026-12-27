@@ -304,10 +304,12 @@ impl<'a> DocxBuildCtx<'a> {
                 _ => {}
             }
         }
+        let omit_pages = self.layout.page_number_position == crate::model::PageNumberPosition::None;
         let instruction = format!(
-            "TOC \\o \"1-{}\" \\h \\z \\u{}",
+            "TOC \\o \"1-{}\" \\h \\z \\u{}{}",
             contents.levels,
-            if lists_added_page { " \\f" } else { "" }
+            if lists_added_page { " \\f" } else { "" },
+            if omit_pages { " \\n" } else { "" },
         );
         let r_pr = RunLook {
             rtl: self.is_rtl,
