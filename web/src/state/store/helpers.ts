@@ -70,7 +70,6 @@ export function initialEditToolState(): EditToolState {
     wordSelectedKey: null,
     wordGroupIndex: 0,
     wordOccurrenceIndex: 0,
-    returnToWords: false,
     findQuery: '',
     replaceText: '',
     ...DEFAULT_FIND_OPTIONS,

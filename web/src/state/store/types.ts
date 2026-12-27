@@ -239,7 +239,11 @@ export interface EditToolState {
   /** Restore a selection past Load more, or its successor if a fix removed the group. */
   wordGroupIndex: number;
   wordOccurrenceIndex: number;
-  returnToWords: boolean;
+  /** Restore the draft only on the same word and revision. Initial exclusions aren't manual edits. */
+  returnToWords?: {
+    draft: { key: string; value: string; version: number };
+    skippedKeys: readonly string[];
+  };
   findQuery: string;
   replaceText: string;
   caseSensitive: boolean;
@@ -746,7 +750,7 @@ export interface StudioActions {
    * active dialog, so a write that finishes after it closed never reopens it over another dialog.
    */
   retargetPageDesign: (target: PageDesignTarget) => void;
-  fixReviewWord: (findQuery: string, replaceWith: string, wholeWord: boolean) => void;
+  fixReviewWord: (findQuery: string, replaceWith: string, review?: { version: number; skippedKeys: string[] }) => void;
   refreshDictionaries: () => Promise<boolean>;
   installDictionaryArchive: (input: Parameters<QuireClient['installDictionaryArchive']>[0]) =>
     Promise<Awaited<ReturnType<QuireClient['installDictionaryArchive']>> | null>;

@@ -975,59 +975,51 @@
     max-height: calc(100dvh - var(--q-guide-dock-bottom, 0px) - var(--q-kb-inset, 0px));
   }
 
-  .dialogWide .dialogHeader,
-  .dialogXl .dialogHeader {
+  /* A nested confirmation has its own size, description and footer. */
+  :is(.dialogWide, .dialogXl) > .dialogHeader {
     min-height: 48px;
     height: 48px;
     padding-block: 4px;
     padding-inline: 12px 6px;
   }
 
-  .dialogWide .dialogBody,
-  .dialogXl .dialogBody {
+  :is(.dialogWide, .dialogXl) > .dialogBodyWrap > .dialogBody {
     padding-inline: var(--q-space-3);
   }
 
-  .dialogWide .dialogBodyFill,
-  .dialogXl .dialogBodyFill {
+  :is(.dialogWide, .dialogXl) > .dialogBodyWrap > .dialogBodyFill {
     padding-block: 10px;
   }
 
-  .dialogWide .dialogTitle,
-  .dialogXl .dialogTitle {
+  :is(.dialogWide, .dialogXl) > .dialogHeader > .dialogHeaderText > .dialogTitle {
     font-size: var(--q-text-lg);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .dialogWide .dialogDesc,
-  .dialogXl .dialogDesc {
+  :is(.dialogWide, .dialogXl) > .dialogHeader > .dialogHeaderText > .dialogDesc {
     display: none;
   }
 
-  .dialogWide .dialogHeader [data-q-dialog-dismiss],
-  .dialogXl .dialogHeader [data-q-dialog-dismiss] {
+  :is(.dialogWide, .dialogXl) > .dialogHeader > [data-q-dialog-dismiss] {
     width: 40px;
     height: 40px;
     min-width: 40px;
     min-height: 40px;
   }
 
-  .dialogWide .dialogFooter,
-  .dialogXl .dialogFooter {
+  :is(.dialogWide, .dialogXl) > .dialogFooter {
     min-height: 56px;
     flex-wrap: wrap;
     padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
   }
 
-  .dialogWide .dialogFooterGuard,
-  .dialogXl .dialogFooterGuard {
+  :is(.dialogWide, .dialogXl) > .dialogFooterGuard {
     overflow: visible;
   }
 
-  .dialogWide .dialogFooterGuard > .dialogDirtyGuard,
-  .dialogXl .dialogFooterGuard > .dialogDirtyGuard {
+  :is(.dialogWide, .dialogXl) > .dialogFooterGuard > .dialogDirtyGuard {
     position: absolute;
     inset-inline: 8px;
     inset-block-end: calc(8px + env(safe-area-inset-bottom, 0px));
@@ -1037,8 +1029,7 @@
 }
 
 /* Keyboard open on portrait phone: dialogs end at keyboard and hide footer (§2.9.1) */
-:global(:root[data-kb-open]) .dialogWide .dialogFooter,
-:global(:root[data-kb-open]) .dialogXl .dialogFooter {
+:global(:root[data-kb-open]) :is(.dialogWide, .dialogXl) > .dialogFooter {
   display: none;
 }
 

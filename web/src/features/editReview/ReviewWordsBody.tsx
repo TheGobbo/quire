@@ -99,7 +99,14 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
       filterButton.current?.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
     }
   }, [applying, key]);
-  const [custom, setCustom] = useState<{ key: string; value: string; version: number }>();
+  const [custom, setCustom] = useState(editTool.returnToWords?.draft);
+  const { setPreview } = list;
+  useLayoutEffect(() => {
+    const origin = editTool.returnToWords;
+    if (!origin) return;
+    if (origin.draft.version === version && origin.draft.key === editTool.wordSelectedKey) setPreview(true);
+    patch({ returnToWords: undefined });
+  }, [editTool.returnToWords, editTool.wordSelectedKey, version, setPreview, patch]);
   const updateFilter = (next: string) => {
     if (maxFilterChars === undefined) return;
     const bounded = clampUnicodeScalars(next, maxFilterChars);

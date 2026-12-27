@@ -20,8 +20,9 @@ notes.
   unfamiliar spellings from Manuscript or Print Check. Type a correction or choose a
   suggestion to preview it. Replace one occurrence or confirm **Replace all** after
   checking the scope and count. Extra matches in excluded chapters, code or longer
-  words stay unchanged. You can still inspect a highlighted spelling in **Find & Replace**
-  when it needs a manual check. Change the book language in the dictionary panel.
+  words stay unchanged. When those matches can be checked individually, open **Find &
+  Replace** from the confirmation to inspect them. They start unchecked. Go back to
+  **Review Words** to pick up your draft. Change the book language in the dictionary panel.
   **Allow in book** saves a spelling in the `.quire` file. Replacements and allowances
   support Undo. **Hide for now** leaves the book unchanged. Undo brings back the hidden
   word at the same occurrence.

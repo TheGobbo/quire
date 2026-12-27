@@ -35,7 +35,8 @@ export function FindInputsBar({ fault }: { fault?: string }) {
         onChange={(val) =>
           patchEditTool({
             replaceText: val,
-            skippedKeys: [],
+            // Correcting the draft must not opt extra matches into a word review.
+            skippedKeys: editTool.returnToWords?.skippedKeys.length ? editTool.skippedKeys : [],
             skipsResetChapter: null,
           })
         }

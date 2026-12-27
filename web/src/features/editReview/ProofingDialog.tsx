@@ -12,7 +12,8 @@ import styles from './EditReview.module.css';
 const ReviewWordsBody = lazy(() => import('./ReviewWordsBody'));
 
 function hasSkips(s: StudioState) {
-  return s.editTool.skippedKeys.length > 0 || s.splitTool.excludedKeys.length > 0;
+  const { skippedKeys, returnToWords } = s.editTool;
+  return (skippedKeys.length > 0 && skippedKeys !== returnToWords?.skippedKeys) || s.splitTool.excludedKeys.length > 0;
 }
 
 /** Keep the dialog and its original focus target alive while a pass changes its actions. */

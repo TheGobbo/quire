@@ -28,11 +28,11 @@ async function catalog(page: Page) {
   return requests;
 }
 
-async function openWords(page: Page, viewport = viewports[0]) {
+async function openWords(page: Page, viewport = viewports[0], source = manuscript) {
   const requests = await catalog(page);
   await openStudio(page, viewport);
   await page.getByTestId('input-import-file').setInputFiles({
-    name: 'review.md', mimeType: 'text/markdown', buffer: Buffer.from(manuscript),
+    name: 'review.md', mimeType: 'text/markdown', buffer: Buffer.from(source),
   });
   await expect(page.getByTestId('project-title')).toHaveText('review');
   await dismissVisibleNotices(page);
@@ -51,7 +51,8 @@ for (const { code: locale } of SUPPORTED_LOCALES) {
   for (const theme of ['light', 'dark']) {
     test(`word and dictionary controls remain reachable in ${theme} (${locale})`, async ({ page }, testInfo) => {
       await setProofingPreferences(page, theme, locale);
-      const requests = await openWords(page);
+      const requests = await openWords(page, viewports[0], manuscript + '\n\n~~~\nl0ve\n~~~');
+      const scope = JSON.parse(readFileSync(`src/i18n/locales/${locale}.json`, 'utf8'))['edit.scopeManuscript'];
       await expect(page.getByTestId('toast-ok')).toHaveCount(0);
       const id = (name: string) => page.getByTestId(name);
       for (const viewport of viewports) {
@@ -68,6 +69,22 @@ for (const { code: locale } of SUPPORTED_LOCALES) {
         await expect(id('proof-position')).toHaveText('2 / 2');
         await page.mouse.move(0, 0);
         await inspect(page, 'replace-all-' + suffix);
+        const correction = 'Donaudampfschifffahrtsgesellschaft';
+        await id('word-custom-replace').fill(correction);
+        await id('word-replace-menu').click();
+        await id('word-replace-all').click();
+        const confirm = id('word-replace-confirm');
+        await expect(confirm.getByText(scope)).toBeVisible();
+        await expect(confirm.locator('bdi')).toHaveText(['l0ve', correction]);
+        // A long replacement can move below the original, but must not break a short word.
+        expect(await confirm.locator('bdi').first().evaluate((word) =>
+          word.clientHeight <= Math.ceil(parseFloat(getComputedStyle(word).lineHeight)))).toBe(true);
+        await expect(id('word-review-in-find')).toBeVisible();
+        await expect(id('word-confirm-all')).toBeEnabled();
+        await inspect(page, 'confirm-' + suffix);
+        await page.keyboard.press('Escape');
+        await expect(confirm).toBeHidden();
+        await expect(id('word-custom-replace')).toHaveValue(correction);
         await hits();
         await id('word-group-broken_hyphen').click();
         await expect(current).toHaveText('para- graph');
@@ -333,6 +350,20 @@ test('Review Words replaces only the reviewed hits when the editor sees more mat
   await id('word-replace-all').click();
   await expect(id('word-confirm-all')).toHaveText('Apply 2 changes');
   await expect(id('word-replace-confirm')).toContainText('2 more matches outside this review');
+  await id('word-review-in-find').click();
+  await expect(id('input-find-text')).toHaveValue('pgdp');
+  await expect(id('input-replace-text')).toHaveValue('proof');
+  await expect(id('btn-replace-apply')).toBeEnabled();
+  await expect(id('btn-replace-apply')).toHaveText('Apply 2 changes');
+  await expect(id('edit-skipped-badge')).toHaveText('2 skipped');
+  for (const ordinal of [0, 1, 2, 3]) {
+    await expect(id('edit-occ-check-1-0-' + ordinal)).toBeChecked({ checked: ordinal % 2 === 1 });
+  }
+  await id('btn-back-to-review-words').click();
+  await expect(id('word-custom-replace')).toHaveValue('proof');
+  await expect(id('dialog-dirty-guard')).toHaveCount(0);
+  await id('word-replace-menu').click();
+  await id('word-replace-all').click();
   await id('word-confirm-all').click();
   await expect(group).toBeHidden();
   await expect(paper).toContainText('pgdp-based proof pgdp’s proof.');

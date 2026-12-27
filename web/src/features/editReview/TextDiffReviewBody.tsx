@@ -324,6 +324,9 @@ export function TextDiffReviewBody({
   useEffect(() => {
     if (!scan || !settled || checkedScanRef.current === scan) return;
     checkedScanRef.current = scan;
+    // A new draft can temporarily make an excluded spelling a no-op. Its ordinal is still valid.
+    const origin = editTool.returnToWords;
+    if (origin?.draft.version === scan.state_version && origin.skippedKeys === editTool.skippedKeys) return;
     const { rescanScope } = scan;
     const found = new Map<number, ReadonlySet<string>>();
     for (const nodeId of occurrencesByNode(editTool.skippedKeys).keys()) {
@@ -338,7 +341,7 @@ export function TextDiffReviewBody({
       skippedKeys: pruned.nextSkipped,
       skipsResetChapter: labels.get(nodeId)?.title ?? groups.find((g) => g.nodeId === nodeId)?.title ?? null,
     });
-  }, [scan, settled, chapters, groups, labels, editTool.skippedKeys, patchEditTool]);
+  }, [scan, settled, chapters, groups, labels, editTool.skippedKeys, editTool.returnToWords, patchEditTool]);
 
   const groupIndex = chapters.findIndex((c) => c.nodeId === previewId);
   const chapter = chapters[groupIndex];

@@ -311,6 +311,7 @@ it('replaces all hits only inside the selected scan scope', async () => {
   expect(byId('word-replace-confirm').textContent).toContain('Replace “l0ve” with “love”?');
   expect(byId('word-replace-confirm').textContent).toContain('Current chapter only');
   expect(byId('word-confirm-all').textContent).toBe('Apply 2 changes');
+  expect(byId('word-review-in-find')).toBeNull();
   await click(byId('word-cancel-all'));
   expect(await text()).toEqual(['l0ve and l0ve.']);
   expect(input('word-custom-replace').value).toBe('love');
@@ -339,11 +340,11 @@ it('highlights a literal spelling for inspection and edits only the separate who
   expect(state().activeModal).toMatchObject({ kind: 'proofing', tool: 'find' });
   expect(state().editTool).toMatchObject({
     findQuery: 'e\u00adtext', replaceText: 'text', wholeWord: false, caseSensitive: false,
-    regex: false, includeTitles: true, returnToWords: true,
+    regex: false, includeTitles: true, skippedKeys: [],
   });
   await click(byId('btn-back-to-review-words'));
   await scan();
-  expect(state().editTool.returnToWords).toBe(false);
+  expect(state().editTool.returnToWords).toBeUndefined();
   expect(input('word-filter').value).toBe('etext');
   expect(group('source_marker').getAttribute('aria-current')).toBe('true');
   expect(byId('proof-position').textContent).toBe('1 / 2');
@@ -379,6 +380,65 @@ it('uses the same reviewed positions for paper, navigation, confirmation, apply 
   expect(await text()).toEqual(['pgdp-based proof pgdp’s proof.']);
   await act(async () => state().undo());
   expect(await text()).toEqual([source]);
+});
+
+it('carries only the reviewed selection into Find and restores the original draft on Back', async () => {
+  const source = 'pgdp-based pgdp pgdp’s PGDP.';
+  const { state, text } = await mount(source);
+  await click(byId('proof-next'));
+  await fill('word-custom-replace', 'proof');
+  const review = async () => {
+    await click(byId('word-replace-menu'));
+    await click(byId('word-replace-all'));
+    await scan();
+    await click(byId('word-review-in-find'));
+    await scan();
+    expect(state().editTool).toMatchObject({
+      findQuery: 'pgdp', replaceText: 'proof', wholeWord: true, regex: false, caseSensitive: false,
+      includeTitles: true, skippedKeys: ['1:0:0', '1:0:2'], currentOccurrenceKey: '1:0:0',
+    });
+    expect(byId('btn-replace-apply').textContent).toBe('Apply 2 changes');
+    expect(await text()).toEqual([source]);
+  };
+  await review();
+  // The extra matches temporarily disappear when the draft already matches their spelling.
+  await fill('input-replace-text', 'pgdp');
+  await scan();
+  await fill('input-replace-text', 'editor');
+  await scan();
+  expect(state().editTool.skippedKeys).toEqual(['1:0:0', '1:0:2']);
+  expect(byId('btn-replace-apply').textContent).toBe('Apply 2 changes');
+  await click(byId('btn-back-to-review-words'));
+  await scan();
+  expect(byId('dialog-dirty-guard')).toBeNull();
+  expect(byId('proof-position').textContent).toBe('2 / 2');
+  expect(input('word-custom-replace').value).toBe('proof');
+  expect(current()?.textContent).toBe('proof');
+  await review();
+  await click(byId('btn-replace-apply'));
+  await scan();
+  expect(await text()).toEqual(['pgdp-based proof pgdp’s proof.']);
+  await act(async () => state().undo());
+  expect(await text()).toEqual([source]);
+});
+
+it('keeps the direct confirmation when per-placement search would shift the excluded matches', async () => {
+  const { client, text } = await mount('pgdp-based pgdp PGDP.');
+  const replace = client.replaceText;
+  vi.spyOn(client, 'replaceText').mockImplementation(async (options) => {
+    const report = await replace(options);
+    return options.captionPlacements && options.replace === undefined
+      ? { ...report, matches: report.matches + 1 } : report;
+  });
+  await fill('word-custom-replace', 'proof');
+  await click(byId('word-replace-menu'));
+  await click(byId('word-replace-all'));
+  await scan();
+  expect(byId('word-review-in-find')).toBeNull();
+  expect(byId('word-confirm-all').textContent).toBe('Apply 2 changes');
+  await click(byId('word-confirm-all'));
+  await scan();
+  expect(await text()).toEqual(['pgdp-based proof proof.']);
 });
 
 it('keeps sparse ordinals across occurrence pages and excludes unreviewed case variants', async () => {
@@ -432,7 +492,7 @@ it('keeps review settings across Find and closing and resets them with the next 
   });
   expect(state().activeModal).toMatchObject({ kind: 'proofing', tool: 'find' });
   await click(byId('btn-edit-review-close'));
-  expect(state().editTool.returnToWords).toBe(false);
+  expect(state().editTool.returnToWords).toBeUndefined();
   await reopen();
   expect(byId('btn-edit-open-rules').getAttribute('aria-expanded')).toBe('false');
   expect(input('word-filter').value).toBe('l0ve');

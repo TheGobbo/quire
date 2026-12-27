@@ -191,7 +191,7 @@ export function createUiSlice(
     ...(proofingToolOf(s) === 'chapters' && { splitTool: clearedSplitReview(s.splitTool) }),
     editTool: {
       ...s.editTool,
-      returnToWords: !!next && next !== 'words' && s.editTool.returnToWords,
+      returnToWords: next ? s.editTool.returnToWords : undefined,
       skippedKeys: [],
       skipsResetChapter: null,
       currentOccurrenceKey: null,
@@ -730,12 +730,18 @@ export function createUiSlice(
       set({ activeModal: { kind: 'pageDesign', target } });
     },
 
-    fixReviewWord: (findQuery, replaceWith, wholeWord) => {
-      if (proofingToolOf(get()) !== 'words' || !get().capabilities.can_edit_text) return;
-      get().setProofingTool('find');
-      get().patchEditTool({
-        findQuery, replaceText: replaceWith, wholeWord, caseSensitive: false,
-        regex: false, includeTitles: true, returnToWords: true,
+    fixReviewWord: (findQuery, replaceWith, review) => {
+      const state = get();
+      const key = state.editTool.wordSelectedKey;
+      if (proofingToolOf(state) !== 'words' || !state.capabilities.can_edit_text || !state.structure || !key) return;
+      if (review && review.version !== state.structure.state_version) return;
+      const skippedKeys = review?.skippedKeys ?? [];
+      const draft = { key, value: replaceWith, version: state.structure.state_version };
+      state.setProofingTool('find');
+      state.patchEditTool({
+        findQuery, replaceText: replaceWith, wholeWord: !!review, caseSensitive: false,
+        regex: false, includeTitles: true, skippedKeys, currentOccurrenceKey: skippedKeys[0] ?? null,
+        returnToWords: { draft, skippedKeys },
       });
     },
 

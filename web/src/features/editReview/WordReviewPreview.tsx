@@ -42,7 +42,7 @@ export function WordReviewPreview({
   const position = paging ? previous : index;
   const item = page?.items[position - page.offset];
   const applying = slots.applying || paging;
-  const [view, setView] = useState<'now' | 'after'>('now');
+  const [view, setView] = useState<'now' | 'after'>(replacement ? 'after' : 'now');
   const direct = !!page && item?.change_ordinal != null && !invalid;
   const bulk = direct && (page.whole_word_replaceable || !!page.replacement_skip?.length);
   const [confirm, setConfirm] = useState<ReplaceTextOptions | null>(null);
@@ -126,7 +126,7 @@ export function WordReviewPreview({
         ) : (
           <QButton variant="primary" size="sm" testId="word-open-find-replace" tipAbove disabled={applying}
             title={t('words.fixTip')} onClick={() => dialog.requestGuard(() =>
-              store.getState().fixReviewWord(item.inspect_ordinal != null ? item.matched : word, replacement, false))}>
+              store.getState().fixReviewWord(item.inspect_ordinal != null ? item.matched : word, replacement))}>
             {t('words.fix')}
           </QButton>
         )}

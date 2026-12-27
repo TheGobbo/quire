@@ -141,9 +141,52 @@
   margin-inline-start: auto;
 }
 
-.confirmText {
+.confirmPair {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--q-space-1) var(--q-space-3);
+  padding: var(--q-space-2) var(--q-space-3);
+  background: var(--q-bg-surface);
+  border: var(--q-border-w) solid var(--q-border-subtle);
+  border-radius: var(--q-radius-sm);
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-xl);
+  line-height: var(--q-leading-xl);
+}
+
+.confirmPair bdi {
+  min-width: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.confirmTarget {
+  display: flex;
+  min-width: 0;
+  gap: var(--q-space-3);
+}
+
+.confirmTarget > svg {
+  flex: none;
+  margin-block-start: var(--q-space-1);
+  color: var(--q-ink-secondary);
+}
+
+.outsideReview {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--q-space-1);
+  font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
+  color: var(--q-ink-secondary);
+}
+
+.outsideReview > [data-q-slot='button'] {
+  max-width: 100%;
+  padding-inline: var(--q-space-1);
+  white-space: normal;
 }
 
 .allowedRow {
