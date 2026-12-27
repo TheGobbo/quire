@@ -520,13 +520,21 @@ it('lists unlisted occurrences and previews After diffs when mixed casing switch
 });
 
 it('reconciles an out-of-band state_version advance on rescan instead of deadlocking on scanError', async () => {
-  const { run, state } = await mount('The l0ve and etext.');
+  const { run, state, store } = await mount('The l0ve and etext.');
   const initialVersion = state().structure!.state_version;
-  // Simulate an external edit (such as MCP) advancing the session revision directly.
-  run({ accept_words: { words: ['etext'], expected_state_version: initialVersion } });
+  // Simulate a layout-only edit (such as changing Book Language via Review Words' own button)
+  // that advances both live `state_version` and `volumeSettings.state_version` while leaving
+  // `structure.state_version` at `initialVersion`.
+  const accepted = run({ accept_words: { words: ['etext'], expected_state_version: initialVersion } });
+  const liveVersion = accepted.state_version;
+  await act(async () => {
+    const vs = state().volumeSettings;
+    if (vs) store.setState({ volumeSettings: { ...vs, state_version: liveVersion } });
+    else store.setState({ volumeSettings: { state_version: liveVersion } as NonNullable<ReturnType<typeof state>['volumeSettings']> });
+  });
   await click(byId('btn-words-rescan'));
   await scan();
-  expect(state().structure!.state_version).toBeGreaterThan(initialVersion);
+  expect(state().structure!.state_version).toBe(liveVersion);
   expect(group('source_marker')).toBeNull();
   expect(group('mixed_digit')).toBeTruthy();
 });

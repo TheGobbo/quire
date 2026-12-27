@@ -49,7 +49,9 @@ export function createWordReviewSlice(
     const { client, projectGen, structure } = get();
     const known = structure?.state_version;
     if (!client || known === undefined || observedVersion <= known || !current(client, projectGen)) return;
-    await h.reconcileUnconfirmedWrite(client, projectGen, known, undefined, 'review');
+    // Omit `'review'` so layout-only edits that advanced `volumeSettings.state_version` ahead of
+    // `structure.state_version` still refresh `structure` to match the live revision.
+    await h.reconcileUnconfirmedWrite(client, projectGen, known);
   }
 
   async function refreshAcceptedWords() {
