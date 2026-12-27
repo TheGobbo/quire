@@ -631,8 +631,8 @@ export function BookPagesDialog() {
     onOpenBookOptions: async () => {
       const ok = await flushBeforeClose();
       if (!ok) return;
-      dismiss({ skipReturnToBookOptions: true });
-      setBookOptionsOpen(true);
+      dismiss();
+      if (!activeTarget.returnToBookOptions) setBookOptionsOpen(true);
     },
     onAddPage: async (page) => {
       const current = await flushEdits();

@@ -1162,7 +1162,7 @@ test.describe('Mobile & phone UX invariants', () => {
       await expect(options.getByTestId('options-section-duplex')).toHaveAttribute('aria-selected', 'true');
       await page.getByTestId('impose-options-close').click();
       await expect(options).toBeHidden();
-      // Fonts & Ornaments sits beside the font list on the Design sheet.
+      // Library Assets sits beside the font list on the Design sheet.
       await ribbonControl(page, 'design', 'ribbon-design-fonts');
       await settleAnimations(page);
       await expectTargets(['ribbon-design-fonts']);

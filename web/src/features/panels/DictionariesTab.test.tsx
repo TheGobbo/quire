@@ -88,6 +88,23 @@ it('shows the encoding and attribution and only updates installed badges after a
   expect(byId('installed-dictionary-en-us')).toBeNull();
 });
 
+it.each([undefined, 'en-us'])('removing the active dictionary (%s) never silently chooses another region', async (id) => {
+  const { store } = await mount();
+  const state = store.getState;
+  await act(async () => { await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04])); });
+  const us = { ...legacy, id: 'en-us', name: 'US', language: 'en-US' };
+  const gb = { ...legacy, id: 'en-gb', name: 'UK', language: 'en-GB' };
+  await act(async () => {
+    store.setState({ dictionaries: [us, gb], volumeSettings: null, structure: { ...state().structure!, language: 'en-US' } });
+    state().patchEditTool({ wordDictionaryId: id });
+  });
+  const checks = state().editTool.wordChecks;
+  await act(async () => { await state().removeDictionary(us.id); });
+  expect(state().dictionaries).toEqual([gb]);
+  expect(state().editTool.wordChecks).toEqual(checks);
+  expect(state().editTool.wordDictionaryId).toBe('');
+});
+
 it('allows a pair in either file order while the starter catalog is offline', async () => {
   const { client } = await mount(true);
   expect(document.body.textContent).toContain('Starter dictionaries are unavailable');

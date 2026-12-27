@@ -1,6 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SplitReviewRow } from '@/features/splitChapters/splitChaptersModel';
-import type { ProofingTool } from '@/state/studioStore';
 import { type QWindowedListHandle, useRangeSelection } from '@/ui';
 import type { ReviewTreeRow } from './editReviewModel';
 
@@ -21,10 +20,9 @@ export function useReviewRange(rows: readonly (ReviewTreeRow | SplitReviewRow)[]
   return useRangeSelection(selectable, scope);
 }
 
-export function useReviewRules(tool: ProofingTool, compact: boolean, hasFindings: boolean) {
-  const [expanded, setRulesOpen] = useState<boolean>();
-  const rulesOpen = expanded ?? (tool === 'find' || (!compact && !hasFindings));
-  return { rulesOpen, setRulesOpen };
+export function useReviewRules() {
+  const [panel, setPanel] = useState<'rules' | 'dictionary' | null>(null);
+  return { panel, setPanel };
 }
 
 export function useReviewList(activeNodeId: number | null) {

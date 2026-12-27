@@ -85,7 +85,7 @@ export function targetToRailId(target: PageDesignTarget): string {
 
 export function railEntryToTarget(
   entry: BookPageEntry,
-  returnToBookOptions?: boolean,
+  returnToBookOptions?: PageDesignTarget['returnToBookOptions'],
 ): PageDesignTarget | null {
   switch (entry.key.kind) {
     case 'title_page':

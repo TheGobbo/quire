@@ -58,6 +58,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     typographyPending,
     spotlight,
     bookOptionsOpen,
+    bookOptionsReturnToProofing,
     bookOptionsSuspended,
     setBookOptionsOpen,
     setAssetsOpen,
@@ -70,6 +71,8 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     typographyPending: s.typographyPending,
     spotlight: s.spotlight,
     bookOptionsOpen: s.activeModal?.kind === 'bookOptions',
+    bookOptionsReturnToProofing:
+      s.activeModal?.kind === 'bookOptions' && Boolean(s.activeModal.returnToProofing),
     bookOptionsSuspended: suspendedModalsOf(s).includes('bookOptions'),
     setBookOptionsOpen: s.setBookOptionsOpen,
     setAssetsOpen: s.setAssetsOpen,
@@ -180,27 +183,14 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
   const headingAspect = useImageAspect(headingArtUrl);
   const sceneAspect = useImageAspect(sceneArtUrl);
 
-  const leaveFor = useCallback(
-    (open: () => void) => () => {
-      void flushAllTextDrafts(() => {
-        setBookOptionsOpen(false);
-        open();
-      });
-    },
-    [flushAllTextDrafts, setBookOptionsOpen],
-  );
-
-  const openAssets = useMemo(
-    () => leaveFor(() => setAssetsOpen(true, { returnToBookOptions: true })),
-    [leaveFor, setAssetsOpen],
-  );
-  const openBookPages = useMemo(
-    () =>
-      leaveFor(() =>
-        setPageDesignTarget({ kind: 'title_page', returnToBookOptions: true }),
-      ),
-    [leaveFor, setPageDesignTarget],
-  );
+  const returnToBookOptions = useMemo(() =>
+    bookOptionsReturnToProofing ? { returnToProofing: true } as const : true, [bookOptionsReturnToProofing]);
+  const openAssets = useCallback(() => {
+    void flushAllTextDrafts(() => setAssetsOpen(true, { returnToBookOptions }));
+  }, [flushAllTextDrafts, setAssetsOpen, returnToBookOptions]);
+  const openBookPages = useCallback(() => {
+    void flushAllTextDrafts(() => setPageDesignTarget({ kind: 'title_page', returnToBookOptions }));
+  }, [flushAllTextDrafts, setPageDesignTarget, returnToBookOptions]);
 
   // `QOptionsDialog` flushes text drafts via `onFlushDrafts` before invoking `onOpenChange(false)`.
   const handleOpenChange = useCallback(

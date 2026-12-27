@@ -29,7 +29,7 @@ function leadingRange(size: number, ratio: NumericBound) {
 
 /**
  * Design ribbon, the Spread view's tab: the page (size and margins, and the book's own pages), the
- * type, the paragraph, the book's options and presets, and the full typeset. Fonts & Ornaments,
+ * type, the paragraph, the book's options and presets, and the full typeset. Library Assets,
  * the library that fills the font list, opens beside it.
  */
 export function DesignTab({ fontFamilies }: { fontFamilies: string[] }) {

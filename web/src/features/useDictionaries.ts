@@ -74,6 +74,10 @@ export function useDictionaries() {
   }
   return {
     installed, catalog, offline: !!offline, pending, failure, perform, download,
+    retry: () => {
+      if (offline) run(undefined);
+      if (readError) read(undefined);
+    },
     reading: !runtime || reading, readError: readError ? t('dict.readError') : null,
   };
 }

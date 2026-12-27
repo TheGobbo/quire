@@ -855,7 +855,7 @@
   gap: 6px;
 }
 
-/* A field with one icon command beside it (Design's font list and Fonts & Ornaments). The field
+/* A field with one icon command beside it (Design's font list and Library Assets). The field
    takes the width; on a phone sheet the command sits on the field's input line, under its label. */
 .ribbonFieldAction {
   display: flex;

@@ -254,7 +254,7 @@ test.describe('Pending dialog ownership', () => {
       await expect(search).toBeFocused();
       await search.fill('assets');
       await page.keyboard.press('Enter');
-      await expect(loading).toHaveAccessibleName(/Fonts & Ornaments/);
+      await expect(loading).toHaveAccessibleName(/Library Assets/);
       await expect(loading).toBeFocused();
     };
 
@@ -495,7 +495,7 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
     'Design top-row switch',
   );
   expect(topSwitch.isInsetRing, 'switch keeps its focus ring outside the track').toBe(false);
-  await expectUnclippedFocusRing(page, page.getByTestId('ribbon-design-fonts'), 'Design Fonts & Ornaments button');
+  await expectUnclippedFocusRing(page, page.getByTestId('ribbon-design-fonts'), 'Design Library Assets button');
 
   // Header segmented control items inside .segRoot (overflow-x: auto) and .topBar (overflow-x: hidden).
   await expectUnclippedFocusRing(page, page.getByTestId('view-mode-edit'), 'View switch Edit');

@@ -107,6 +107,9 @@ function tipSpace(el: Element, rect: DOMRect) {
     if (region.hasAttribute('data-agent-watch')) {
       if (!region.contains(el)) {
         previews.push(box);
+      } else if (rect.width > 0 && region.hasAttribute('data-q-tip-outside')) {
+        // A stacked toolbar and its preview need one clear edge for hints from either row.
+        rect = new DOMRect(rect.left, box.top, rect.width, box.height);
       } else if (rect.width > 0) {
         // Within a watched pane, protect neighboring controls and their adjacent readout.
         // A pointer-following figure has no fixed row and keeps its pointer origin.

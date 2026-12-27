@@ -4258,7 +4258,7 @@
       "term": "Library (File ribbon group)",
       "domain": "studio",
       "partOfSpeech": "noun",
-      "description": "What every book draws on: the fonts and ornaments (Fonts & Ornaments, also on the welcome screen with no book open) and the Style Presets.",
+      "description": "What every book draws on: Library Assets (fonts, initials, ornaments, and dictionaries, also reachable from the welcome screen with no book open) and the Style Presets.",
       "preferred": {
         "en": [
           "Library"
@@ -4277,6 +4277,30 @@
         ]
       },
       "notes": "In French, 'Bibliothèque' is the Bookshelf; the asset library is the 'Réserve' ('réserve de polices', 'réserve de ressources') so the two stay distinct."
+    },
+    {
+      "id": "library-assets",
+      "term": "Library Assets",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Shared fonts, initials, ornaments, page artwork and dictionaries. The Bookshelf holds books separately.",
+      "preferred": {
+        "en": [
+          "Library Assets"
+        ],
+        "pt-BR": [
+          "Recursos da biblioteca"
+        ],
+        "es": [
+          "Recursos de la biblioteca"
+        ],
+        "fr": [
+          "Ressources de la réserve"
+        ],
+        "de": [
+          "Bibliotheksressourcen"
+        ]
+      }
     },
     {
       "id": "settings",

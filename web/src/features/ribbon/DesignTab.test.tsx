@@ -167,11 +167,11 @@ it('drops a held adjustment when leaving the tab and preserves other notices', a
   expect(store.getState().toasts.map((toast) => toast.message)).toContain('another action');
 });
 
-it('opens Fonts & Ornaments beside the font list, Book Pages from Page and Style Presets from Book', async () => {
+it('opens Library Assets beside the font list, Book Pages from Page and Style Presets from Book', async () => {
   const { store, host } = await mount();
   const fonts = host.querySelector<HTMLButtonElement>('[data-testid="ribbon-design-fonts"]')!;
   // The visible word is the icon's only name, so the button carries the library's name.
-  expect(fonts.getAttribute('aria-label')).toBe('Fonts & Ornaments');
+  expect(fonts.getAttribute('aria-label')).toBe('Library Assets');
   expect(fonts.parentElement!.querySelector('[data-testid="select-font-family"]')).not.toBeNull();
   await act(async () => fonts.click());
   expect(store.getState().activeModal?.kind).toBe('assets');

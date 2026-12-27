@@ -17,7 +17,6 @@
 }
 
 .ruleRow {
-  scroll-snap-align: start;
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
@@ -149,60 +148,22 @@
   }
 }
 
-/* Find & Replace Rule Card */
-.findRuleCard {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.findPreviewRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--q-space-2);
-  min-height: var(--q-action-h-lg);
-  font-size: var(--q-text-xs);
-}
-
-.findPreviewPair {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  min-width: 0;
-  max-width: 100%;
-  font-family: var(--q-font-mono);
-  color: var(--q-ink-primary);
-}
-
-.findPreviewChip {
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  padding: 1px 4px;
-  border-radius: var(--q-radius-xs);
-}
-
-.findPreviewChipDel {
-  background: var(--q-danger-subtle);
-  color: var(--q-danger);
-}
-
-.findPreviewChipIns {
-  background: var(--q-ok-subtle);
-  color: var(--q-ok);
-}
-
-.findPreviewEmpty {
-  color: var(--q-ink-muted);
-  font-family: var(--q-font-ui);
-}
-
 .findInputsStack {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--q-space-2);
+  padding: 0 var(--q-space-3) var(--q-space-2);
+}
+
+.findInputsStack > [data-q-slot='input-field'] {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+}
+
+.findInputsStack input {
+  min-width: 0;
 }
 
 .findToggleBar {
@@ -231,6 +192,7 @@
 }
 
 .findNote {
+  grid-column: 1 / -1;
   margin: 0;
   color: var(--q-ink-secondary);
   font-size: var(--q-text-xs);
@@ -300,18 +262,12 @@
   flex-direction: column;
   flex: 0 1 auto;
   min-height: 0;
-  max-height: 40%;
+  max-height: max(45%, calc(100% - 13rem));
 }
 
 .settingsScroll {
   overflow: auto;
-  scroll-snap-type: y proximity;
   scroll-padding-block-end: var(--q-scroll-cue-h);
-}
-
-/* Let the short forms fit while keeping space for totals, a chapter and its matches. */
-.settings:has(.findRuleCard, .splitRules, [data-q-slot='word-rules']) {
-  max-height: max(40%, calc(100% - 220px));
 }
 
 /* On short panels the labels fit beside the fields, leaving the limits in view. */
@@ -326,16 +282,30 @@
 }
 
 .settings .scopeRow {
-  padding: var(--q-space-2);
+  padding: var(--q-space-2) var(--q-space-3);
+}
+
+.scopeRow [role='radiogroup'] {
+  display: flex;
+  flex: 1 1 100%;
+}
+
+.scopeRow [role='radio'] {
+  flex: 1;
+  justify-content: center;
 }
 
 .previewBar {
-  padding: var(--q-space-2);
+  /* Keep the line of text still when the last change is unchecked and Now/After goes away. */
+  box-sizing: content-box;
+  min-height: calc(var(--q-control-h-sm) + 2 * (var(--q-space-05) + var(--q-border-w)));
+  padding: var(--q-space-2) var(--q-space-3);
   border-block-end: var(--q-border-w) solid var(--q-border-subtle);
 }
 
 .previewTitle {
-  flex: 1 1 100px;
+  font-size: var(--q-text-sm);
+  flex: 1 1 6rem;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -396,24 +366,55 @@
   }
 }
 
+.disclosures {
+  display: flex;
+  align-items: stretch;
+  background: var(--q-bg-surface-subtle);
+  border-block: var(--q-border-w) solid var(--q-border-subtle);
+}
+
 .reviewRuleLineBtn {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
+  gap: var(--q-space-2);
+  min-width: 0;
+  flex: 1;
   min-height: var(--q-action-h);
-  padding: 6px 12px;
+  padding: var(--q-space-2) var(--q-space-3);
   border: 0;
-  border-block-end: 1px solid var(--q-border-subtle);
-  background: var(--q-bg-surface-subtle);
+  background: transparent;
   color: var(--q-ink-primary);
   font: inherit;
-  font-size: var(--q-text-xs);
-  font-weight: 500;
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-weight-medium);
   text-align: start;
   cursor: pointer;
-  flex-shrink: 0;
+}
+
+.reviewRuleLineBtn > svg {
+  flex: none;
+  color: var(--q-ink-secondary);
+}
+
+.reviewRuleLineBtn + .reviewRuleLineBtn {
+  border-inline-start: var(--q-border-w) solid var(--q-border-subtle);
+}
+
+.reviewRuleLineBtn:first-child:not(:only-child) {
+  flex: none;
+}
+
+.reviewRuleLineBtn:first-child:not(:only-child) .reviewRuleSummary {
+  min-width: var(--q-space-4);
+  border-radius: var(--q-radius-xs);
+  text-align: center;
+  background: var(--q-bg-active);
+  color: var(--q-ink-primary);
+}
+
+.reviewRuleLineBtn[aria-expanded='true'] {
+  background: var(--q-selected-bg);
+  color: var(--q-accent);
 }
 
 .reviewRuleLineBtn:hover {
@@ -426,13 +427,26 @@
   box-shadow: var(--q-focus-shadow-inset);
 }
 
+.reviewRuleHeading,
 .reviewRuleSummary {
-  margin-inline-start: auto;
-  color: var(--q-ink-secondary);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.reviewRuleHeading {
+  margin-inline-end: auto;
+}
+
+.reviewRuleLineBtn:first-child .reviewRuleHeading {
+  flex: none;
+}
+
+.reviewRuleSummary {
+  color: var(--q-ink-secondary);
+  font-size: var(--q-text-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .reviewTotalsRow:empty {
@@ -632,7 +646,8 @@
 }
 
 .changeCtxLeft {
-  text-align: end;
+  display: flex;
+  justify-content: flex-end;
 }
 
 /* Give the change priority over context. Equal tracks keep the arrow centred, even
@@ -762,13 +777,9 @@
 }
 
 @container edit-review (max-width: 340px) {
-  .changeCtxLeft {
-    display: none;
-  }
-}
-
-@container edit-review (max-width: 300px) {
-  .changeCtxRight {
-    display: none;
+  .changeRow {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    gap: var(--q-space-1);
+    padding-inline: var(--q-space-2);
   }
 }

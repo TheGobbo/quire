@@ -134,6 +134,19 @@ it('unchecking a break replans the split, and the footer names the chapters the 
   expect(isDisabled(footer())).toBe(true);
 });
 
+it('presents a lone break once and keeps both planned chapter lengths visible', async () => {
+  const { find, click } = await mount([makeChapterBreak(1, 4)]);
+  const items = () => find('split-review-tree')!.querySelectorAll('[role="treeitem"]');
+  expect(items()).toHaveLength(1);
+  expect(items()[0].getAttribute('aria-level')).toBe('1');
+  expect(items()[0].textContent).toContain('40 words');
+  expect(find('split-totals')!.textContent).toContain('Before the first break: 50 words');
+  expect(find('proof-position')).toBeNull();
+  await click('split-check-1-4');
+  expect(items()).toHaveLength(1);
+  expect(find('split-totals')!.textContent).not.toContain('50 words');
+});
+
 it('shows each chapter the plan leaves: what stays before the first break and the words of each cut', async () => {
   const { find } = await mount([makeChapterBreak(1, 4), makeChapterBreak(1, 9)]);
   expect(find('split-opening-1')!.textContent).toBe('Before the first break:Chapter 050 words');
@@ -182,7 +195,8 @@ it('holds the split while a text draft is open', async () => {
 });
 
 it('rescans a typed prefix after a pause and keeps its trailing space', async () => {
-  const { client, find, state } = await mount();
+  const { client, find, state, showRules } = await mount();
+  await showRules(true);
   await act(async () => state().setSplitRule({ starts_with: { prefix: '', case_sensitive: false } }));
   vi.mocked(client.findChapterBreaks).mockClear();
   vi.useFakeTimers();
@@ -199,6 +213,7 @@ it('rescans a typed prefix after a pause and keeps its trailing space', async ()
 
 it('keeps a prefix typed inside the pause when the rules pane closes', async () => {
   const { find, state, showRules } = await mount();
+  await showRules(true);
   await act(async () => state().setSplitRule({ starts_with: { prefix: '', case_sensitive: false } }));
   vi.useFakeTimers();
   await act(async () => setInputValue(find<HTMLInputElement>('split-rule-prefix')!, 'Episode '));
@@ -207,7 +222,8 @@ it('keeps a prefix typed inside the pause when the rules pane closes', async () 
 });
 
 it('never writes a draft typed in one book into the next book opened', async () => {
-  const { find, state } = await mount();
+  const { find, state, showRules } = await mount();
+  await showRules(true);
   await act(async () => state().setSplitRule({ regex: { pattern: '', case_sensitive: false } }));
   vi.useFakeTimers();
   await act(async () => setInputValue(find<HTMLInputElement>('split-rule-pattern')!, '^Part '));
@@ -221,7 +237,8 @@ it('never writes a draft typed in one book into the next book opened', async () 
 });
 
 it('the case switch sends the text typed inside the pause with the new case, in one rule', async () => {
-  const { client, find, click, state } = await mount();
+  const { client, find, click, state, showRules } = await mount();
+  await showRules(true);
   await act(async () => state().setSplitRule({ starts_with: { prefix: '', case_sensitive: false } }));
   vi.mocked(client.findChapterBreaks).mockClear();
   vi.useFakeTimers();

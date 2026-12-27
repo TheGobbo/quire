@@ -19,6 +19,7 @@ const SHY_WORDS: Record<string, Readonly<Record<string, string>>> = {
     Feintypografie: `Fein${SOFT_HYPHEN}typografie`,
     Buchoptionen: `Buch${SOFT_HYPHEN}optionen`,
     Ausschießoptionen: `Ausschieß${SOFT_HYPHEN}optionen`,
+    Bibliotheksressourcen: `Bibliotheks${SOFT_HYPHEN}ressourcen`,
   },
 };
 
@@ -27,19 +28,19 @@ const SHY_WORDS: Record<string, Readonly<Record<string, string>>> = {
  * space so they move down together instead of dangling at the end of line 1.
  */
 const KEEP_PHRASES: Record<string, readonly string[]> = {
-  en: ['& Replace', '& Ornaments'],
-  de: ['& Ersetzen', '& Ornamente'],
-  es: ['de imposición', 'y reemplazar', 'y ornamentos', 'del libro'],
+  en: ['& Replace'],
+  de: ['& Ersetzen'],
+  es: ['de imposición', 'y reemplazar', 'la biblioteca', 'del libro'],
   fr: [
     'un fichier',
     'des cahiers',
     'et remplacer',
-    'et fleurons',
+    'la réserve',
     'le livre',
     'les livres',
     'du livre',
   ],
-  pt: ['de imposição', 'de cadernos', 'e substituir', 'e ornamentos', 'do livro'],
+  pt: ['de imposição', 'de cadernos', 'e substituir', 'da biblioteca', 'do livro'],
 };
 
 /**

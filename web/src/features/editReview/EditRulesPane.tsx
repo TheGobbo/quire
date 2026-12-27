@@ -3,16 +3,57 @@ import type { ReplaceReport, SmartRule, TypographyCleanReport } from '@/client/t
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QCheckbox, QInput } from '@/ui';
-import { changedFind, formatRulePair, SMART_RULES, visibleWhitespace } from './editReviewModel';
+import { changedFind, formatRulePair, SMART_RULES } from './editReviewModel';
 import { FindOptionsBar } from './FindOptionsBar';
 import styles from './EditReview.module.css';
 
-export function EditRulesPane({ tool, report, fault, pending }: {
+export function FindInputsBar({ fault }: { fault?: string }) {
+  const { t } = useI18n();
+  const { editTool, patchEditTool } = useStudioShallow((s) => ({
+    editTool: s.editTool,
+    patchEditTool: s.patchEditTool,
+  }));
+
+  return (
+    <div className={styles.findInputsStack} data-testid="find-inputs-bar">
+      <QInput
+        id="proofing-search"
+        label={t('edit.findLabel')}
+        value={editTool.findQuery}
+        placeholder={t('edit.findPlaceholder')}
+        testId="input-find-text"
+        invalid={!!fault}
+        ariaDescribedBy={fault && 'proofing-pattern-note'}
+        onChange={(findQuery) => patchEditTool(changedFind({ findQuery }))}
+      />
+      <QInput
+        label={t('edit.replaceLabel')}
+        value={editTool.replaceText}
+        placeholder={t('edit.replacePlaceholder')}
+        testId="input-replace-text"
+        ariaDescribedBy={editTool.regex && !fault ? 'proofing-pattern-note' : undefined}
+        onChange={(val) =>
+          patchEditTool({
+            replaceText: val,
+            skippedKeys: [],
+            skipsResetChapter: null,
+          })
+        }
+      />
+      {/* The hint keeps the line a fault takes, so typing a pattern moves nothing below it. */}
+      {editTool.regex && (
+        <p id="proofing-pattern-note" className={styles.findNote} role="status"
+          data-fault={fault ? '' : undefined} data-testid="find-pattern-note">
+          {fault ?? t('edit.regexGroups')}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function EditRulesPane({ tool, report }: {
   tool: 'smart' | 'find';
   report?: TypographyCleanReport | ReplaceReport;
-  /** Why the engine refused the pattern in the Find field. */
-  fault?: string;
-  pending: boolean;
 }) {
   const { t, formatNumber } = useI18n();
   const { editTool, patchEditTool } = useStudioShallow((s) => ({
@@ -40,7 +81,7 @@ export function EditRulesPane({ tool, report, fault, pending }: {
     const activeIncluded = Math.max(0, totalSmart - editTool.skippedKeys.length);
 
     return (
-      <section className={styles.rulesPane} aria-label={t('edit.rulesHeading')} data-q-slot="edit-rules" data-testid="edit-rules-pane">
+      <section className={styles.rulesPane} data-q-slot="edit-rules" data-testid="edit-rules-pane">
         <div className={styles.rulesScroll}>
           <div
             className={`${styles.ruleRow} ${allRulesChecked ? styles.ruleRowActive : ''}`}
@@ -112,75 +153,8 @@ export function EditRulesPane({ tool, report, fault, pending }: {
   }
 
   return (
-    <section className={styles.rulesPane} aria-label={t('edit.findReplace')} data-q-slot="edit-rules" data-testid="edit-rules-pane">
-      <div className={styles.findRuleCard}>
-        <div
-          className={styles.findPreviewRow}
-          aria-busy={pending ? true : undefined}
-          data-testid="find-rule-preview"
-        >
-          {editTool.findQuery ? (
-            <span className={styles.findPreviewPair}>
-              <span
-                className={`${styles.findPreviewChip} ${styles.findPreviewChipDel}`}
-                data-q-user-text=""
-              >
-                {visibleWhitespace(editTool.findQuery)}
-              </span>
-              <span className={styles.changeArrow} aria-hidden="true">
-                →
-              </span>
-              <span
-                className={`${styles.findPreviewChip} ${styles.findPreviewChipIns}`}
-                data-q-user-text=""
-              >
-                {visibleWhitespace(editTool.replaceText)}
-              </span>
-            </span>
-          ) : (
-            <span className={styles.findPreviewEmpty}>{t('edit.findPlaceholder')}</span>
-          )}
-          {report && 'replacements' in report && (
-            <span className={styles.ruleCount}>{formatNumber(report.replacements, 0)}</span>
-          )}
-        </div>
-
-        <div className={styles.findInputsStack}>
-          <QInput
-            id="proofing-search"
-            label={t('edit.findLabel')}
-            value={editTool.findQuery}
-            placeholder={t('edit.findPlaceholder')}
-            testId="input-find-text"
-            invalid={!!fault}
-            ariaDescribedBy={fault && 'proofing-pattern-note'}
-            onChange={(findQuery) => patchEditTool(changedFind({ findQuery }))}
-          />
-          <QInput
-            label={t('edit.replaceLabel')}
-            value={editTool.replaceText}
-            placeholder={t('edit.replacePlaceholder')}
-            testId="input-replace-text"
-            ariaDescribedBy={editTool.regex && !fault ? 'proofing-pattern-note' : undefined}
-            onChange={(val) =>
-              patchEditTool({
-                replaceText: val,
-                skippedKeys: [],
-                skipsResetChapter: null,
-              })
-            }
-          />
-          {/* The hint keeps the line a fault takes, so typing a pattern moves nothing below it. */}
-          {editTool.regex && (
-            <p id="proofing-pattern-note" className={styles.findNote} role="status"
-              data-fault={fault ? '' : undefined} data-testid="find-pattern-note">
-              {fault ?? t('edit.regexGroups')}
-            </p>
-          )}
-        </div>
-
-        <FindOptionsBar />
-      </div>
+    <section className={styles.rulesPane} data-q-slot="edit-rules" data-testid="edit-rules-pane">
+      <FindOptionsBar />
     </section>
   );
 }

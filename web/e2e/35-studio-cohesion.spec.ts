@@ -289,6 +289,7 @@ test.describe('touch studio', () => {
     await replace.fill('seam');
     await expect(page.getByTestId('btn-replace-apply')).toBeEnabled();
     expect((await query.boundingBox())!.width).toBe(initial.width);
+    await page.getByTestId('btn-edit-open-rules').click();
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 844 });
       const first = (await query.boundingBox())!;

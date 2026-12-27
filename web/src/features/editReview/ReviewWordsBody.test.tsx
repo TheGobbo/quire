@@ -26,10 +26,13 @@ const click = (element: HTMLElement) => act(async () => element.click());
 const scan = () => act(async () => { await vi.runOnlyPendingTimersAsync(); });
 const input = (id: string) => byId(id) as HTMLInputElement;
 const disabled = (id: string) => byId(id).matches(':disabled,[aria-disabled="true"]');
-const fill = (id: string, value: string) => act(async () => {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(id), value);
-  input(id).dispatchEvent(new Event('input', { bubbles: true }));
-});
+const fill = async (id: string, value: string) => {
+  if (id === 'word-filter' && !byId(id)) await click(byId('word-toggle-filter'));
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(id), value);
+    input(id).dispatchEvent(new Event('input', { bubbles: true }));
+  });
+};
 const current = () => byId('proofing-paper').querySelector('mark[aria-current=true]');
 const group = (reason: string) => byId('word-group-' + reason);
 const button = (text: string, root: ParentNode = document) =>
@@ -110,6 +113,10 @@ async function mount(source = 'The etext has l0ve and a para- graph. Another l0v
 
 it('explains the limits inside Rules, defers group details and only checks spelling after a requested download', async () => {
   const { scans, state } = await mount();
+  expect(byId('btn-edit-open-rules').getAttribute('aria-expanded')).toBe('false');
+  expect(byId('word-dictionary').getAttribute('aria-expanded')).toBe('false');
+  expect(byId('word-filter')).toBeNull();
+  await click(byId('btn-edit-open-rules'));
   const rules = document.querySelector<HTMLElement>('[data-q-slot="word-rules"]')!;
   expect(rules.textContent).toContain('“form” instead of “from”');
   await click(byId('btn-edit-open-rules'));
@@ -121,18 +128,57 @@ it('explains the limits inside Rules, defers group details and only checks spell
   expect(scans.at(-1)).toMatchObject({ include_unknown_words: false, defer_group_details: true });
   expect(group('unknown_word')).toBeNull();
   expect(catalog.downloadStarterDictionary).not.toHaveBeenCalled();
+  await click(byId('word-dictionary'));
+  expect(byId('btn-edit-open-rules').getAttribute('aria-expanded')).toBe('false');
+  expect(byId('word-language')).toBeNull();
   await click(byId('word-download'));
   await scan();
   expect(byId('word-dictionary').textContent).toContain('English (US)');
   expect(state().editTool.wordDictionaryId).toBe('en-us');
   expect(scans.at(-1)).toMatchObject({ include_unknown_words: true });
-  expect(byId('btn-edit-open-rules').textContent).toContain('English (US) · 3 checks');
+  expect(byId('btn-edit-open-rules').textContent).toContain('3');
   const row = [...document.querySelectorAll<HTMLElement>('[data-testid="word-group-unknown_word"]')]
     .find((el) => el.textContent?.includes('Quireling'))!;
   await click(row);
   await click(byId('word-allow'));
   await scan();
   expect(state().acceptedWords?.words).toContain('Quireling');
+});
+
+it('retries a failed starter download in place without changing the selected hit', async () => {
+  const { state } = await mount();
+  await click(group('mixed_digit'));
+  await click(byId('proof-next'));
+  await click(byId('word-dictionary'));
+  vi.mocked(catalog.downloadStarterDictionary).mockRejectedValueOnce(new QuireError('offline', 'network_error'));
+  await click(byId('word-download'));
+  expect(byId('word-download').textContent).toContain('Retry');
+  expect(state().dictionaries).toHaveLength(0);
+  expect(byId('proof-position').textContent).toBe('2 / 2');
+  await click(byId('word-download'));
+  await scan();
+  expect(byId('word-dictionary-en-us').textContent).toContain('Selected');
+  expect(byId('proof-position').textContent).toBe('2 / 2');
+  expect(group('mixed_digit').getAttribute('aria-current')).toBe('true');
+  expect(catalog.downloadStarterDictionary).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a disabled dictionary installed and lets Use re-enable it without another download', async () => {
+  const { state, scans } = await mount();
+  await click(byId('word-dictionary'));
+  await click(byId('word-download'));
+  await scan();
+  await click(byId('btn-edit-open-rules'));
+  await click(document.querySelector<HTMLElement>('[aria-label="Unknown words"]')!);
+  await scan();
+  expect(byId('word-dictionary').textContent).toBe('Spelling off');
+  expect(scans.at(-1)?.include_unknown_words).toBe(false);
+  await click(byId('word-dictionary'));
+  await click(byId('word-dictionary-en-us').querySelector('button')!);
+  await scan();
+  expect(state().editTool.wordDictionaryId).toBe('en-us');
+  expect(scans.at(-1)?.include_unknown_words).toBe(true);
+  expect(catalog.downloadStarterDictionary).toHaveBeenCalledTimes(1);
 });
 
 it('hides Allow in book for URLs exceeding the accepted-word byte limit', async () => {
@@ -183,11 +229,16 @@ it('previews an automatic join on paper and replaces it in place before advancin
   await click(group('broken_hyphen'));
   expect(byId('proof-skip')).toBeNull();
   expect(byId('word-open-find-replace')).toBeNull();
-  expect(byId('word-suggestion').textContent).toBe('paragraph');
-  expect(input('word-custom-replace').value).toBe('paragraph');
+  expect(byId('word-suggestion')).toBeNull();
+  expect(input('word-custom-replace').value).toBe('');
   expect(current()?.textContent).toBe('para- graph');
-  expect(disabled('word-replace-one')).toBe(false);
+  expect(disabled('word-replace-one')).toBe(true);
+  expect(byId('text-result-view')).toBeNull();
+  await click(document.querySelector<HTMLElement>('[aria-label="Show suggestions"]')!);
+  expect(byId('word-suggestion').textContent).toBe('paragraph');
   await click(byId('word-suggestion'));
+  expect(input('word-custom-replace').value).toBe('paragraph');
+  expect(disabled('word-replace-one')).toBe(false);
   expect(current()?.textContent).toBe('paragraph');
   expect((await text())[0]).toContain('para- graph');
   await click(byId('word-replace-one'));
@@ -218,7 +269,10 @@ it.each([0, 1])('uses the selected ordinal %i for a single fix among identical h
     captionPlacements: false, expectedStateVersion: version, only: [{ node_id: 1, block_index: 0, ordinal: index }],
   })]]);
   expect(await text()).toEqual([index ? 'First l0ve and second love.' : 'First love and second l0ve.']);
-  expect(byId('proof-position').textContent).toBe('1 / 1');
+  expect(byId('proof-position')).toBeNull();
+  expect(byId('proof-next')).toBeNull();
+  expect(byId('proof-prev')).toBeNull();
+  expect(input('word-custom-replace').value).toBe('');
   expect(current()?.textContent).toBe('l0ve');
   expect(byId('word-replace-all')).toBeNull();
 });
@@ -244,7 +298,21 @@ it('replaces all hits only inside the selected scan scope', async () => {
   await click(byId('find-scope-current'));
   await scan();
   await fill('word-custom-replace', 'love');
-  await click(button('Replace all (2)'));
+  const requestAll = async () => {
+    await click(byId('word-replace-menu'));
+    expect(byId('word-replace-all').textContent).toBe('Replace all (2)');
+    await click(byId('word-replace-all'));
+    await scan();
+  };
+  await requestAll();
+  expect(byId('word-replace-confirm').textContent).toContain('Replace “l0ve” with “love”?');
+  expect(byId('word-replace-confirm').textContent).toContain('Current chapter only');
+  expect(byId('word-confirm-all').textContent).toBe('Apply 2 changes');
+  await click(byId('word-cancel-all'));
+  expect(await text()).toEqual(['l0ve and l0ve.']);
+  expect(input('word-custom-replace').value).toBe('love');
+  await requestAll();
+  await click(byId('word-confirm-all'));
   await scan();
   expect(await text()).toEqual(['love and love.']);
   expect((await client.readChapter(2)).blocks[0].text).toBe('Still l0ve.');
@@ -316,10 +384,11 @@ it('keeps review settings across Find and closing and resets them with the next 
   await click(byId('btn-edit-review-close'));
   expect(state().editTool.returnToWords).toBe(false);
   await reopen();
+  expect(byId('btn-edit-open-rules').getAttribute('aria-expanded')).toBe('false');
   expect(input('word-filter').value).toBe('l0ve');
   expect(byId('proof-position').textContent).toBe('2 / 2');
   expect(state().editTool).toMatchObject({
-    wordDictionaryId: '', wordChecks: { include_source_markers: false }, wordRulesOpen: false,
+    wordDictionaryId: '', wordChecks: { include_source_markers: false },
     wordSkips: ['source_marker:etext'], wordSelectedKey: 'mixed_digit:l0ve', wordOccurrenceIndex: 1,
   });
   await click(byId('btn-edit-review-close'));
@@ -328,7 +397,7 @@ it('keeps review settings across Find and closing and resets them with the next 
   expect(state().projectGen).toBeGreaterThan(gen);
   expect(state().editTool.wordDictionaryId).toBeUndefined();
   expect(state().editTool).toMatchObject({
-    wordFilter: '', wordChecks: { include_source_markers: true }, wordRulesOpen: null,
+    wordFilter: '', wordChecks: { include_source_markers: true },
     wordSkips: [], wordSelectedKey: null, wordOccurrenceIndex: 0,
   });
 });
@@ -483,7 +552,10 @@ it('recovers a lost single-fix reply without also replacing the next occurrence'
   await scan();
   expect(write.mock.calls.filter(([opts]) => !opts.dryRun)).toHaveLength(1);
   expect(await text()).toEqual(['First love and second l0ve.']);
-  expect(byId('proof-position').textContent).toBe('1 / 1');
+  expect(byId('proof-position')).toBeNull();
+  expect(byId('proof-next')).toBeNull();
+  expect(byId('proof-prev')).toBeNull();
+  expect(input('word-custom-replace').value).toBe('');
 });
 
 it('leaves a newer selection in place when a write confirms late', async () => {
@@ -518,13 +590,32 @@ it('keeps a refused fix ready for correction without advancing or retrying the w
   expect(state().editTool.wordOccurrenceIndex).toBe(1);
 });
 
-it('disables Replace this when the active occurrence already matches the replacement verbatim', async () => {
-  await mount('L0ve is here. More l0ve.');
-  await fill('word-custom-replace', 'L0ve');
-  expect(disabled('word-replace-one')).toBe(true);
-  expect(disabled('word-replace-all')).toBe(false);
+it.each(['l0ve', 'L0ve'])('can change case to %s without counting identical hits as edits', async (spelling) => {
+  const { text } = await mount('L0ve is here. More l0ve.');
+  await fill('word-custom-replace', spelling);
+  expect(disabled('word-replace-one')).toBe(spelling === 'L0ve');
   await click(byId('proof-next'));
-  expect(disabled('word-replace-one')).toBe(false);
+  expect(disabled('word-replace-one')).toBe(spelling === 'l0ve');
+  expect(disabled('word-replace-menu')).toBe(false);
+  await click(byId('word-replace-menu'));
+  await click(byId('word-replace-all'));
+  await scan();
+  expect(byId('word-replace-confirm').textContent).toContain('Replace all 2 occurrences?');
+  expect(byId('word-confirm-all').textContent).toBe('Apply 1 change');
+  await click(byId('word-confirm-all'));
+  await scan();
+  expect(await text()).toEqual([spelling + ' is here. More ' + spelling + '.']);
+});
+
+it('checks the entire scope for a case change even when the current page already matches', async () => {
+  await mount(Array(50).fill('l0ve').join(' ') + ' L0ve.');
+  await fill('word-custom-replace', 'l0ve');
+  expect(disabled('word-replace-one')).toBe(true);
+  expect(byId('text-result-view')).toBeNull();
+  await click(byId('word-replace-menu'));
+  await click(byId('word-replace-all'));
+  await scan();
+  expect(byId('word-confirm-all').textContent).toBe('Apply 1 change');
 });
 
 it('lists unlisted occurrences and previews After diffs when mixed casing switches to search coordinates', async () => {
@@ -563,7 +654,8 @@ it('resets wordGroupIndex when changing scope or check toggles', async () => {
   await click(byId('find-scope-current'));
   expect(state().editTool.wordGroupIndex).toBe(0);
   await act(async () => { state().patchEditTool({ wordGroupIndex: 95 }); });
-  await click(button('Scanning errors') ?? document.querySelector<HTMLElement>('input[type="checkbox"]')!);
+  await click(byId('btn-edit-open-rules'));
+  await click(document.querySelector<HTMLElement>('[aria-label="Scanning errors"]')!);
   expect(state().editTool.wordGroupIndex).toBe(0);
 });
 
@@ -586,9 +678,9 @@ it('keeps full review scope when previewing a group that touches a shared image 
 
 it('uses singular nouns in the Review Words summary when a single group or hit is flagged', async () => {
   await mount('l0ve');
-  const status = document.querySelector<HTMLElement>('[role="status"]')!;
-  expect(status.textContent).toBe('1 group · 1 hit');
-  expect(status.getAttribute('title')).toBe('2 words scanned');
+  const tab = byId('word-list-flagged');
+  expect(tab.textContent).toBe('To review (1)');
+  expect(tab.getAttribute('data-q-tip')).toBe('1 group · 1 hit · 2 words scanned');
 });
 
 it('keeps confirmed Allowed total across filter clear, hides stale read error during healthy filtered reads, and restores cleanly', async () => {
@@ -618,7 +710,7 @@ it('keeps confirmed Allowed total across filter clear, hides stale read error du
   await scan();
   expect(byId('accepted-words').textContent).toBe('Allowed (2)');
   expect(byId('word-allowed-list').textContent).toContain('l0ve');
-  expect(document.body.textContent).not.toContain('Could not scan words');
+  expect(document.body.textContent).not.toContain('could not be updated');
 
   // Clearing the filter while the replacement unfiltered read is still pending keeps Allowed (2),
   // shows a loading spinner instead of resurrecting the stale failure, and recovers when resolved.
@@ -637,7 +729,7 @@ it('keeps confirmed Allowed total across filter clear, hides stale read error du
   await act(async () => { await Promise.resolve(); });
   expect(unfilteredCalls).toBeGreaterThan(callsBeforeClear);
   expect(byId('accepted-words').textContent).toBe('Allowed (2)');
-  expect(document.body.textContent).not.toContain('Could not scan words');
+  expect(document.body.textContent).not.toContain('could not be updated');
   releaseRetry!();
   await scan();
   expect(byId('accepted-words').textContent).toBe('Allowed (2)');

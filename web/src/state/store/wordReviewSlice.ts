@@ -1,7 +1,13 @@
+import { matchDictionaryForLanguage } from '@/client/dictionaryCatalog';
 import type { AcceptedWordsReport, DictionaryInfo, QuireClient } from '@/client/types';
 import type { RuntimeHelpers } from './runtimeHelpers';
-import type { SliceSet, StoreGet, StoreInternals, StudioRuntime } from './types';
+import type { SliceSet, StoreGet, StoreInternals, StudioRuntime, StudioState } from './types';
 import { retryRead } from './writeRecovery';
+
+export function wordReviewLanguage(s: StudioState) {
+  return s.volumeSettings?.layout?.language ?? s.structure?.language ??
+    s.structure?.detected_language ?? s.volumeSettings?.language?.typeset;
+}
 
 export function createWordReviewSlice(
   set: SliceSet, get: StoreGet, rt: StudioRuntime, h: RuntimeHelpers, internals: StoreInternals,
@@ -38,7 +44,15 @@ export function createWordReviewSlice(
         (a, b) =>
           a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id),
       );
-      set({ dictionaries });
+      // Removing the automatic language match must not silently activate a different region.
+      const state = get();
+      const selected = state.editTool.wordDictionaryId ??
+        matchDictionaryForLanguage(wordReviewLanguage(state), state.dictionaries, []).installed?.id;
+      if (typeof entry === 'string' && selected === id) {
+        set({ dictionaries, editTool: { ...state.editTool, wordDictionaryId: '', wordGroupIndex: 0 } });
+      } else {
+        set({ dictionaries });
+      }
       return result;
     } finally {
       writing = false;

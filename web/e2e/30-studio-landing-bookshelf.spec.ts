@@ -998,7 +998,7 @@ test.describe('Studio landing bookshelf', () => {
     test.describe(`${touch ? 'touch' : 'pointer'} at ${vp.width}x${vp.height}`, () => {
       test.use({ hasTouch: touch });
 
-      test('with no book open, Library opens Fonts & Ornaments and closes back to the welcome screen', async ({ page }) => {
+      test('with no book open, Library opens Library Assets and closes back to the welcome screen', async ({ page }) => {
         await openStudio(page, vp);
         const library = page.getByTestId('welcome-library');
         await expect(library).toBeInViewport({ ratio: 1 });

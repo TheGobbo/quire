@@ -230,7 +230,7 @@ const RIBBON_REACH: ReadonlyArray<{ was: string; reach: (agent: Agent) => Promis
       await agent.close(dialog);
     },
   },
-  { was: 'File > Assets', reach: (agent) => openAndClose(agent, 'Fonts & Ornaments') },
+  { was: 'File > Assets', reach: (agent) => openAndClose(agent, 'Library Assets') },
   { was: 'File > Bookshelf', reach: (agent) => openAndClose(agent, 'Bookshelf') },
   { was: 'Impose > Fold marks', reach: (agent) => flipMark(agent, 'Fold') },
   { was: 'Impose > Trim marks', reach: (agent) => flipMark(agent, 'Trim') },

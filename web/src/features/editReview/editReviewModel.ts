@@ -292,16 +292,25 @@ export function buildReviewGroups(
   return rows;
 }
 
-/** Trims leading/trailing context around a change so one-line rows stay scannable. */
-function trimContext(text: string, side: 'left' | 'right', maxChars = 28): string {
+/** Quotes and ellipses can be separate changes with no unchanged text between them. */
+function sampleContext(segments: readonly DiffSegment[], index: number, direction: -1 | 1): string {
+  const maxChars = 28;
+  const left = direction === -1;
+  let text = '';
+  for (let i = index + direction; segments[i] && text.length <= maxChars; i += direction) {
+    const segment = segments[i];
+    if (segment.clipped || !segment.text) break;
+    text = left ? segment.text + text : text + segment.text;
+    if (isContext(segment) && /[\p{L}\p{N}]/u.test(segment.text)) break;
+  }
   const clean = text.replace(/\s+/g, ' ');
   if (clean.length <= maxChars) return clean;
-  if (side === 'left') {
-    const slice = clean.slice(clean.length - maxChars);
+  if (left) {
+    const slice = clean.slice(-maxChars).replace(/^[\uDC00-\uDFFF]/, '');
     const spaceIdx = slice.indexOf(' ');
     return spaceIdx > 2 && spaceIdx < 12 ? `…${slice.slice(spaceIdx + 1)}` : `…${slice}`;
   }
-  const slice = clean.slice(0, maxChars);
+  const slice = clean.slice(0, maxChars).replace(/[\uD800-\uDBFF]$/, '');
   const spaceIdx = slice.lastIndexOf(' ');
   return spaceIdx > maxChars - 12 ? `${slice.slice(0, spaceIdx)}…` : `${slice}…`;
 }
@@ -317,10 +326,6 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
   const blockIndex = sample.block_index ?? null;
   const items: SampleOccurrenceItem[] = [];
   let fallbackOrdinal = 0;
-  const contextAt = (index: number) => {
-    const seg = segments[index];
-    return seg && isContext(seg) ? seg.text : '';
-  };
 
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
@@ -365,10 +370,10 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
       blockIndex,
       ordinal,
       locationKind: sample.location_kind,
-      leftContext: trimContext(contextAt(i - 1), 'left'),
+      leftContext: sampleContext(segments, i, -1),
       before: seg.text + rest,
       after: (seg.after ?? seg.text) + rest,
-      rightContext: trimContext(contextAt(i + 1), 'right'),
+      rightContext: clipped ? '' : sampleContext(segments, i, 1),
       isFirstInSample: items.length === 0,
       marks,
     });

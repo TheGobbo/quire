@@ -136,6 +136,26 @@ describe('editReviewModel', () => {
     expect(marks[2][1].current).toBe(true);
   });
 
+  it('gives adjacent punctuation its original context without splitting Unicode characters', () => {
+    const first = '𐐀' + 'a'.repeat(27);
+    const last = 'z'.repeat(27) + '𐐀';
+    const rows = extractSampleOccurrences({
+      node_id: 5, block_index: 2, location_kind: 'paragraph', count: 2,
+      before: first + '..."' + last, after: first + '…”' + last,
+      segments: [
+        { text: first }, { text: '...', after: '…', ordinal: 0 },
+        { text: '"', after: '”', ordinal: 1 }, { text: last },
+      ],
+    });
+    expect(rows[0].rightContext).toMatch(/^"zzz/);
+    expect(rows[1].leftContext).toMatch(/aaa\.\.\.$/);
+    for (const row of rows) {
+      for (const part of [row.leftContext, row.rightContext]) {
+        expect(decodeURIComponent(encodeURIComponent(part))).toBe(part);
+      }
+    }
+  });
+
   it('lists what a search finds as matches that stay as they are', () => {
     const [match, ...others] = extractSampleOccurrences({
       node_id: 5,

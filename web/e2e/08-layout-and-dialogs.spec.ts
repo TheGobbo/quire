@@ -180,7 +180,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await imgDialog.getByRole('button', { name: 'Close' }).click();
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // 2. Book Options: Reset Defaults, Fonts & Ornaments shortcut, and compact viewport full-screen sheet
+    // 2. Book Options: Reset Defaults, Library Assets shortcut, and compact viewport full-screen sheet
     await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptDialog = page.getByTestId('typeset-craft-dialog');
@@ -1097,7 +1097,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(pageDesign).toBeHidden();
     await expect(bookOptions).toBeVisible();
 
-    // Fonts & Ornaments: a typed craft ID asks on Escape; guard bar stays clean in Light/Dark across viewports.
+    // Library Assets: a typed craft ID asks on Escape; guard bar stays clean in Light/Dark across viewports.
     await openOptionsSection(page, 'openings');
     await page.getByTestId('book-options-open-assets').click();
     const assets = page.getByTestId('assets-dialog');

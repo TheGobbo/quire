@@ -85,7 +85,9 @@ test.describe('Find and Replace by pattern', () => {
     // Proofing opens on the same search and shows what each group puts back.
     await id('ribbon-find-replace').click();
     await expect(id('input-find-text')).toHaveValue(RANGE);
+    await id('btn-edit-open-rules').click();
     await expect(id('find-regex')).toBeChecked();
+    await id('btn-edit-open-rules').click();
     await expect(id('find-pattern-note')).toHaveText('$1 puts back the first group, and $$ writes a dollar sign.');
     await id('input-replace-text').fill('$2 to $1 ($$)');
     const paper = id('proofing-paper');
@@ -332,7 +334,9 @@ for the mill" and folded the letter.`],
       await id('ribbon-find-replace').click();
       const note = id('find-pattern-note');
       const field = id('input-find-text');
-      await expect(id('proof-position')).toHaveText('1 / 1');
+      await expect(id('proofing-paper').locator('mark[aria-current=true]')).toHaveCount(1);
+      await expect(id('proof-position')).toHaveCount(0);
+      await id('btn-edit-open-rules').click();
       await expect(note).toContainText('$1');
       const option = await id('find-regex').boundingBox();
       await field.fill('chapter (');
@@ -345,8 +349,9 @@ for the mill" and folded the letter.`],
       await expect(dialog).not.toContainText('No matching changes.');
       await expectCleanAudit(page);
       await id('btn-edit-open-rules').click();
-      await expect(note).toHaveCount(0);
-      await expect(dialog.getByText(reason, { exact: true })).toBeInViewport({ ratio: 1 });
+      await expect(note).toHaveText(reason);
+      await expect(note).toBeInViewport({ ratio: 1 });
+      await expect(id('find-regex')).toHaveCount(0);
       await expect(notices).toHaveCount(0);
     });
   }
@@ -357,6 +362,7 @@ for the mill" and folded the letter.`],
     const id = (name: string) => page.getByTestId(name);
     await id('ribbon-find-replace').click();
     await id('input-find-text').fill(RANGE);
+    await id('btn-edit-open-rules').click();
     await id('find-regex').click();
     await id('input-replace-text').fill('$1/$2');
     await expect(id('edit-totals')).toContainText('3 changes');

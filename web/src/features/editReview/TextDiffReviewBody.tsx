@@ -42,7 +42,7 @@ import {
   visibleWhitespace,
 } from './editReviewModel';
 import { useEditScopeIds, useReviewSummary } from './EditScope';
-import { EditRulesPane } from './EditRulesPane';
+import { EditRulesPane, FindInputsBar } from './EditRulesPane';
 import { ProofingPreview } from './ProofingPreview';
 import { type ProofingReviewBodyProps, ProofingDraftsNote, ProofingReviewFrame, ProofingReviewList } from './ProofingReviewFrame';
 import { useReviewList, useReviewRange, useReviewRules, useRevealHit } from './proofingReviewHooks';
@@ -572,28 +572,23 @@ export function TextDiffReviewBody({
     );
   };
 
-  // Summary line describing the active rules or query.
+  // Summary line describing the active rules or match options.
   const ruleLineSummary = useMemo(() => {
     if (mode === 'smart') {
-      if (editTool.enabledRules.length === 1) return t(`edit.rule.${editTool.enabledRules[0]}`);
       return t('edit.rulesActiveCount', {
         enabled: formatNumber(editTool.enabledRules.length, 0),
         total: formatNumber(SMART_RULES.length, 0),
       });
     }
-    if (!editTool.findQuery) return t('edit.findPlaceholder');
     const flags: string[] = [];
-    if (editTool.caseSensitive) flags.push('Aa');
-    if (editTool.wholeWord) flags.push('ab');
+    if (editTool.caseSensitive) flags.push(t('edit.caseSensitive'));
+    if (editTool.wholeWord) flags.push(t('edit.wholeWord'));
     if (editTool.regex) flags.push('.*');
-    if (editTool.includeTitles) flags.push('T');
-    const pairText = `${visibleWhitespace(editTool.findQuery)} → ${visibleWhitespace(editTool.replaceText)}`;
-    return flags.length > 0 ? `${pairText} · ${flags.join(' ')}` : pairText;
+    if (editTool.includeTitles) flags.push(t('edit.includeTitles'));
+    return flags.length > 0 ? flags.join(' · ') : t('edit.anyMatch');
   }, [
     mode,
     editTool.enabledRules,
-    editTool.findQuery,
-    editTool.replaceText,
     editTool.caseSensitive,
     editTool.wholeWord,
     editTool.regex,
@@ -605,7 +600,7 @@ export function TextDiffReviewBody({
   const includesExcluded = excluded.size > 0 && treeRows.some(
     (row) => row.kind === 'group' && excluded.has(row.nodeId) && row.skippedInGroup < row.count,
   );
-  const rules = useReviewRules(mode, slots.compact, treeRows.length > 0);
+  const rules = useReviewRules();
   const title = t(mode === 'smart' ? 'edit.smartTypography' : 'edit.findReplace');
   const applyDisabled = (mode === 'find' && !editTool.findQuery) || includedCount === 0 || !canApply
     || blankTitles.length > 0;
@@ -631,6 +626,7 @@ export function TextDiffReviewBody({
           busy={applying || !scanCurrent}
           excluded={skippedSet}
           marks={marks}
+          resultView={includedCount > 0 && !blankTitles.length ? undefined : null}
           undrawn={undrawn}
           onPick={pick}
           onToggle={toggleSkipOccurrence}
@@ -652,7 +648,8 @@ export function TextDiffReviewBody({
           <span className={styles.excludedNote} role="status">{t('edit.includesExcluded')}</span>
         )}
       </>}
-      rules={<EditRulesPane tool={mode} report={scan?.report} fault={fault} pending={dryRun.pending} />}
+      aboveRules={mode === 'find' ? <FindInputsBar fault={fault} /> : undefined}
+      rules={<EditRulesPane tool={mode} report={scan?.report} />}
       rulesSummary={ruleLineSummary}
       primaryAction={
         <QButton
@@ -727,7 +724,7 @@ export function TextDiffReviewBody({
         renderStickyGroup={(row) => row.kind === 'group' && renderGroupRow(row, true)}
         empty={
           fault ? (
-            rules.rulesOpen ? faultLabel : fault
+            faultLabel
           ) : dryRun.pending ? (
             <QPendingSpinner pending variant="inline" label={t('common.loading')} />
           ) : mode === 'find' && !editTool.findQuery ? (

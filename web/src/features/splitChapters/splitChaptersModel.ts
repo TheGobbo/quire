@@ -153,6 +153,7 @@ export type SplitReviewRow =
  * Flattens the review into rows: a group per chapter, and for an open chapter an opening row
  * and its candidates. The opening row says what stays before the first break; a checked break
  * on the opening block renames the chapter, and its own row already shows that title and words.
+ * A lone candidate needs no group controls. Its opening count goes beside the total.
  * Words come from the dry run when its chapters line up with the checked candidates (the core
  * lists the chapters each split leaves in the same reading order).
  */
@@ -166,17 +167,20 @@ export function buildSplitRows(
   for (const [nodeId, candidates] of byChapter) {
     const isChecked = (c: ChapterBreakCandidate) => !c.unavailable && !excludedKeys.has(splitCandidateKey(c));
     const checked = candidates.filter(isChecked);
-    const open = openNodes.has(nodeId);
-    rows.push({
-      kind: 'group',
-      key: `group-${nodeId}`,
-      nodeId,
-      open,
-      total: candidates.length,
-      checked: checked.length,
-      availableKeys: candidates.filter((c) => !c.unavailable).map(splitCandidateKey),
-    });
-    if (!open) continue;
+    const single = byChapter.size === 1 && candidates.length === 1;
+    if (!single) {
+      const open = openNodes.has(nodeId);
+      rows.push({
+        kind: 'group',
+        key: `group-${nodeId}`,
+        nodeId,
+        open,
+        total: candidates.length,
+        checked: checked.length,
+        availableKeys: candidates.filter((c) => !c.unavailable).map(splitCandidateKey),
+      });
+      if (!open) continue;
+    }
 
     const planned = plan.get(nodeId);
     const cuts = checked.filter((c) => !c.retitles_opening);
@@ -188,7 +192,7 @@ export function buildSplitRows(
         if (c.retitles_opening) words.set(splitCandidateKey(c), planned.source.words);
       }
     }
-    if (!checked.some((c) => c.retitles_opening)) {
+    if (!single && !checked.some((c) => c.retitles_opening)) {
       rows.push({
         kind: 'opening',
         key: `opening-${nodeId}`,

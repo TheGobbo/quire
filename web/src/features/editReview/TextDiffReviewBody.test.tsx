@@ -270,7 +270,9 @@ it('a late sample cannot restore cleared search results', async () => {
   await scan();
   await reply.release();
   expect(document.querySelector('[data-testid="edit-review-tree"]')).toBeNull();
-  expect(document.querySelector('[data-testid="find-rule-preview"]')?.textContent).toBe('Find in book…');
+  expect(document.querySelector<HTMLInputElement>('[data-testid="input-find-text"]')?.value).toBe('');
+  expect(document.querySelector('[data-testid="input-replace-text"]')).not.toBeNull();
+  expect(document.querySelector('[data-testid="edit-rules-pane"]')).toBeNull();
   expect(proof()).toEqual([]);
 });
 
@@ -466,6 +468,7 @@ it('previews what the groups of a pattern put back, run by run, and applies the 
   await search({ findQuery: '"([^"]+)"', replaceText: '“$1”' });
   expect(proof()).toEqual([]);
   expect(document.querySelector('[data-testid="find-pattern-note"]')).toBeNull();
+  await click('btn-edit-open-rules');
   await click('find-regex');
   await scan();
   await showAfter();
@@ -495,6 +498,7 @@ it('says why a pattern cannot run, in place of its changes and without a notice'
     await act(async () => state().patchEditTool({ findQuery }));
     await scan();
   };
+  await click('btn-edit-open-rules');
   await click('find-regex');
   await type(String.raw`\.{3}`);
   expect(proof()).toHaveLength(2);
@@ -511,8 +515,8 @@ it('says why a pattern cannot run, in place of its changes and without a notice'
   expect(dialog.textContent!.split('Pattern error')).toHaveLength(3);
   const reason = note().textContent;
   await click('btn-edit-open-rules');
-  expect(note()).toBeNull();
-  expect(dialog.textContent).toContain(reason);
+  expect(note().textContent).toBe(reason);
+  expect(find().getAttribute('aria-describedby')).toBe(note().id);
   await click('btn-edit-open-rules');
   expect(disabled('btn-replace-apply')).toBe(true);
   expect(state().toasts).toEqual(toasts);

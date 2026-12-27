@@ -151,6 +151,35 @@ describe('createStudioStore (workspace dialogs never stack)', () => {
     handle.dispose();
   });
 
+  it('returns Book Options to Review Words even after visiting Library Assets or Book Pages', async () => {
+    const handle = await openBook();
+    const { store } = handle;
+
+    store.getState().setBookOptionsOpen(true, { returnToProofing: true });
+    expect(store.getState().activeModal).toEqual({ kind: 'bookOptions', returnToProofing: true });
+
+    const returnToBookOptions = { returnToProofing: true } as const;
+    store.getState().setAssetsOpen(true, { returnToBookOptions });
+    expect(store.getState().activeModal).toEqual({ kind: 'assets', returnToBookOptions });
+    store.getState().setAssetsOpen(false);
+    expect(store.getState().activeModal).toEqual({ kind: 'bookOptions', returnToProofing: true });
+
+    store.getState().setPageDesignTarget({ kind: 'title_page', returnToBookOptions });
+    const page = { kind: 'end_page', returnToBookOptions } as const;
+    store.getState().retargetPageDesign(page);
+    store.getState().setAssetsOpen(true, { returnToPageDesign: page });
+    store.getState().setAssetsOpen(false);
+    expect(store.getState().activeModal).toEqual({ kind: 'pageDesign', target: page });
+    store.getState().setPageDesignTarget(null);
+    expect(store.getState().activeModal).toEqual({ kind: 'bookOptions', returnToProofing: true });
+
+    // Closing Book Options now returns cleanly to Review Words.
+    store.getState().setBookOptionsOpen(false);
+    expect(store.getState().activeModal).toEqual({ kind: 'proofing', tool: 'words' });
+
+    handle.dispose();
+  });
+
   it('hands Book Pages to Assets and gets it back on the page it left', async () => {
     const handle = await openBook();
     const { store } = handle;

@@ -344,6 +344,43 @@
   content: attr(data-label);
 }
 
+.suggestionField {
+  position: relative;
+  min-width: 0;
+}
+
+.suggestionField .input {
+  padding-inline-end: var(--q-action-h);
+}
+
+.suggestionTrigger {
+  position: absolute;
+  inset-block: var(--q-border-w);
+  inset-inline-end: var(--q-border-w);
+  display: grid;
+  place-items: center;
+  width: var(--q-action-h-compact);
+  border: 0;
+  border-radius: var(--q-radius-sm);
+  color: var(--q-ink-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.suggestionTrigger:hover:not(:disabled) {
+  background: var(--q-bg-hover);
+}
+
+.suggestionTrigger:disabled {
+  opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.suggestionTrigger:focus-visible {
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-inset);
+}
+
 .selectContent,
 .menuContent {
   z-index: 60;

@@ -100,6 +100,8 @@ export function SplitChaptersReviewBody({
     () => plannedChapters(dryRunPending ? null : dryRunReport),
     [dryRunReport, dryRunPending],
   );
+  const single = candidates?.length === 1;
+  const opening = single && candidate && !candidate.retitles_opening ? plan.get(candidate.node_id)?.source : null;
   const excludedSet = useMemo(() => new Set(excludedKeys), [excludedKeys]);
   const rows = useMemo(
     () => buildSplitRows(byChapter, excludedSet, plan, openNodes),
@@ -226,7 +228,7 @@ export function SplitChaptersReviewBody({
           row.checked ? '' : styles.candidateRowOff
         }`}
         role="treeitem"
-        aria-level={2}
+        aria-level={single ? 1 : 2}
         aria-selected={active}
         data-testid={`split-candidate-${c.node_id}-${c.block_index}`}
       >
@@ -271,7 +273,7 @@ export function SplitChaptersReviewBody({
     );
   };
 
-  const rules = useReviewRules(tool, slots.compact, Boolean(candidates?.length));
+  const rules = useReviewRules();
   const awaitsText = ruleAwaitsText(rule);
   const { scanError } = splitTool;
   const fault = ruleKind === 'regex' && scanError?.pattern ? scanError.message : undefined;
@@ -280,7 +282,7 @@ export function SplitChaptersReviewBody({
     <QPendingSpinner pending variant="inline" label={t('common.loading')} />
   ) : scanMessage ? (
     <span className={styles.errorText} role="alert" data-testid="split-scan-error">
-      {rules.rulesOpen ? scanMessage : scanError?.message}
+      {rules.panel === 'rules' ? scanMessage : scanError?.message}
     </span>
   ) : awaitsText ? (
     ruleKind === 'regex' ? t('chapterSplit.typePattern') : t('chapterSplit.typePrefix')
@@ -338,6 +340,7 @@ export function SplitChaptersReviewBody({
         {report && report.total_candidates > 0 && (
           <QBadge tone="accent">{tp('chapterSplit.foundCount', report.total_candidates)}</QBadge>
         )}
+        {opening && <span>{t('chapterSplit.openingStays')} {words(opening.words)}</span>}
         {report?.truncated && (
           <span data-testid="split-truncated-note">
             {t('chapterSplit.truncated', {

@@ -18,7 +18,7 @@ export interface QMenuProps<T extends string = string> {
   onAction: (value: T) => void;
   icon?: ReactNode;
   children?: ReactNode;
-  variant?: 'ghost' | 'secondary';
+  variant?: 'ghost' | 'secondary' | 'primary';
   size?: QButtonSize;
   ariaLabel?: string;
   /** The trigger's tip; while `disabled` it says why, since the trigger stays focusable. */

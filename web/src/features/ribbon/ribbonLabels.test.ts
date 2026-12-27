@@ -76,6 +76,9 @@ describe('ribbon two-line label formatting', () => {
     expect(formatRibbonLabel(deMessages['typeset.bookOptions'], 'de').text).toBe(
       'Buch\u00ADoptionen',
     );
+    expect(formatRibbonLabel(deMessages['file.manageAssets'], 'de').text).toBe(
+      'Bibliotheks\u00ADressourcen',
+    );
     expect(formatRibbonLabel(deMessages['impose.optionsButton'], 'de').text).toBe(
       'Ausschieß\u00ADoptionen',
     );
@@ -85,6 +88,9 @@ describe('ribbon two-line label formatting', () => {
     expect(formatRibbonLabel(enMessages['edit.findReplace'], 'en').text).toBe('Find &\u00A0Replace');
     expect(formatRibbonLabel(deMessages['edit.findReplace'], 'de').text).toBe(
       'Suchen &\u00A0Ersetzen',
+    );
+    expect(formatRibbonLabel(esMessages['file.manageAssets'], 'es').text).toBe(
+      'Recursos de la\u00A0biblioteca',
     );
     expect(formatRibbonLabel(esMessages['impose.optionsButton'], 'es').text).toBe(
       'Opciones de\u00A0imposición',

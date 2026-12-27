@@ -8,17 +8,25 @@ notes.
 
 ## Unreleased
 
-- **Review Words proofing and optional Hunspell dictionaries.** Added **Review Words** under
-  `Manuscript -> Proofing` (and as an optional link in Print Check) on the shared Proofing
-  workbench to catch scanning errors (`l0ve`, `para- graph`), ebook markers (`etext`, `pgdp`,
-  URLs), and words missing from an optional Hunspell dictionary before committing ink and paper.
-  Includes upfront scope guidance, grouped occurrence counts with live `Now | After` chapter paper
-  previews, inline **Replace this** and **Replace all** fixes (including broken hyphens),
-  **Find & Replace...** handoff with a return link, undoable book-specific **Allow in book**
-  spellings saved in `.quire` archives, session-cached scanning for large books, six on-demand
-  starter dictionary packs (`en-US`, `en-GB`, `pt-BR`, `es`, `fr`, `de-DE`) verified by SHA-256,
-  and custom `.aff`+`.dic` or `.oxt`/`.zip` uploads under `Library -> Dictionaries` (supporting
-  UTF-8 and legacy encodings).
+- **Page numbering.** In Book Options, choose where page numbers appear or turn them off.
+  Start at the first page, the first chapter, or a chapter you pick. Set the first printed
+  number and its size. Earlier pages stay unnumbered.
+- **Proofing.** Find & Replace, Smart Typography, Review Words and Split Chapters share the
+  same scope controls and inline Rules panel. Find and Replace stay visible as you review
+  matches. Smart Typography shows the words around each punctuation change. Press Escape
+  to close the panel and keep your place in the text.
+- **Review Words.** Check for scanning errors (`l0ve`, `para- graph`), ebook markers and
+  unfamiliar spellings from Manuscript or Print Check. Type a correction or choose a
+  suggestion to preview it. Replace one occurrence, or check the scope and count before
+  confirming **Replace all**. Use **Find & Replace** for matches that need a closer look.
+  **Allow in book** saves a spelling in the `.quire` file. Replacements and allowances
+  support Undo. **Hide for now** leaves the book unchanged.
+- **Library Assets.** Manage fonts, initials, ornaments, page artwork and dictionaries in one
+  place. Review Words can use an installed dictionary or download a verified starter pack
+  for offline use in US or British English, Brazilian Portuguese, Spanish, French or German.
+  Library Assets also accepts custom Hunspell `.aff` and `.dic` pairs and `.oxt` or `.zip`
+  archives. Closing the library or Book Options returns you to Review Words when you
+  opened it there.
 - **Complete `Ctrl+K` Command Palette indexing.** Every Book Options control (including book
   language, hyphenation, typography, chapter headings, running headers, drop caps, page numbers,
   and ornaments) plus **Review Words** and **Dictionaries** is now searchable from `Ctrl+K`.

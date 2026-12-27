@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QuireError, type ChapterBreakCandidate, type ChapterView } from '@/client/types';
 import { humanizeError } from '@/client/humanizeError';
 import { openTextCanvas } from '@/features/canvas/openTextCanvas';
@@ -47,6 +47,7 @@ interface PreviewProps {
   candidates?: ChapterBreakCandidate[];
   /** A word fix can select After directly. With no replacement, only Now is meaningful. */
   resultView?: { value: 'now' | 'after'; onChange: (view: 'now' | 'after') => void } | null;
+  actionBar?: ReactNode;
   onPick: (key: string) => void;
   onToggle?: (key: string, checked: boolean) => void;
   onStep: (delta: 1 | -1) => void;
@@ -82,7 +83,7 @@ function usePreviewChapter(hit: Hit | undefined, version: number | undefined) {
 
 export function ProofingPreview({
   dialog, hit, version, pulseToken, position, total, visible, pending, fault, busy,
-  excluded, marks, undrawn, candidates, resultView, onPick, onToggle, onStep,
+  excluded, marks, undrawn, candidates, resultView, actionBar, onPick, onToggle, onStep,
 }: PreviewProps) {
   const { t, formatNumber } = useI18n();
   const store = useStudioStoreApi();
@@ -150,16 +151,18 @@ export function ProofingPreview({
   const review = { showAfter: view === 'after', footnoteLabel: t('edit.footnoteBadge'), onClickMark: onPick };
   const title = nodeDisplayTitle(chapter);
   return (
-    <div className={styles.proof} data-agent-watch="">
+    <div className={styles.proof} data-agent-watch="" data-q-tip-outside="">
       <div className={styles.previewBar}>
         <strong className={styles.previewTitle} title={title} data-q-user-text="">{title}</strong>
-        <div className={styles.stepper}>
-          <QButton variant="ghost" size="xs" icon={<ChevronLeft />} ariaLabel={t('edit.previousHit')} title={t('edit.previousHit')} tipAbove
-            disabled={total < 2} testId="proof-prev" onClick={() => onStep(-1)} />
-          <span data-testid="proof-position">{formatNumber(position, 0)} / {formatNumber(total, 0)}</span>
-          <QButton variant="ghost" size="xs" icon={<ChevronRight />} ariaLabel={t('edit.nextHit')} title={t('edit.nextHit')} tipAbove
-            disabled={total < 2} testId="proof-next" onClick={() => onStep(1)} />
-        </div>
+        {total > 1 && (
+          <div className={styles.stepper}>
+            <QButton variant="ghost" size="xs" icon={<ChevronLeft />} ariaLabel={t('edit.previousHit')} title={t('edit.previousHit')} tipAbove
+              testId="proof-prev" disabled={busy} onClick={() => onStep(-1)} />
+            <span data-testid="proof-position">{formatNumber(position, 0)} / {formatNumber(total, 0)}</span>
+            <QButton variant="ghost" size="xs" icon={<ChevronRight />} ariaLabel={t('edit.nextHit')} title={t('edit.nextHit')} tipAbove
+              testId="proof-next" disabled={busy} onClick={() => onStep(1)} />
+          </div>
+        )}
         {!candidates && resultView !== null && (
           <span data-q-tip={t('edit.resultViewTip')} data-q-tip-place="above">
             <QSegmentedControl
@@ -185,6 +188,7 @@ export function ProofingPreview({
           {t('edit.openText')}
         </QButton>
       </div>
+      {actionBar}
       <div ref={stage} className={styles.previewStage} data-testid="proofing-paper">
         <article className={paper.proofingPaper} dir={bookDir}>
           {chapter.blocks[0]?.index === 0 || !chapter.blocks.length ? (

@@ -129,6 +129,9 @@ export interface InspectorPrintReport {
   warnings: StructuredWarning[];
 }
 
+/** A nested dialog must preserve the route that opened Book Options. */
+type BookOptionsReturn = boolean | { returnToProofing: true };
+
 /**
  * `returnToBookOptions` reopens Book Options when Book Pages closes. `openTab` is the settings tab
  * shown first, when it is not Text.
@@ -138,12 +141,15 @@ export type PageDesignTarget = (
   | { kind: 'divider_page'; nodeId: number; title: string }
   | { kind: 'added_page'; id: string }
   | { kind: 'end_page' }
-) & { returnToBookOptions?: boolean; openTab?: 'artwork' | 'ornament' };
+) & {
+  returnToBookOptions?: BookOptionsReturn;
+  openTab?: 'artwork' | 'ornament';
+};
 
 export interface LibraryOptions {
   initialTab?: 'fonts' | 'initials' | 'ornaments' | 'pages' | 'dictionaries';
   returnToProofing?: boolean;
-  returnToBookOptions?: boolean;
+  returnToBookOptions?: BookOptionsReturn;
   returnToPageDesign?: PageDesignTarget;
 }
 
@@ -162,9 +168,9 @@ export type StudioModal =
    * `returnToBookOptions` reopens Book Options when Assets closes; `returnToPageDesign` reopens
    * Book Pages on the page it left.
    */
-  | ({ kind: 'assets'; returnToBookOptions: boolean } & LibraryOptions)
+  | ({ kind: 'assets'; returnToBookOptions: BookOptionsReturn } & LibraryOptions)
   | { kind: 'images'; target?: { assetId: string; occurrenceKey?: string } }
-  | { kind: 'bookOptions' }
+  | { kind: 'bookOptions'; returnToProofing?: true }
   /**
    * Page & Paper: the sheet, fold, fit and binding of any book, and the page size, text direction
    * and margins of a manuscript. `returnToPrintCheck` works as it does for Impose Options.
@@ -232,7 +238,6 @@ export interface EditToolState {
   /** Restore a selection past Load more, or its successor if a fix removed the group. */
   wordGroupIndex: number;
   wordOccurrenceIndex: number;
-  wordRulesOpen: boolean | null;
   returnToWords: boolean;
   findQuery: string;
   replaceText: string;
@@ -716,7 +721,10 @@ export interface StudioActions {
   ) => void;
   /** Opening the Illustrations gallery re-reads the image list first. */
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
-  setBookOptionsOpen: (open: boolean) => void;
+  setBookOptionsOpen: (
+    open: boolean,
+    options?: { returnToProofing?: boolean },
+  ) => void;
   /**
    * Any book: a PDF gets the paper and how its pages fit the sheet, a manuscript also its page
    * size, text direction and margins.

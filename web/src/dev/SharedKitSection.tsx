@@ -30,6 +30,7 @@ import {
   useSingleFlightDryRun,
   useRangeSelection,
 } from '@/ui';
+import { QSuggestionInput } from '@/ui/QSuggestionInput';
 import { Layers, Ruler, SlidersHorizontal } from '@/ui/icons';
 import styles from './KitchenSink.module.css';
 
@@ -92,6 +93,7 @@ export function SharedKitSection() {
   const [stagePending, setStagePending] = useState(false);
   const [stageError, setStageError] = useState(false);
   const [stageExtra, setStageExtra] = useState(true);
+  const [draft, setDraft] = useState('');
   const [labelSeg, setLabelSeg] = useState<'a' | 'b' | 'c'>('a');
   const [sectionOpen, setSectionOpen] = useState(true);
   const [sheetDemo, setSheetDemo] = useState<'auto' | 'full' | null>(null);
@@ -450,6 +452,9 @@ export function SharedKitSection() {
             ruled
           />
 
+          <QSuggestionInput value={draft} onChange={setDraft} suggestions={['press', 'proof', 'print']}
+            label={t('words.custom')} listLabel={t('words.suggestions')} showLabel={t('words.showSuggestions')}
+            hideLabel={t('words.hideSuggestions')} testId="ks-suggestion" />
           <QSegmentedControl
             label="Labelled QSegmentedControl"
             ariaLabel="Labelled segmented control"

@@ -82,7 +82,8 @@ test.describe('Proof Book Studio Walk', () => {
     const find = page.getByTestId('find-replace-dialog');
     const rulesPane = page.getByTestId('edit-rules-pane');
     await expect(find).toBeVisible();
-    await rulesPane.getByTestId('input-find-text').fill('thread');
+    await find.getByTestId('input-find-text').fill('thread');
+    await find.getByTestId('btn-edit-open-rules').click();
     const totals = EXPECTED.replace_thread;
     const expectTotal = (count: number) => expect.poll(() => totalOf(find), { timeout: 30_000 }).toBe(count);
     await expectTotal(totals.with_titles_any_case);
@@ -92,6 +93,8 @@ test.describe('Proof Book Studio Walk', () => {
     await expectTotal(totals.case_sensitive);
     await rulesPane.getByTestId('find-case-sensitive').click();
     await expectTotal(totals.any_case);
+    await page.keyboard.press('Escape');
+    await expect(rulesPane).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(find).toBeHidden();
     await expect(page.getByTestId('ribbon-find')).toHaveValue('thread');

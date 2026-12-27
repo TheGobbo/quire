@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import { type ReactNode, type Ref, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, type Ref, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { ruleAwaitsText } from '@/state/store/helpers';
 import { type ProofingTool, useStudioSelector, useStudioShallow } from '@/state/studioStore';
@@ -7,8 +7,9 @@ import {
   QButton, type QDialogActions, QPendingSpinner, QScrollCue, QSegmentedControl, QWindowedList,
   type QWindowedListHandle, useVerticalScrollEdges,
 } from '@/ui';
-import { ChevronDown, ChevronRight, RefreshCw } from '@/ui/icons';
+import { BookOpen, ChevronDown, ChevronUp, RefreshCw, SlidersHorizontal } from '@/ui/icons';
 import { EditScope } from './EditScope';
+import type { useReviewRules } from './proofingReviewHooks';
 import styles from './EditReview.module.css';
 
 export const proofingTools = {
@@ -32,13 +33,13 @@ export interface ProofingReviewBodyProps<T extends ProofingTool> {
   onClose: () => void;
 }
 
-interface FrameProps extends Omit<ProofingReviewBodyProps<ProofingTool>, 'onClose'> {
-  rulesOpen: boolean;
-  setRulesOpen: (open: boolean) => void;
+interface FrameProps extends Omit<ProofingReviewBodyProps<ProofingTool>, 'onClose'>, ReturnType<typeof useReviewRules> {
   refreshing: boolean;
   onRescan: () => void;
   intro?: ReactNode;
   scopeNote?: ReactNode;
+  aboveRules?: ReactNode;
+  dictionary?: { label: string; content: ReactNode };
   rules: ReactNode;
   rulesSummary: string;
   primaryAction: ReactNode;
@@ -67,9 +68,9 @@ export function ProofingRescanButton({ tool, refreshing, onRescan }: Pick<FrameP
   );
 }
 
-export function useProofingKeys(
+function useProofingKeys(
   tool: ProofingTool, slots: ProofingReviewBodyProps<ProofingTool>['slots'],
-  setPreview?: (show: boolean) => void, setRulesOpen?: (show: boolean) => void,
+  setPreview: (show: boolean) => void,
 ) {
   const { applying } = slots;
   const { setProofingTool, undo, redo } = useStudioShallow((s) => ({
@@ -93,8 +94,7 @@ export function useProofingKeys(
       e.preventDefault();
       if (applying) return;
       const showFind = () => {
-        setPreview?.(false);
-        if (tool === 'find') setRulesOpen?.(true);
+        setPreview(false);
         setProofingTool('find');
         requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#proofing-search')?.select());
       };
@@ -103,19 +103,59 @@ export function useProofingKeys(
     };
     dialog.addEventListener('keydown', find);
     return () => dialog.removeEventListener('keydown', find);
-  }, [setProofingTool, setPreview, setRulesOpen, applying, tool, slots.dialog, undo, redo]);
+  }, [setProofingTool, setPreview, applying, tool, slots.dialog, undo, redo]);
   return body;
 }
 
 export function ProofingReviewFrame({
-  tool, rulesOpen, setRulesOpen, slots, refreshing, onRescan, intro, scopeNote, rules, rulesSummary,
+  tool, panel, setPanel, slots, refreshing, onRescan, intro, scopeNote, aboveRules,
+  dictionary, rules, rulesSummary,
   primaryAction, children, preview, showingPreview, setPreview,
 }: FrameProps) {
   const { t } = useI18n();
   const { compact, header, footer, mobileSwitcher, dialog, applying } = slots;
-  const body = useProofingKeys(tool, slots, setPreview, setRulesOpen);
+  const body = useProofingKeys(tool, slots, setPreview);
   const settings = useRef<HTMLDivElement>(null);
+  const panelId = useId();
+  const trigger = useRef<HTMLButtonElement | null>(null);
   const { canScrollBottom } = useVerticalScrollEdges(settings);
+  const sidebarVisible = !compact || !showingPreview;
+
+  // The first Escape belongs to the innermost popup, then the disclosure, then the dialog.
+  useEffect(() => {
+    const owner = body.current?.closest<HTMLElement>('[role="dialog"]');
+    if (!owner || !panel || !sidebarVisible) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (!(event.target instanceof Element) || event.target.closest('[role="dialog"],[role="alertdialog"]') !== owner) return;
+      if (owner.querySelector('[data-q-confirm="true"], [aria-haspopup][aria-expanded="true"], [role="combobox"][aria-expanded="true"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      trigger.current?.focus();
+      setPanel(null);
+    };
+    owner.addEventListener('keydown', escape);
+    return () => owner.removeEventListener('keydown', escape);
+  }, [panel, setPanel, body, sidebarVisible]);
+
+  const disclosure = (kind: 'rules' | 'dictionary', label: string) => {
+    const open = panel === kind;
+    const isRules = kind === 'rules';
+    const Icon = isRules ? SlidersHorizontal : BookOpen;
+    const Chevron = open ? ChevronUp : ChevronDown;
+    return (
+      <button type="button" className={styles.reviewRuleLineBtn}
+        data-testid={isRules ? 'btn-edit-open-rules' : 'word-dictionary'}
+        aria-expanded={open} aria-controls={open ? panelId : undefined}
+        ref={open ? trigger : undefined}
+        onClick={() => setPanel(open ? null : kind)}>
+        <Icon size={14} aria-hidden="true" />
+        <span className={styles.reviewRuleHeading} title={label}>{label}</span>
+        {isRules && <span className={styles.reviewRuleSummary} title={rulesSummary}>{rulesSummary}</span>}
+        <Chevron size={14} aria-hidden="true" />
+      </button>
+    );
+  };
 
   return (
     <>
@@ -148,27 +188,22 @@ export function ProofingReviewFrame({
           </div>
         )}
         <div className={styles.columns}>
-          <div className={styles.reviewBody} hidden={compact && showingPreview}>
+          <div className={styles.reviewBody} hidden={!sidebarVisible}>
             <div className={styles.settings}>
-              <div ref={settings} className={styles.settingsScroll}>
-                {intro}
+              <div ref={settings} className={styles.settingsScroll} data-testid="proofing-settings">
                 <div className={styles.scopeRow}>
                   <EditScope />
                   {scopeNote}
                 </div>
-                <button
-                  type="button"
-                  className={styles.reviewRuleLineBtn}
-                  data-testid="btn-edit-open-rules"
-                  aria-expanded={rulesOpen}
-                  onClick={() => setRulesOpen(!rulesOpen)}
-                >
-                  {rulesOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                  {t('edit.rulesHeading')}
-                  <span className={styles.reviewRuleSummary} title={rulesSummary}>{rulesSummary}</span>
-                </button>
-                {rulesOpen && (
-                  <div onFocusCapture={() => setRulesOpen(true)}>{rules}</div>
+                {aboveRules}
+                <div className={styles.disclosures}>
+                  {disclosure('rules', t('edit.rulesHeading'))}
+                  {dictionary && disclosure('dictionary', dictionary.label)}
+                </div>
+                {panel && (
+                  <div id={panelId} role="region" aria-label={t(panel === 'rules' ? 'edit.rulesHeading' : 'words.dictionary')}>
+                    {panel === 'rules' ? <>{intro}{rules}</> : dictionary?.content}
+                  </div>
                 )}
               </div>
               <QScrollCue visible={canScrollBottom} />

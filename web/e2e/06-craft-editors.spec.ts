@@ -574,7 +574,9 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
         await page.getByTestId('ribbon-find-replace').click();
         await page.getByTestId('input-find-text').fill('...');
         await page.getByTestId('input-replace-text').fill('…');
+        await page.getByTestId('btn-edit-open-rules').click();
         await expect(page.getByTestId('find-include-titles')).toHaveAttribute('aria-pressed', 'true');
+        await page.getByTestId('btn-edit-open-rules').click();
       }
 
       const groups = page.locator('[data-testid^="edit-group-"][aria-expanded]');
@@ -665,7 +667,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.getByTestId('proofing-tool-find').click();
     const find = page.getByTestId('find-replace-dialog');
     await expect(find).toBeVisible();
-    await rulesPane.getByTestId('input-find-text').fill('craftsperson');
+    await page.getByTestId('input-find-text').fill('craftsperson');
     await expect.poll(() => totalOf(find), { timeout: 30_000 }).toBe(460);
     const findTree = find.getByTestId('edit-review-tree');
     await findTree.evaluate((el) => {
@@ -708,10 +710,9 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     // Apply Find & Replace via Review -> block 85 refreshes live again without losing loaded blocks.
     await page.getByTestId('ribbon-find-replace').click();
     const find = page.getByTestId('find-replace-dialog');
-    const rulesPane = page.getByTestId('edit-rules-pane');
     await expect(find).toBeVisible();
-    await rulesPane.getByTestId('input-find-text').fill('craftsperson');
-    await rulesPane.getByTestId('input-replace-text').fill('bookbinder');
+    await page.getByTestId('input-find-text').fill('craftsperson');
+    await page.getByTestId('input-replace-text').fill('bookbinder');
     await expect(find.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
     await find.getByTestId('btn-replace-apply').click();
     await expect(find).toBeHidden({ timeout: 20_000 });
@@ -732,7 +733,9 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await id('ribbon-find-replace').click();
     await id('input-find-text').fill('h');
     await id('input-replace-text').fill('X');
+    await id('btn-edit-open-rules').click();
     await expect(id('find-include-titles')).toHaveAttribute('aria-pressed', 'true');
+    await id('btn-edit-open-rules').click();
     await expect(view('Now')).toBeChecked();
     await view('After').click();
     const title = text.locator('h2 mark').first();
@@ -789,7 +792,6 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await id('proof-next').click();
     await expect(paper.locator('mark[aria-current=true]')).toHaveAttribute('data-ed-mark-key', /^1:/);
     await id('proofing-tool-find').click();
-    const rulesPane = id('edit-rules-pane');
     await id('input-find-text').fill('craftsperson');
     await id('input-replace-text').fill('bookbinder');
     await expect(viewOption('Now')).toBeChecked();
@@ -818,7 +820,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     // An empty Replace deletes the match: After keeps it visible, struck through, and clickable.
     await viewOption('After').click();
-    await rulesPane.getByTestId('input-replace-text').fill('');
+    await page.getByTestId('input-replace-text').fill('');
     const deletion = lateBlock.locator('mark[data-ed-result][data-ed-deleted]');
     await expect(deletion).toHaveText('craftsperson', { timeout: 20_000 });
     await expect(deletion).toHaveCSS('text-decoration-line', 'line-through');
@@ -922,7 +924,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     await openStudio(page, { width: 1366, height: 860 });
 
-    // 1. Fonts & Ornaments: Google Fonts link + direct .zip extraction + conflict overwrite + cleanup
+    // 1. Library Assets: Google Fonts link + direct .zip extraction + conflict overwrite + cleanup
     await openAssetsFromPalette(page);
     const assetsDialog = page.getByTestId('assets-dialog');
     await expect(assetsDialog).toBeVisible();
@@ -1487,7 +1489,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     { width: 1366, height: 768 },
     { width: 390, height: 844 },
   ]) {
-    test(`a notice raised inside Fonts & Ornaments sits in its footer row beside Close and is dismissable at ${viewport.width}x${viewport.height}`, async ({
+    test(`a notice raised inside Library Assets sits in its footer row beside Close and is dismissable at ${viewport.width}x${viewport.height}`, async ({
       page,
     }) => {
       await openStudio(page, viewport);
@@ -1629,10 +1631,12 @@ for (const theme of ['light', 'dark']) {
     await expect(id('ribbon-find')).toHaveValue('thread');
     await id('ribbon-find-replace').click();
     await expect(id('input-find-text')).toHaveValue('thread');
+    await id('btn-edit-open-rules').click();
     await expect(id('find-case-sensitive')).toHaveAttribute('aria-pressed', 'true');
     await expect(id('find-whole-word')).toHaveAttribute('aria-pressed', 'true');
     await expect(id('find-include-titles')).toHaveAttribute('aria-pressed', 'false');
-    await expect(id('proof-position')).toHaveText('1 / 1');
+    await expect(id('proofing-paper').locator('mark[aria-current=true]')).toHaveText('thread');
+    await expect(id('proof-position')).toHaveCount(0);
   });
 }
 
@@ -1659,16 +1663,19 @@ test('Find and Replace keeps Unicode filters reversible and applies only the mar
   const find = id('input-find-text');
   const count = id('proof-position');
   await find.fill('ΦΩΣ');
+  await id('btn-edit-open-rules').click();
   await id('find-case-sensitive').click();
   await id('find-whole-word').click();
-  await expect(count).toHaveText('1 / 1');
+  await expect(id('edit-totals')).toContainText('1 change');
+  await expect(count).toHaveCount(0);
   await find.fill('\u093f');
   await expect(id('btn-replace-apply')).toBeDisabled();
   await id('find-whole-word').click();
   await expect(count).toHaveText('1 / 2');
 
   await find.fill('ΦΩΣ');
-  await expect(count).toHaveText('1 / 1');
+  await expect(id('edit-totals')).toContainText('1 change');
+  await expect(count).toHaveCount(0);
   await id('find-case-sensitive').click();
   await expect(count).toHaveText('1 / 2');
   await id('input-replace-text').fill('ink');
@@ -1800,10 +1807,13 @@ test('a part title cannot silently expand Current chapter to its children', asyn
   await find.press('Enter');
   await expect(count).toHaveText('2 of 7');
   await page.getByTestId('ribbon-find-replace').click();
+  await page.getByTestId('btn-edit-open-rules').click();
   await expect(page.getByTestId('find-include-titles')).toHaveAttribute('aria-pressed', 'true');
   await scope.click();
   await expect(page.getByTestId('proof-position')).toHaveText('1 / 2');
   await page.getByTestId('find-whole-word').click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('input-find-text')).toBeVisible();
   await page.keyboard.press('Escape');
   await page.getByTestId('tree-node-1').click();
   // Proofing's chapter scope has no target on a Part. Ribbon Find still sees other Parts.

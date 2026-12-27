@@ -1265,7 +1265,7 @@ export function AssetsDialog() {
       <QDialog
         open={assetsOpen}
         onOpenChange={(open) => setAssetsOpen(open)}
-        title={t('file.group.library')}
+        title={t('assets.title')}
         size="lg"
         testId="assets-dialog"
         dirtyGuard={dirtyGuard}
@@ -1276,8 +1276,8 @@ export function AssetsDialog() {
         )}
       >
         <QTabs value={tab} onChange={setTab} className={localStyles.tabs}>
-          <QTabsList ariaLabel={t('file.group.library')} compact>
-            <QTabsTab value="assets" testId="library-assets">{t('assets.title')}</QTabsTab>
+          <QTabsList ariaLabel={t('assets.title')} compact>
+            <QTabsTab value="assets" testId="library-assets">{t('assets.tabFontsOrnaments')}</QTabsTab>
             <QTabsTab value="dictionaries" testId="library-dictionaries">{t('dict.title')}</QTabsTab>
           </QTabsList>
           <QTabsPanel value="dictionaries">

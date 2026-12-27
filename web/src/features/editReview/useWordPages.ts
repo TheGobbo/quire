@@ -95,6 +95,7 @@ export function useWordGroups(dictionaryId: string | null, reading: boolean, pas
 
   return {
     scan, report, rows, group, position, pending, invalid,
+    reviewCount: report && result ? report.total_groups - (result.items.length - rows.length) : 0,
     loadMore: () => {
       if (!pending && report?.has_more && result) run({ query: result.query, previous: result.items });
     },

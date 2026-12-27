@@ -227,6 +227,9 @@ test.describe('Split Chapters', () => {
     await id(page, `split-check-${node}-${secondBlock}`).click();
     await expect(apply).toHaveText('Split into 2 chapters');
     await page.keyboard.press('Escape');
+    await expect(id(page, 'btn-edit-open-rules')).toHaveAttribute('aria-expanded', 'false');
+    await expect(id(page, 'dialog-dirty-guard')).toHaveCount(0);
+    await page.keyboard.press('Escape');
     await expect(id(page, 'dialog-dirty-guard')).toBeVisible();
     await id(page, 'dialog-dirty-keep').click();
     await expect(id(page, `chapter-break-${node}-${secondBlock}`)).toHaveAttribute('data-checked', 'false');
@@ -534,8 +537,7 @@ test.describe('Split Chapters', () => {
         if (kind === 'regex') await expect(id(page, 'split-rule-kind')).toContainText('Regular expression');
         await expect(id(page, 'split-max-chars')).toBeInViewport({ ratio: 1 });
         await expect(id(page, 'split-include-headings')).toBeInViewport({ ratio: 1 });
-        const layout = await rules.evaluate((button) => {
-          const scroll = button.parentElement!;
+        const layout = await id(page, 'proofing-settings').evaluate((scroll) => {
           const settings = scroll.parentElement!;
           return {
             overflow: scroll.scrollHeight - scroll.clientHeight,

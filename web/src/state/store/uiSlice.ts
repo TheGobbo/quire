@@ -580,7 +580,7 @@ export function createUiSlice(
         set({
           activeModal: {
             kind: 'assets',
-            returnToBookOptions: Boolean(options?.returnToBookOptions),
+            returnToBookOptions: options?.returnToBookOptions ?? false,
             ...(options?.returnToPageDesign && { returnToPageDesign: options.returnToPageDesign }),
             ...(options?.initialTab && { initialTab: options.initialTab }),
             ...(options?.returnToProofing && { returnToProofing: true }),
@@ -591,19 +591,17 @@ export function createUiSlice(
       const closed = closeModal('assets');
       if (!closed) return;
       // The dialog that comes back flushes any deferred preview refresh when it closes itself.
-      if (closed.returnToProofing) {
-        get().setProofingTool('words');
-        return;
-      }
       if (closed.returnToPageDesign) {
         get().setPageDesignTarget(closed.returnToPageDesign);
         return;
       }
       if (closed.returnToBookOptions) {
-        get().setBookOptionsOpen(true);
+        const origin = closed.returnToBookOptions;
+        get().setBookOptionsOpen(true, origin === true ? undefined : origin);
         return;
       }
       flushDeferredPreview();
+      if (closed.returnToProofing) get().setProofingTool('words');
     },
 
     setImagesModalOpen: (open, focusAssetId, focusOccurrenceKey) => {
@@ -651,12 +649,19 @@ export function createUiSlice(
       );
     },
 
-    setBookOptionsOpen: (open: boolean) => {
+    setBookOptionsOpen: (open, options) => {
       if (open) {
-        set({ activeModal: { kind: 'bookOptions' } });
+        set({
+          activeModal: options?.returnToProofing
+            ? { kind: 'bookOptions', returnToProofing: true }
+            : { kind: 'bookOptions' },
+        });
         return;
       }
-      if (closeModal('bookOptions')) flushDeferredPreview();
+      const closed = closeModal('bookOptions');
+      if (!closed) return;
+      flushDeferredPreview();
+      if (closed.returnToProofing) get().setProofingTool('words');
     },
 
     setPagePaperOpen: (open: boolean, options?: PrintCheckReturn) => {
@@ -713,7 +718,8 @@ export function createUiSlice(
       if (!closed) return;
       if (closed.target.returnToBookOptions && !opts?.skipReturnToBookOptions) {
         // Book Options flushes the deferred preview refresh when it closes itself.
-        get().setBookOptionsOpen(true);
+        const origin = closed.target.returnToBookOptions;
+        get().setBookOptionsOpen(true, origin === true ? undefined : origin);
         return;
       }
       flushDeferredPreview();

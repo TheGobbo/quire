@@ -32,28 +32,38 @@
   border-block-end: var(--q-border-w) solid var(--q-border-subtle);
 }
 
-.rules,
-.actions {
+.rules {
   background: var(--q-bg-chrome);
+  align-items: flex-start;
 }
 
-.rules > [data-q-slot='select'] {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+.dictionaryRow,
+.selected,
+.listBar,
+.decisionBar,
+.decisions {
+  display: flex;
   align-items: center;
   gap: var(--q-space-2);
 }
 
-.row,
-.replaceRow,
-.suggestions,
-.decisions,
+.dictionaryRow,
 .listBar {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--q-space-1) var(--q-space-2);
+  justify-content: space-between;
+  width: 100%;
   overflow-wrap: anywhere;
+}
+
+.dictionaryRow > bdi {
+  min-width: 0;
+  flex: 1;
+}
+
+.selected {
+  min-height: var(--q-action-h-compact);
+  color: var(--q-accent);
+  font-weight: var(--q-weight-medium);
 }
 
 .listToolbar {
@@ -61,20 +71,69 @@
   background: var(--q-bg-surface);
 }
 
-.listBar {
-  justify-content: space-between;
-}
-
-.suggestionsLabel {
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
+.actions [data-q-slot='button'] {
+  padding-inline: var(--q-space-2);
 }
 
 .actions {
+  background: var(--q-bg-surface);
   flex: none;
   max-height: 55%;
   overflow: auto;
   overscroll-behavior: contain;
+}
+
+.decisionBar {
+  flex-wrap: wrap;
+}
+
+.replacement {
+  display: grid;
+  grid-template-columns: minmax(0, auto) auto minmax(8rem, 1fr);
+  align-items: center;
+  gap: var(--q-space-2);
+  flex: 1 1 12rem;
+  min-width: min(12rem, 100%);
+}
+
+.replacement > svg {
+  color: var(--q-ink-muted);
+}
+
+.replacement > strong {
+  max-width: 14ch;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.splitButton {
+  display: flex;
+}
+
+.splitButton > [data-q-slot='button']:first-child:not(:only-child) {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.splitButton > [data-q-slot='button'] + [data-q-slot='button'] {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-inline-start-color: var(--q-ink-on-accent);
+}
+
+.splitButton > [data-q-slot='button']:focus-visible {
+  z-index: 1;
+}
+
+.decisions {
+  flex-wrap: wrap;
+  margin-inline-start: auto;
+}
+
+.confirmText {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .allowedRow {
@@ -155,15 +214,7 @@
   font-size: var(--q-text-xl);
 }
 
-.decisions {
-  margin-inline-start: auto;
-}
-
-.custom {
-  flex: 1 1 11rem;
-  min-width: 0;
-}
-
+.rules [data-q-slot='button'],
 .actions [data-q-slot='button'] {
   max-width: 100%;
   white-space: normal;
