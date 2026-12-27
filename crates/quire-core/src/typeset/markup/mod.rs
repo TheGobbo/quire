@@ -519,11 +519,30 @@ pub(crate) fn generate_typst_source_with_page_offset(
     let first_folio = usize::from(l.page_number_first)
         .clamp(PAGE_NUMBER_FIRST_MIN, PAGE_NUMBER_FIRST_MAX)
         .saturating_add(slice_page_base);
+    let is_continuation_slice = slice_page_base > 0;
+    let continuation_recto_title = if is_continuation_slice {
+        nodes.first().map(|single| {
+            let ch_title = text.title(single);
+            match l.running_head_recto {
+                RunningHeadRecto::PartAndChapter => {
+                    if let Some((_, part_title)) = text.dividers(single.id).last() {
+                        format!("{part_title} · {ch_title}")
+                    } else {
+                        ch_title.to_string()
+                    }
+                }
+                _ => ch_title.to_string(),
+            }
+        })
+    } else {
+        None
+    };
 
     let header_body = build_header_snippet(
         l,
         header_left,
         &book.title,
+        continuation_recto_title.as_deref(),
         zero_heading_tracking,
         body_small_caps,
         has_num_start_anchor,
@@ -1142,14 +1161,19 @@ pub(crate) fn generate_typst_source_with_page_offset(
         active_ancestors = ancestors;
         let label = text.chapter_label(l, node);
 
-        let opener = render_opening(
-            node,
-            l,
-            image_overrides,
-            prepared_assets,
-            &opening,
-            &mut warnings,
-        );
+        let is_slice_continuation = is_continuation_slice && idx == 0;
+        let opener = if is_slice_continuation {
+            None
+        } else {
+            render_opening(
+                node,
+                l,
+                image_overrides,
+                prepared_assets,
+                &opening,
+                &mut warnings,
+            )
+        };
         let starts_numbering_at =
             (anchor == ResolvedPageNumberAnchor::AtNode(node.id)).then_some(first_folio);
         prev_ended_with_plate = emit_chapter(
@@ -1161,6 +1185,7 @@ pub(crate) fn generate_typst_source_with_page_offset(
             idx > 0 && !just_emitted_divider,
             prev_ended_with_plate,
             is_self_container,
+            is_slice_continuation,
             starts_numbering_at,
             l,
             prepared_assets,
@@ -1590,12 +1615,14 @@ fn build_header_snippet(
     l: &LayoutSpec,
     header_left: &str,
     book_title: &str,
+    continuation_recto_title: Option<&str>,
     zero_heading_tracking: bool,
     small_caps: SmallCaps,
     has_num_start_anchor: bool,
 ) -> String {
     let left_txt = escape_typst_markup(header_left);
     let right_txt = escape_typst_markup(book_title);
+    let chapter_fallback_txt = escape_typst_markup(continuation_recto_title.unwrap_or(book_title));
     let rtl_pages = l.page_direction == PageDirection::Rtl;
     let rtl_text = l.text_direction == TextDirection::Rtl;
 
@@ -1663,12 +1690,12 @@ fn build_header_snippet(
         RunningHeadRecto::Book => format!("let title = [{right_txt}]"),
         RunningHeadRecto::Chapter => format!(
             "let (ch, _) = quire-page-boundary(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)), pg)
-      let title = if ch != none {{ ch.body }} else {{ [{right_txt}] }}"
+      let title = if ch != none {{ ch.body }} else {{ [{chapter_fallback_txt}] }}"
         ),
         RunningHeadRecto::PartAndChapter => format!(
             "let (ch, _) = quire-page-boundary(selector(<quire-chapter-heading>).or(selector(<quire-chapter-heading-flow>)), pg)
       let (part, _) = quire-page-boundary(<{PART_TITLE_LABEL}>, pg)
-      let title = if ch == none {{ [{right_txt}] }} else if part == none or part.value == none {{ ch.body }} else {{ [#part.value · #ch.body] }}"
+      let title = if ch == none {{ [{chapter_fallback_txt}] }} else if part == none or part.value == none {{ ch.body }} else {{ [#part.value · #ch.body] }}"
         ),
     };
     // A part introduction has no chapter heading. A lookup there would find the previous chapter.
@@ -1955,6 +1982,7 @@ fn emit_chapter(
     same_page_continuation: bool,
     prev_ended_with_plate: bool,
     suppress_heading: bool,
+    is_continuation_slice: bool,
     starts_numbering_at: Option<usize>,
     layout: &LayoutSpec,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
@@ -2029,12 +2057,14 @@ fn emit_chapter(
         }
     }
 
-    let _ = writeln!(
-        out,
-        "#metadata((kind: \"chapter-start\", id: {})) <quire-marker>",
-        node.id.0
-    );
-    if !suppress_heading {
+    if !is_continuation_slice {
+        let _ = writeln!(
+            out,
+            "#metadata((kind: \"chapter-start\", id: {})) <quire-marker>",
+            node.id.0
+        );
+    }
+    if !suppress_heading && !is_continuation_slice {
         let heading_label = if starts_fresh_page {
             "<quire-chapter-heading>"
         } else {
@@ -2056,7 +2086,7 @@ fn emit_chapter(
     }
 
     let kwn_set = layout.keep_with_next_blocks.get(&node.id);
-    let mut suppress_next_indent = true;
+    let mut suppress_next_indent = !is_continuation_slice;
     let mut after_plate = false;
     let mut bi = 0usize;
     while bi < node.blocks.len() {

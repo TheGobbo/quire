@@ -2773,6 +2773,78 @@ fn docx_word_updated_split_contents_produces_no_omitted_field_warning_while_thir
         assert!(!paragraphs(&split).iter().any(|p| p.contains("241")));
     }
 
+    // Splitting the first half (`TOC \f "P" \h \z \n`) at EVERY byte boundary must also pair
+    // cleanly with the companion `TOC \f C` with zero omission warnings.
+    let first_instr = r#" TOC \f "P" \h \z \n "#;
+    for split_at in 1..first_instr.len() {
+        let (left, right) = first_instr.split_at(split_at);
+        let frag_first = format!(
+            "{}{}",
+            styled(
+                "TOC1",
+                &format!(
+                    r#"{}<w:r><w:instrText xml:space="preserve">{left}</w:instrText></w:r><w:r><w:instrText xml:space="preserve">{right}</w:instrText></w:r>{}{}"#,
+                    BEGIN,
+                    SEPARATE,
+                    entry("Preface", "")
+                )
+            ),
+            styled("TOC1", END),
+        );
+        let parsed = import(&format!("{title}{frag_first}{post_toc}{chapter}"));
+        assert!(
+            !parsed
+                .structured_import_warnings
+                .iter()
+                .any(|w| matches!(w.detail, Some(WarningDetail::DocxFieldsOmitted { .. }))),
+            "first half TOC split at byte {split_at} (`{left}` | `{right}`) must not warn: {:?}",
+            parsed.structured_import_warnings
+        );
+        assert!(!paragraphs(&parsed).iter().any(|p| p.contains("241")));
+    }
+
+    // A fragmented first half that initially looks like `TOC \f P \h \z \n` and then appends a
+    // writer switch (`\o "1-3"`), or pads past MAX_FIELD_INSTR_BYTES before `\o "1-3"`, must NOT
+    // latch `SplitTocState::First` and must emit `DocxFieldsOmitted` on the following TOC field.
+    let invalid_first_fragmented = format!(
+        "{}{}",
+        styled(
+            "TOC1",
+            &format!(
+                r#"{}<w:r><w:instrText xml:space="preserve"> TOC \f P \h \z \n </w:instrText></w:r><w:r><w:instrText xml:space="preserve">\o "1-3" </w:instrText></w:r>{}{}"#,
+                BEGIN,
+                SEPARATE,
+                entry("Preface", "")
+            )
+        ),
+        styled("TOC1", END),
+    );
+    let padded_first_truncated = format!(
+        "{}{}",
+        styled(
+            "TOC1",
+            &format!(
+                r#"{}<w:r><w:instrText xml:space="preserve"> TOC \f P \h \z \n{}</w:instrText></w:r><w:r><w:instrText xml:space="preserve">\o "1-3" </w:instrText></w:r>{}{}"#,
+                BEGIN,
+                " ".repeat(260),
+                SEPARATE,
+                entry("Preface", "")
+            )
+        ),
+        styled("TOC1", END),
+    );
+    for bad_first in [&invalid_first_fragmented, &padded_first_truncated] {
+        let parsed = import(&format!("{title}{bad_first}{post_toc}{chapter}"));
+        assert!(
+            parsed
+                .structured_import_warnings
+                .iter()
+                .any(|w| matches!(w.detail, Some(WarningDetail::DocxFieldsOmitted { .. }))),
+            "invalid/truncated first TOC must not authorize following TOC without DocxFieldsOmitted: {:?}",
+            parsed.structured_import_warnings
+        );
+    }
+
     // Splitting the companion instruction at EVERY byte boundary (including inside quoted `"C"`)
     // must produce identical generated-companion recognition with zero omission warnings.
     let companion_instr = r#" TOC \f "C" \h \z "#;

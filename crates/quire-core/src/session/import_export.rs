@@ -2683,11 +2683,13 @@ impl QuireSession {
                 );
             }
             let imposed = if node_id.is_some() {
+                let requested_offset = start_page.saturating_sub(1);
+                let target_offset = page_1based.saturating_sub(1);
                 let preview = self.preview_chapter_window_capped(
                     volume_id,
                     node_id,
                     sample_count,
-                    start_page.saturating_sub(1),
+                    requested_offset,
                     true,
                     PreviewFormat::Pdf,
                     32,
@@ -2696,6 +2698,19 @@ impl QuireSession {
                     return Err(SessionError::InvalidInput(format!(
                         "page {page_1based} is out of bounds for chapter {} ({} page(s))",
                         preview.node_id.0, preview.total_chapter_pages
+                    )));
+                }
+                let covered_end = preview.page_offset.saturating_add(preview.rendered_pages);
+                let covers_target = preview.page_offset == requested_offset
+                    && target_offset >= preview.page_offset
+                    && target_offset < covered_end;
+                let covers_sheet = !imposed_sheet
+                    || !preview.slice_clipped_tail
+                    || preview.rendered_pages >= sample_count;
+                if !covers_target || !covers_sheet {
+                    return Err(SessionError::InvalidInput(format!(
+                        "page {page_1based} of chapter {} could not be rendered within the bounded chapter preview window; compile the full book to export a test print of this page",
+                        preview.node_id.0
                     )));
                 }
                 let sample = preview.pdf_bytes.ok_or_else(|| {

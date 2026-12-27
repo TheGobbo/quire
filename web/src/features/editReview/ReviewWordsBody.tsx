@@ -54,11 +54,12 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   useRevealHit(list, listView === 'flagged' && group ? rows.indexOf(group) : -1);
   const [failedReadKey, setFailedReadKey] = useState<string | null>(null);
   const [clearRetry, setClearRetry] = useState(0);
+  const [filterEpoch, setFilterEpoch] = useState(0);
   const acceptedWords = accepted && accepted.state_version === version ? accepted : null;
   const prevAllowedTotal = useRef<number | null>(null);
   const filterSeq = useRef(0);
   const [filteredReport, setFilteredReport] = useState<{
-    gen: number; version: number; query: string; words: string[]; total: number; error: boolean;
+    key: string; version: number; words: string[]; total: number; error: boolean;
   } | null>(null);
   // Track the book-level accepted total per revision independently of any active filter query
   // so clearing a successful filtered query after an earlier failed unfiltered read never drops
@@ -68,6 +69,7 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   } | null>(null);
   const trimmedFilter = wordFilter.trim();
   const readKey = `${projectGen}:${version ?? ''}:${pass}:${clearRetry}`;
+  const filterRequestKey = `${projectGen}:${version ?? ''}:${pass}:${filterEpoch}:${trimmedFilter}`;
   const failedRead = failedReadKey === readKey;
   useEffect(() => {
     prevAllowedTotal.current = null;
@@ -87,6 +89,7 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
     const client = store.getState().client;
     if (!client) return;
     const seq = ++filterSeq.current;
+    const keyForReq = filterRequestKey;
     let active = true;
     void client.listAcceptedWords(trimmedFilter).then((res) => {
       if (!active || seq !== filterSeq.current) return;
@@ -100,25 +103,21 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
       if (known !== res.state_version) return;
       setConfirmedTotal({ gen: projectGen, version: res.state_version, total: res.total });
       setFilteredReport({
-        gen: projectGen,
+        key: keyForReq,
         version: res.state_version,
-        query: trimmedFilter,
         words: res.words,
         total: res.total,
         error: false,
       });
     }).catch(() => {
       if (active && seq === filterSeq.current) {
-        setFilteredReport({ gen: projectGen, version, query: trimmedFilter, words: [], total: 0, error: true });
+        setFilteredReport({ key: keyForReq, version, words: [], total: 0, error: true });
       }
     });
     return () => { active = false; };
-  }, [listView, trimmedFilter, version, projectGen, pass, store, acceptedWords]);
+  }, [listView, trimmedFilter, version, projectGen, filterRequestKey, store, acceptedWords]);
 
-  const matchingFilter = filteredReport?.gen === projectGen
-    && filteredReport.version === version
-    && filteredReport.query === trimmedFilter
-    ? filteredReport : null;
+  const matchingFilter = filteredReport?.key === filterRequestKey ? filteredReport : null;
   const revisionTotal = confirmedTotal?.gen === projectGen && confirmedTotal.version === version
     ? confirmedTotal.total : null;
   const confirmedAllowedTotal = acceptedWords?.total ?? revisionTotal;
@@ -200,7 +199,10 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
         <div className={styles.listBar}>
           <QSegmentedControl
             value={listView}
-            onChange={setListView}
+            onChange={(next) => {
+              if (next === 'allowed' && listView !== 'allowed') setFilterEpoch((n) => n + 1);
+              setListView(next);
+            }}
             ariaLabel={t('words.listViewAria')}
             options={[
               { value: 'flagged', label: t('words.tabFlagged'), testId: 'word-list-flagged' },
@@ -227,6 +229,9 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
             const bounded = clampUnicodeScalars(next, maxFilterChars);
             if (trimmedFilter.length > 0 && bounded.trim().length === 0 && !acceptedWords) {
               setClearRetry((n) => n + 1);
+            }
+            if (bounded.trim() !== trimmedFilter) {
+              setFilterEpoch((n) => n + 1);
             }
             patch({ wordFilter: bounded, wordGroupIndex: 0 });
           }} />

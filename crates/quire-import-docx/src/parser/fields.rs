@@ -70,6 +70,8 @@ impl Retired {
 struct ActiveField {
     owner: Owner,
     instr: String,
+    /// `true` if `push_instr` had to drop trailing bytes at `MAX_FIELD_INSTR_BYTES`.
+    instr_truncated: bool,
     /// What the book does with the result, once that has started.
     result: Option<FieldKind>,
     /// The number of the paragraph that the field begins in.
@@ -264,6 +266,16 @@ fn is_post_anchor_split_toc(instr: &str) -> bool {
     matches_split_toc_half(instr, "C", false)
 }
 
+/// Whether `field` holds an untruncated first half (`TOC \f P ... \n`) of Quire's split Contents.
+fn field_is_pre_anchor_split_toc(field: &ActiveField) -> bool {
+    !field.instr_truncated && is_pre_anchor_split_toc(&field.instr)
+}
+
+/// Whether `field` holds an untruncated second half (`TOC \f C ...`) of Quire's split Contents.
+fn field_is_post_anchor_split_toc(field: &ActiveField) -> bool {
+    !field.instr_truncated && is_post_anchor_split_toc(&field.instr)
+}
+
 pub(super) fn classify_field_instr(instr: &str) -> FieldKind {
     match field_keyword(instr).to_ascii_uppercase().as_str() {
         CONTENTS_FIELD | "PAGE" | "NUMPAGES" | "PAGEREF" | "INDEX" | "TC" | "XE" => FieldKind::Drop,
@@ -281,14 +293,17 @@ fn count_field(kind: FieldKind, stats: &mut DocxStats) {
 }
 
 /// Adds to an instruction what still fits, without the spaces that it starts with.
-fn push_instr(instr: &mut String, text: &str) {
+/// Returns `true` if any input bytes had to be dropped at `MAX_FIELD_INSTR_BYTES`.
+fn push_instr(instr: &mut String, text: &str) -> bool {
     let text = if instr.is_empty() {
         text.trim_ascii_start()
     } else {
         text
     };
     let room = MAX_FIELD_INSTR_BYTES.saturating_sub(instr.len());
-    instr.push_str(truncate_str_bytes(text, room));
+    let kept = truncate_str_bytes(text, room);
+    instr.push_str(kept);
+    kept.len() < text.len()
 }
 
 /// Whether an element holds something that a reader of the page sees, other than its letters.
@@ -530,7 +545,7 @@ impl OpenFields {
         self.split_toc == SplitTocState::ExpectSecond
             && field.owner == Owner::Unknown
             && !field.instr.is_empty()
-            && !is_post_anchor_split_toc(&field.instr)
+            && !field_is_post_anchor_split_toc(field)
     }
 
     /// Whether the innermost field may still turn out to be that of a generated list. One that only
@@ -689,6 +704,7 @@ impl OpenFields {
         self.open.push(ActiveField {
             owner,
             instr: String::new(),
+            instr_truncated: false,
             result: None,
             began_in: self.number,
             field_id,
@@ -708,7 +724,7 @@ impl OpenFields {
             let kind = classify_field_instr(&top.instr);
             top.result = Some(kind);
             top.seen_in = self.number;
-            if self.settle_owner(stats) == Owner::Writer {
+            if self.settle_owner(stats, true) == Owner::Writer {
                 count_field(kind, stats);
             }
         }
@@ -719,11 +735,16 @@ impl OpenFields {
         if self.is_of_retired(Part::End) {
             return;
         }
-        let owner = self.settle_owner(stats);
+        let owner = self.settle_owner(stats, true);
         if let Some(ended) = self.close_innermost() {
             if matches!(self.split_toc, SplitTocState::First(id) if id == ended.field_id) {
-                self.split_toc = SplitTocState::ExpectSecond;
-                self.follows_title = true;
+                if field_is_pre_anchor_split_toc(&ended) {
+                    self.split_toc = SplitTocState::ExpectSecond;
+                    self.follows_title = true;
+                } else {
+                    self.split_toc = SplitTocState::None;
+                    self.follows_title = false;
+                }
             }
             if owner == Owner::Writer && ended.result.is_none() && !ended.instr.is_empty() {
                 count_field(classify_field_instr(&ended.instr), stats);
@@ -740,12 +761,14 @@ impl OpenFields {
         let Some(top) = self.open.last_mut().filter(|top| top.result.is_none()) else {
             return;
         };
-        push_instr(&mut top.instr, text);
+        if push_instr(&mut top.instr, text) {
+            top.instr_truncated = true;
+        }
         top.seen_in = self.number;
         let owner = top.owner;
         let undecided = self.open.last().is_some_and(|f| self.field_is_undecided(f));
         if !undecided {
-            self.settle_owner(stats);
+            self.settle_owner(stats, false);
         } else {
             if owner == Owner::Unknown && self.in_generated_paragraph() {
                 // No field of the writer's has a piece of its name in here, wherever it goes on.
@@ -874,13 +897,14 @@ impl OpenFields {
                     && self.is_heard(field)
                     && (self.split_toc != SplitTocState::ExpectSecond
                         || field.owner == Owner::Quire
-                        || is_post_anchor_split_toc(&field.instr))
+                        || field_is_post_anchor_split_toc(field))
             })
     }
 
     /// Settles who put the innermost field in the file, now that its instruction tells, and returns
-    /// that. What Quire generated has fields of other kinds too.
-    fn settle_owner(&mut self, stats: &mut DocxStats) -> Owner {
+    /// that. What Quire generated has fields of other kinds too. `instr_final` is true at
+    /// `separate` and `end`, when no more `w:instrText` can arrive for `top`.
+    fn settle_owner(&mut self, stats: &mut DocxStats, instr_final: bool) -> Owner {
         let in_generated_paragraph = self.in_generated_paragraph();
         let expecting_companion = self.split_toc == SplitTocState::ExpectSecond;
         let Some(top) = self.open.last_mut() else {
@@ -892,7 +916,7 @@ impl OpenFields {
         }
         let is_list = names_contents(&top.instr);
         let qualifies_as_list = if expecting_companion && top.owner == Owner::Unknown {
-            is_list && is_post_anchor_split_toc(&top.instr)
+            is_list && field_is_post_anchor_split_toc(top)
         } else {
             is_list
         };
@@ -909,26 +933,27 @@ impl OpenFields {
         self.holds_generated_field = true;
         if is_list {
             let field_id = top.field_id;
-            let is_split_first = is_pre_anchor_split_toc(&top.instr);
-            let instr_complete = top.result.is_some();
-            match self.split_toc {
-                SplitTocState::Ready if is_split_first => {
-                    self.split_toc = SplitTocState::First(field_id);
-                    self.follows_title = true;
-                }
-                SplitTocState::First(id) if id == field_id => {
-                    self.follows_title = true;
-                }
-                SplitTocState::ExpectSecond => {
-                    self.follows_title = false;
-                    self.split_toc = SplitTocState::None;
-                }
-                _ => {
-                    self.follows_title = false;
-                    if instr_complete || !matches!(self.split_toc, SplitTocState::Ready) {
+            let is_split_first = field_is_pre_anchor_split_toc(top);
+            if instr_final {
+                match self.split_toc {
+                    SplitTocState::Ready if is_split_first && top.around.generated.is_none() => {
+                        self.split_toc = SplitTocState::First(field_id);
+                        self.follows_title = true;
+                    }
+                    SplitTocState::First(id) if id == field_id && is_split_first => {
+                        self.follows_title = true;
+                    }
+                    SplitTocState::ExpectSecond => {
+                        self.follows_title = false;
+                        self.split_toc = SplitTocState::None;
+                    }
+                    _ => {
+                        self.follows_title = false;
                         self.split_toc = SplitTocState::None;
                     }
                 }
+            } else if !matches!(self.split_toc, SplitTocState::Ready) {
+                self.follows_title = false;
             }
         }
         self.give_to_quire(is_list);

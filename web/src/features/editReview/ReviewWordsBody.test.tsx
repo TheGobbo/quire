@@ -683,3 +683,68 @@ it('clamps oversized word filter pastes by Unicode scalar values even when volum
   expect([...state().editTool.wordFilter]).toHaveLength(maxChars);
   expect(state().editTool.wordFilter).toBe('𠀀'.repeat(maxChars));
 });
+
+it('clears stale filtered Allowed errors across Rescan, clear-and-reenter, and tab switches while pending', async () => {
+  const { client } = await mount('The l0ve and etext.');
+  await click(byId('word-allow'));
+  await scan();
+  await click(byId('accepted-words'));
+  await scan();
+  expect(byId('accepted-words').textContent).toBe('Allowed (1)');
+
+  const baseList = client.listAcceptedWords.bind(client);
+  let mode: 'fail' | 'hold' = 'fail';
+  let release: () => void = () => {};
+  vi.spyOn(client, 'listAcceptedWords').mockImplementation(async (filter?: string) => {
+    if (filter) {
+      if (mode === 'fail') throw new QuireError('Filtered read failed', 'network_error');
+      await new Promise<void>((resolve) => { release = resolve; });
+    }
+    return baseList(filter);
+  });
+
+  // 1. Trigger a failed filtered read.
+  await fill('word-filter', 'l0ve');
+  await scan();
+  expect(document.body.textContent).toContain('could not be updated');
+  expect(byId('accepted-words').textContent).toBe('Allowed (1)');
+
+  // 2. Rescan while replacement filtered read is pending clears stale error immediately.
+  mode = 'hold';
+  await click(byId('btn-words-rescan'));
+  await act(async () => { await Promise.resolve(); });
+  expect(document.body.textContent).not.toContain('could not be updated');
+  release();
+  await scan();
+  expect(byId('word-allowed-list').textContent).toContain('l0ve');
+
+  // 3. Fail again, then clear and re-enter the same query while held pending.
+  mode = 'fail';
+  await fill('word-filter', 'l0v');
+  await scan();
+  expect(document.body.textContent).toContain('could not be updated');
+  mode = 'hold';
+  await fill('word-filter', '');
+  await act(async () => { await Promise.resolve(); });
+  await fill('word-filter', 'l0v');
+  await act(async () => { await Promise.resolve(); });
+  expect(document.body.textContent).not.toContain('could not be updated');
+  release();
+  await scan();
+  expect(byId('word-allowed-list').textContent).toContain('l0ve');
+
+  // 4. Fail again, leave Allowed for To review and return while held pending.
+  mode = 'fail';
+  await fill('word-filter', 'l0ve');
+  await scan();
+  expect(document.body.textContent).toContain('could not be updated');
+  mode = 'hold';
+  await click(byId('word-list-flagged'));
+  await act(async () => { await Promise.resolve(); });
+  await click(byId('accepted-words'));
+  await act(async () => { await Promise.resolve(); });
+  expect(document.body.textContent).not.toContain('could not be updated');
+  release();
+  await scan();
+  expect(byId('word-allowed-list').textContent).toContain('l0ve');
+});
