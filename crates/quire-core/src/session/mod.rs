@@ -274,8 +274,10 @@ struct CachedFontRefs {
     state_version: u64,
     font_rev: u64,
     volume_id: Option<u32>,
+    is_preview: bool,
     chapter: Option<NodeId>,
     page_kind: Option<crate::typeset::PreviewPageKind>,
+    added_page_id: Option<String>,
     refs: Vec<ActiveFontRef>,
 }
 
@@ -1185,55 +1187,67 @@ impl QuireSession {
         volume_id: Option<u32>,
         extra_families: &[&str],
     ) -> Vec<ActiveFontRef> {
-        self.active_font_refs(volume_id, None, None, extra_families)
+        self.active_font_refs(volume_id, false, None, None, None, extra_families)
     }
 
     /// [`referenced_active_font_refs`](Self::referenced_active_font_refs) for a chapter preview.
-    /// The preview typesets only that chapter, so a long book's other chapters are not read again
-    /// after every edit. A title, divider or unnamed chapter keeps the whole volume's fonts.
+    /// The preview typesets only that resolved target, so a long book's other chapters are not
+    /// read again after every edit.
     pub fn preview_active_font_refs(
         &self,
         volume_id: u32,
         node_id: Option<NodeId>,
     ) -> Vec<ActiveFontRef> {
-        self.preview_active_font_refs_for(volume_id, node_id, None)
+        self.preview_active_font_refs_for(volume_id, node_id, None, None)
     }
 
-    /// Selector-aware [`preview_active_font_refs`](Self::preview_active_font_refs): honors
-    /// explicit `PreviewPageKind` selectors (`DividerPage`, `EndPage`, `AddedPage`, `TitlePage`)
-    /// so an explicit divider preview of a Part with intro blocks still attributes its printed
-    /// divider title, and disabled special/added pages still attribute their previewed text.
+    /// Selector-aware [`preview_active_font_refs`](Self::preview_active_font_refs): shares
+    /// [`layout_ops::resolve_preview_target`] and the single-page preview builders with preview
+    /// rendering so every chapter, implicit/explicit divider, special page, and added page
+    /// resolves the exact same font stack for both Typst compilation and `DA-11` quarantine.
     pub fn preview_active_font_refs_for(
         &self,
         volume_id: u32,
         node_id: Option<NodeId>,
         page_kind: Option<crate::typeset::PreviewPageKind>,
+        added_page_id: Option<&str>,
     ) -> Vec<ActiveFontRef> {
-        self.active_font_refs(Some(volume_id), node_id, page_kind, &[])
+        self.active_font_refs(
+            Some(volume_id),
+            true,
+            node_id,
+            page_kind,
+            added_page_id,
+            &[],
+        )
     }
 
     fn active_font_refs(
         &self,
         volume_id: Option<u32>,
+        is_preview: bool,
         chapter: Option<NodeId>,
         page_kind: Option<crate::typeset::PreviewPageKind>,
+        added_page_id: Option<&str>,
         extra_families: &[&str],
     ) -> Vec<ActiveFontRef> {
-        use crate::typeset::PreviewPageKind;
         let Some(project) = self.project.as_ref() else {
             return Vec::new();
         };
         let Some(work) = project.work() else {
             return Vec::new();
         };
+        let normalized_added_id = added_page_id.map(str::trim).filter(|s| !s.is_empty());
         if extra_families.is_empty()
             && let Ok(guard) = self.font_refs_cache.lock()
             && let Some(cached) = guard.as_ref()
             && cached.state_version == self.state_version
             && cached.font_rev == self.font_rev
             && cached.volume_id == volume_id
+            && cached.is_preview == is_preview
             && cached.chapter == chapter
             && cached.page_kind == page_kind
+            && cached.added_page_id.as_deref() == normalized_added_id
         {
             return cached.refs.clone();
         }
@@ -1249,67 +1263,54 @@ impl QuireSession {
         let node_map = work.node_map();
         let numbers = project.chapter_numbers();
         let mut extra_owned: Vec<String> = Vec::new();
-        let mut divider_only = false;
-        let previewed = match page_kind {
-            None => chapter
-                .filter(|id| node_map.get(id).is_some_and(|node| !node.blocks.is_empty()))
-                .map(|id| {
-                    let continued = project.containers_continued_in(target_volumes[0].id);
-                    crate::typeset::chapter_preview_book(work, target_volumes[0], id, &continued)
-                }),
-            Some(PreviewPageKind::DividerPage) => {
-                if let Some(cid) = chapter.filter(|id| node_map.contains_key(id)) {
-                    let vol = target_volumes[0];
-                    extra_owned.push(work.resolved_node_title(
-                        cid,
-                        work.language_for(&vol.layout),
-                        &numbers,
-                    ));
-                    divider_only = true;
-                    let mut preview_layout = vol.layout.clone();
-                    preview_layout.include_title_page = false;
-                    preview_layout.include_end_page = false;
-                    Some(PhysicalBook {
-                        id: vol.id,
-                        title: vol.title.clone(),
-                        subtitle: vol.subtitle.clone(),
-                        subtitle_pattern: vol.subtitle_pattern.clone(),
-                        author_line: vol.author_line.clone(),
-                        node_ids: vec![cid],
-                        toc: Default::default(),
-                        layout: preview_layout,
-                        imposition: vol.imposition.clone(),
-                        paper_caliper_mm: vol.paper_caliper_mm,
-                    })
-                } else {
-                    None
+        let mut single_page_only = false;
+        let previewed = if is_preview {
+            let vol = target_volumes[0];
+            match layout_ops::resolve_preview_target(
+                project,
+                work,
+                vol,
+                chapter,
+                page_kind,
+                normalized_added_id,
+                true,
+            ) {
+                Ok(layout_ops::ResolvedPreviewTarget::Chapter(node)) => {
+                    let continued = project.containers_continued_in(vol.id);
+                    Some(crate::typeset::chapter_preview_book(
+                        work, vol, node.id, &continued,
+                    ))
                 }
-            }
-            Some(PreviewPageKind::EndPage) => {
-                let end_lines =
-                    crate::typeset::resolve_end_page_lines_for_work(work, target_volumes[0]);
-                extra_owned.push(end_lines.title);
-                if let Some(sub) = end_lines.subtitle {
-                    extra_owned.push(sub);
+                Ok(layout_ops::ResolvedPreviewTarget::Divider(container)) => {
+                    let (book, title) = crate::typeset::divider_preview_book_and_text(
+                        work, vol, container, &numbers,
+                    );
+                    extra_owned.push(title);
+                    single_page_only = true;
+                    Some(book)
                 }
-                None
-            }
-            Some(PreviewPageKind::AddedPage) => {
-                for page in &target_volumes[0].layout.added_pages {
-                    extra_owned.push(page.name.clone());
-                    if let Some(ref h) = page.heading {
-                        extra_owned.push(h.clone());
+                Ok(layout_ops::ResolvedPreviewTarget::SpecialPage(kind)) => {
+                    let (book, end_lines) =
+                        crate::typeset::special_page_preview_book_and_text(work, vol, kind);
+                    if let Some(lines) = end_lines {
+                        extra_owned.push(lines.title);
+                        if let Some(sub) = lines.subtitle {
+                            extra_owned.push(sub);
+                        }
                     }
-                    if let Some(ref t) = page.text {
-                        extra_owned.push(t.clone());
-                    }
-                    if let Some(ref s) = page.source {
-                        extra_owned.push(s.clone());
-                    }
+                    single_page_only = true;
+                    Some(book)
                 }
-                None
+                Ok(layout_ops::ResolvedPreviewTarget::AddedPage(page)) => {
+                    let (book, lines) = crate::typeset::added_page_preview_book_and_text(vol, page);
+                    extra_owned.extend(lines);
+                    single_page_only = true;
+                    Some(book)
+                }
+                Err(_) => return Vec::new(),
             }
-            Some(PreviewPageKind::TitlePage) => None,
+        } else {
+            None
         };
         if let Some(book) = &previewed {
             target_volumes = vec![book];
@@ -1325,14 +1326,14 @@ impl QuireSession {
             work,
             &titles,
             &project.image_overrides,
-            // A chapter preview prints no divider pages.
+            // A preview prints no outer volume divider pages.
             previewed.is_none(),
             crate::typeset::SceneArtwork::Project(&project.custom_assets),
             &numbers,
         )
         .with_extra_text(&extra_refs);
         for book in target_volumes {
-            let nodes = if divider_only {
+            let nodes = if single_page_only {
                 Vec::new()
             } else {
                 volume_font_nodes(book, &node_map)
@@ -1395,8 +1396,10 @@ impl QuireSession {
                 state_version: self.state_version,
                 font_rev: self.font_rev,
                 volume_id,
+                is_preview,
                 chapter,
                 page_kind,
+                added_page_id: normalized_added_id.map(str::to_string),
                 refs: out.clone(),
             });
         }

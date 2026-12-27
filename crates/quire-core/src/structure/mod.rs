@@ -1135,6 +1135,9 @@ impl BodyMetrics {
             }
             Block::Table { headers, rows } => {
                 let (row_count, max_cols) = table_rendered_dims(headers, rows);
+                if row_count == 0 {
+                    return 0.0;
+                }
                 // Narrow columns in wide tables wrap each cell across more lines and incur
                 // disproportionate Typst table layout cost.
                 let col_factor = if max_cols > 6 {

@@ -53,6 +53,10 @@ fn first_initial(inlines: &[Inline]) -> Option<char> {
                     *pending = Some(letter);
                 }
                 Inline::Emphasis(children) | Inline::Strong(children) => visit(children, pending)?,
+                Inline::Superscript(s) | Inline::Subscript(s) if s.is_empty() => continue,
+                Inline::Ruby { base, annotation } if base.is_empty() && annotation.is_empty() => {
+                    continue;
+                }
                 Inline::Superscript(_)
                 | Inline::Subscript(_)
                 | Inline::Ruby { .. }
@@ -623,6 +627,9 @@ fn extract_tokens(
                     st.push_styled_seg(&seg, em, strong);
                 }
                 Inline::Superscript(s) => {
+                    if s.is_empty() {
+                        continue;
+                    }
                     st.cur_plain.push_str(s);
                     st.cur_markup.push_str("#super[");
                     st.cur_markup.push_str(&escape_typst_markup(s));
@@ -631,6 +638,9 @@ fn extract_tokens(
                     st.last_was_cjk_open = false;
                 }
                 Inline::Subscript(s) => {
+                    if s.is_empty() {
+                        continue;
+                    }
                     st.cur_plain.push_str(s);
                     st.cur_markup.push_str("#sub[");
                     st.cur_markup.push_str(&escape_typst_markup(s));
@@ -639,6 +649,9 @@ fn extract_tokens(
                     st.last_was_cjk_open = false;
                 }
                 Inline::Ruby { base, annotation } => {
+                    if base.is_empty() && annotation.is_empty() {
+                        continue;
+                    }
                     if st.has_cur() && !st.last_was_cjk_open {
                         st.flush(false);
                     }

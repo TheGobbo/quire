@@ -101,7 +101,14 @@ fn classify_inlines_lead(inlines: &[Inline]) -> InlineLeadKind {
                     InlineLeadKind::Empty
                 }
             }
-            Inline::Ruby { .. } | Inline::Footnote(_) => InlineLeadKind::Visible,
+            Inline::Ruby { base, annotation } => {
+                if base.is_empty() && annotation.is_empty() {
+                    InlineLeadKind::Empty
+                } else {
+                    InlineLeadKind::Visible
+                }
+            }
+            Inline::Footnote(_) => InlineLeadKind::Visible,
             Inline::LineBreak => InlineLeadKind::LineBreak,
             Inline::Emphasis(children) | Inline::Strong(children) => {
                 classify_inlines_lead(children)
@@ -388,7 +395,17 @@ fn flatten_code_units<'a>(
                 child_style.sub = true;
                 push_text(s, child_style, ws, out);
             }
-            Inline::Ruby { .. } | Inline::Footnote(_) => {
+            Inline::Ruby { base, annotation } => {
+                if base.is_empty() && annotation.is_empty() {
+                    continue;
+                }
+                if *ws == WsState::PendingSpace {
+                    out.push(CodeUnit::Space);
+                }
+                out.push(CodeUnit::Opaque(inline));
+                *ws = WsState::AfterContent;
+            }
+            Inline::Footnote(_) => {
                 if *ws == WsState::PendingSpace {
                     out.push(CodeUnit::Space);
                 }

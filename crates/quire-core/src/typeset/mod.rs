@@ -735,6 +735,8 @@ pub(crate) fn chapter_preview_book(
 ) -> PhysicalBook {
     let mut layout = book.layout.clone();
     layout.include_title_page = false;
+    layout.include_end_page = false;
+    layout.added_pages.clear();
     if layout.page_number_position != crate::model::PageNumberPosition::None {
         let node_map = work.node_map();
         let printed: Vec<(NodeId, crate::model::NodeKind)> =
@@ -1488,6 +1490,101 @@ pub fn preview_divider_page(
     )
 }
 
+/// Shared preview book and resolved title for both `preview_divider_page_with_cache` and
+/// `DA-11` crash-attribution font resolution.
+pub(crate) fn divider_preview_book_and_text(
+    work: &Work,
+    book: &PhysicalBook,
+    container: &LiteraryNode,
+    chapter_numbers: &ChapterNumbers,
+) -> (PhysicalBook, String) {
+    let mut preview_layout = book.layout.clone();
+    preview_layout.include_title_page = false;
+    preview_layout.include_end_page = false;
+    preview_layout.added_pages.clear();
+    let preview_book = PhysicalBook {
+        id: book.id,
+        title: book.title.clone(),
+        subtitle: book.subtitle.clone(),
+        subtitle_pattern: book.subtitle_pattern.clone(),
+        author_line: book.author_line.clone(),
+        node_ids: vec![container.id],
+        toc: Default::default(),
+        layout: preview_layout,
+        imposition: book.imposition.clone(),
+        paper_caliper_mm: book.paper_caliper_mm,
+    };
+    let title = work.resolved_node_title(
+        container.id,
+        work.language_for(&book.layout),
+        chapter_numbers,
+    );
+    (preview_book, title)
+}
+
+/// Shared preview book and optional end-page lines for both `preview_special_page_with_cache`
+/// and `DA-11` crash-attribution font resolution.
+pub(crate) fn special_page_preview_book_and_text(
+    work: &Work,
+    book: &PhysicalBook,
+    kind: PreviewPageKind,
+) -> (PhysicalBook, Option<EndPageLines>) {
+    let mut preview_layout = book.layout.clone();
+    preview_layout.include_title_page = false;
+    preview_layout.include_end_page = false;
+    preview_layout.added_pages.clear();
+    let preview_book = PhysicalBook {
+        id: book.id,
+        title: book.title.clone(),
+        subtitle: book.subtitle.clone(),
+        subtitle_pattern: book.subtitle_pattern.clone(),
+        author_line: book.author_line.clone(),
+        node_ids: Vec::new(),
+        toc: Default::default(),
+        layout: preview_layout,
+        imposition: book.imposition.clone(),
+        paper_caliper_mm: book.paper_caliper_mm,
+    };
+    let end_lines = (kind == PreviewPageKind::EndPage)
+        .then(|| resolve_end_page_lines_for_work(work, &preview_book));
+    (preview_book, end_lines)
+}
+
+/// Shared preview book and rendered text lines for both `preview_added_page_with_cache` and
+/// `DA-11` crash-attribution font resolution.
+pub(crate) fn added_page_preview_book_and_text(
+    book: &PhysicalBook,
+    page: &AddedPage,
+) -> (PhysicalBook, Vec<String>) {
+    let mut preview_layout = book.layout.clone();
+    preview_layout.include_title_page = false;
+    preview_layout.include_end_page = false;
+    preview_layout.added_pages.clear();
+    let preview_book = PhysicalBook {
+        id: book.id,
+        title: book.title.clone(),
+        subtitle: book.subtitle.clone(),
+        subtitle_pattern: book.subtitle_pattern.clone(),
+        author_line: book.author_line.clone(),
+        node_ids: Vec::new(),
+        toc: Default::default(),
+        layout: preview_layout,
+        imposition: book.imposition.clone(),
+        paper_caliper_mm: book.paper_caliper_mm,
+    };
+    let mut extra = vec![page.name.clone()];
+    if let Some(ref h) = page.heading {
+        extra.push(h.clone());
+    }
+    if let Some(ref t) = page.text {
+        extra.push(t.clone());
+    }
+    if let Some(ref s) = page.source {
+        extra.push(s.clone());
+    }
+    (preview_book, extra)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn preview_divider_page_with_cache(
     work: &Work,
@@ -1506,21 +1603,8 @@ pub(crate) fn preview_divider_page_with_cache(
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
     }
-    let mut preview_layout = book.layout.clone();
-    preview_layout.include_title_page = false;
-    preview_layout.include_end_page = false;
-    let preview_book = PhysicalBook {
-        id: book.id,
-        title: book.title.clone(),
-        subtitle: book.subtitle.clone(),
-        subtitle_pattern: book.subtitle_pattern.clone(),
-        author_line: book.author_line.clone(),
-        node_ids: vec![container.id],
-        toc: Default::default(),
-        layout: preview_layout,
-        imposition: book.imposition.clone(),
-        paper_caliper_mm: book.paper_caliper_mm,
-    };
+    let (preview_book, container_display_title) =
+        divider_preview_book_and_text(work, book, container, chapter_numbers);
 
     let needed = collect_page_needed_assets(
         preview_book.layout.divider_page_assets.get(&container.id),
@@ -1536,11 +1620,6 @@ pub(crate) fn preview_divider_page_with_cache(
         memory_profile != MemoryProfile::LowMemory,
     );
 
-    let container_display_title = work.resolved_node_title(
-        container.id,
-        work.language_for(&book.layout),
-        chapter_numbers,
-    );
     let depth = (work.ancestor_containers(container.id).len() + 1).min(2);
     let zero_heading_tracking = volume_zero_heading_tracking(work, book)
         || container_display_title.chars().any(is_cursive_joining_char);
@@ -1651,21 +1730,7 @@ pub(crate) fn preview_special_page_with_cache(
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
     }
-    let mut preview_layout = book.layout.clone();
-    preview_layout.include_title_page = false;
-    preview_layout.include_end_page = false;
-    let preview_book = PhysicalBook {
-        id: book.id,
-        title: book.title.clone(),
-        subtitle: book.subtitle.clone(),
-        subtitle_pattern: book.subtitle_pattern.clone(),
-        author_line: book.author_line.clone(),
-        node_ids: Vec::new(),
-        toc: Default::default(),
-        layout: preview_layout,
-        imposition: book.imposition.clone(),
-        paper_caliper_mm: book.paper_caliper_mm,
-    };
+    let (preview_book, end_lines) = special_page_preview_book_and_text(work, book, kind);
 
     let layout = &preview_book.layout;
     let (artwork, artwork_role, ornament, ornament_role) = match kind {
@@ -1698,8 +1763,6 @@ pub(crate) fn preview_special_page_with_cache(
         memory_profile != MemoryProfile::LowMemory,
     );
 
-    let end_lines = (kind == PreviewPageKind::EndPage)
-        .then(|| resolve_end_page_lines_for_work(work, &preview_book));
     let mut extra_scan_text: Vec<&str> = Vec::new();
     if let Some(ref lines) = end_lines {
         extra_scan_text.push(lines.title.as_str());
@@ -1829,22 +1892,8 @@ pub(crate) fn preview_added_page_with_cache(
     if fonts.face_count() == 0 {
         return Err(TypesetError::NoFonts);
     }
-    let mut preview_layout = book.layout.clone();
-    preview_layout.include_title_page = false;
-    preview_layout.include_end_page = false;
-    preview_layout.added_pages.clear();
-    let preview_book = PhysicalBook {
-        id: book.id,
-        title: book.title.clone(),
-        subtitle: book.subtitle.clone(),
-        subtitle_pattern: book.subtitle_pattern.clone(),
-        author_line: book.author_line.clone(),
-        node_ids: Vec::new(),
-        toc: Default::default(),
-        layout: preview_layout,
-        imposition: book.imposition.clone(),
-        paper_caliper_mm: book.paper_caliper_mm,
-    };
+    let (preview_book, extra_owned) = added_page_preview_book_and_text(book, page);
+    let extra_scan_text: Vec<&str> = extra_owned.iter().map(String::as_str).collect();
 
     let mut needed = HashSet::new();
     if let Some(ref aid) = page.asset_id {
@@ -1860,16 +1909,6 @@ pub(crate) fn preview_added_page_with_cache(
         memory_profile != MemoryProfile::LowMemory,
     );
 
-    let mut extra_scan_text: Vec<&str> = vec![page.name.as_str()];
-    if let Some(ref h) = page.heading {
-        extra_scan_text.push(h.as_str());
-    }
-    if let Some(ref t) = page.text {
-        extra_scan_text.push(t.as_str());
-    }
-    if let Some(ref s) = page.source {
-        extra_scan_text.push(s.as_str());
-    }
     let zero_heading_tracking = volume_zero_heading_tracking(work, book);
     let mut markup = generate_typst_source_with_preamble_text(
         work,
@@ -5472,5 +5511,150 @@ mod tests {
                 "char-by-char mismatch on {sample:?}"
             );
         }
+    }
+
+    #[test]
+    fn empty_inlines_and_empty_tables_preserve_opening_lead_in_and_zero_phantom_lines() {
+        use crate::model::NodeKind;
+        // 1. Empty Ruby / Superscript / Subscript must neither shift a 2-word opening lead-in
+        //    nor emit stray empty markup in prose or preformatted code.
+        let mut work = Work::default();
+        work.metadata.title = "Lead In".into();
+        work.tree = vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "One".into(),
+            blocks: vec![
+                Block::paragraph(vec![
+                    Inline::Ruby {
+                        base: String::new(),
+                        annotation: String::new(),
+                    },
+                    Inline::Superscript(String::new()),
+                    Inline::Subscript(String::new()),
+                    Inline::Text("Alpha beta gamma".into()),
+                ]),
+                Block::paragraph(vec![
+                    Inline::Text("Hello ".into()),
+                    Inline::Emphasis(vec![Inline::Ruby {
+                        base: String::new(),
+                        annotation: String::new(),
+                    }]),
+                ]),
+                Block::Preformatted {
+                    content: vec![
+                        Inline::Text("code ".into()),
+                        Inline::Ruby {
+                            base: String::new(),
+                            annotation: String::new(),
+                        },
+                    ],
+                    language: None,
+                },
+            ],
+            children: Vec::new(),
+        }];
+        let mut book = PhysicalBook {
+            id: 1,
+            title: "Lead In".into(),
+            subtitle: None,
+            subtitle_pattern: None,
+            author_line: None,
+            node_ids: vec![NodeId(1)],
+            toc: Default::default(),
+            layout: LayoutSpec {
+                include_title_page: false,
+                include_end_page: false,
+                opening_lead_in: crate::model::OpeningLeadIn::Words,
+                opening_lead_in_words: 2,
+                ..LayoutSpec::default()
+            },
+            imposition: ImpositionSpec::default(),
+            paper_caliper_mm: crate::model::DEFAULT_PAPER_CALIPER_MM,
+        };
+        let src = generate_typst_source_with_options(
+            &work,
+            &book,
+            &[&work.tree[0]],
+            &HashMap::new(),
+            &BTreeMap::new(),
+            false,
+            None,
+            &BTreeSet::new(),
+            false,
+            &ChapterNumbers::default(),
+        );
+        assert!(
+            !src.markup.contains("#quire-ruby[][]"),
+            "empty Ruby must never emit #quire-ruby[][]:\n{}",
+            src.markup
+        );
+        assert!(
+            !src.markup.contains("#super[]") && !src.markup.contains("#sub[]"),
+            "empty Superscript/Subscript must not emit markup:\n{}",
+            src.markup
+        );
+        assert!(
+            !src.markup.contains("#emph[]"),
+            "Emphasis wrapping only empty Ruby must not emit #emph[]:\n{}",
+            src.markup
+        );
+        assert!(
+            src.markup.contains("((\"Alpha\", [#\"Alpha\";], false, []), (\"beta\", [#\"beta\";], true, []), (\"gamma\","),
+            "empty leading Ruby/Sup/Sub must not insert a phantom token before Alpha and beta:\n{}",
+            src.markup
+        );
+
+        // 2. Completely empty tables charge 0 estimated body lines, so 150 empty tables never
+        //    exhaust an interactive preview's soft line budget before real prose.
+        let empty_tbl = Block::Table {
+            headers: Vec::new(),
+            rows: Vec::new(),
+        };
+        assert_eq!(
+            crate::structure::estimate_block_lines(&empty_tbl, &book.layout),
+            0.0
+        );
+        let mut table_blocks = vec![empty_tbl; 150];
+        table_blocks.push(Block::paragraph(vec![Inline::Text(
+            "VISIBLE_AFTER_EMPTY_TABLES".into(),
+        )]));
+        table_blocks
+            .extend((0..360).map(|i| {
+                Block::paragraph(vec![Inline::Text(format!("Following paragraph {i}."))])
+            }));
+        work.tree[0].blocks = table_blocks;
+        book.layout.opening_lead_in = crate::model::OpeningLeadIn::None;
+        let mut fonts = FontRegistry::new();
+        fonts.add_font_bytes(load_bundled_test_font("LiberationSerif-Regular.ttf"));
+        let lib = shared_library();
+        let mut cached: Option<CachedChapterPreviewDoc> = None;
+        let preview = preview_chapter_window_with_doc_cache(
+            &work,
+            &book,
+            &work.tree[0],
+            &fonts,
+            lib,
+            &AssetStore::default(),
+            &BTreeMap::new(),
+            1,
+            0,
+            PreviewFormat::Svg,
+            MemoryProfile::Balanced,
+            &ChapterNumbers::default(),
+            &BTreeSet::new(),
+            None,
+            Some(&mut cached),
+            1,
+            1,
+            PreviewSliceMode::Interactive,
+        )
+        .expect("interactive preview after 150 empty tables");
+        assert_eq!(preview.rendered_pages, 1);
+        let compiled_src = cached.as_ref().expect("cached doc").world_source.text();
+        assert!(
+            compiled_src.contains("VISIBLE_AFTER_EMPTY_TABLES"),
+            "first interactive page must reach prose past 150 empty tables"
+        );
     }
 }

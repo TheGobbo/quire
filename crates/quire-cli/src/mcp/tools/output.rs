@@ -264,6 +264,7 @@ impl McpServer {
             volume_id,
             parsed.node_id,
             parsed.page_kind,
+            parsed.added_page_id.as_deref(),
         );
         let preview =
             match self
@@ -682,7 +683,7 @@ impl McpServer {
         let host = Arc::clone(&self.host);
         let _font_guard = if parsed.node_id.is_some() {
             host.assets()
-                .begin_preview_guard(&self.session, volume_id, parsed.node_id, None)
+                .begin_preview_guard(&self.session, volume_id, parsed.node_id, None, None)
         } else {
             host.assets()
                 .begin_compile_guard(&self.session, Some(volume_id), &[])

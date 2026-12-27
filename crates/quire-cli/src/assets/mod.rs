@@ -364,8 +364,14 @@ impl AssetLibrary {
         volume_id: u32,
         node_id: Option<NodeId>,
         page_kind: Option<quire_core::typeset::PreviewPageKind>,
+        added_page_id: Option<&str>,
     ) -> CompileFontGuard<'_> {
-        self.guard_fonts(session.preview_active_font_refs_for(volume_id, node_id, page_kind))
+        self.guard_fonts(session.preview_active_font_refs_for(
+            volume_id,
+            node_id,
+            page_kind,
+            added_page_id,
+        ))
     }
 
     fn guard_fonts(&self, active: Vec<ActiveFontRef>) -> CompileFontGuard<'_> {

@@ -759,6 +759,7 @@ impl WasmQuireSession {
         volume_id: u32,
         node_id: Option<u32>,
         page_kind: Option<String>,
+        added_page_id: Option<String>,
     ) -> Result<String, JsValue> {
         let parsed_kind = match page_kind.as_deref() {
             Some(raw) => Some(
@@ -773,6 +774,7 @@ impl WasmQuireSession {
             volume_id,
             node_id.map(NodeId),
             parsed_kind,
+            added_page_id.as_deref(),
         ))
         .map_err(|e| JsValue::from_str(&e.to_string()))
     }

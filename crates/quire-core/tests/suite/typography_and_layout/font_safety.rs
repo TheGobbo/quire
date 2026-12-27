@@ -1164,26 +1164,39 @@ fn colr_v1_nested_colr_glyph_clipbox_and_empty_outline_paint_glyph_are_safe() {
 fn rename_liberation_family_16(base: &[u8], new_family_16: &str) -> Vec<u8> {
     assert_eq!(new_family_16.len(), "Liberation Serif".len());
     let mut out = base.to_vec();
-    let old_ascii = b"Liberation Serif";
-    let new_ascii = new_family_16.as_bytes();
-    for i in 0..=out.len().saturating_sub(old_ascii.len()) {
-        if &out[i..i + old_ascii.len()] == old_ascii {
-            out[i..i + new_ascii.len()].copy_from_slice(new_ascii);
+    let replace_bytes = |buf: &mut [u8], old: &[u8], new: &[u8]| {
+        assert_eq!(old.len(), new.len());
+        for i in 0..=buf.len().saturating_sub(old.len()) {
+            if &buf[i..i + old.len()] == old {
+                buf[i..i + new.len()].copy_from_slice(new);
+            }
         }
-    }
-    let old_u16: Vec<u8> = "Liberation Serif"
-        .encode_utf16()
-        .flat_map(|u| u.to_be_bytes())
+    };
+    let to_utf16_be =
+        |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(|u| u.to_be_bytes()).collect() };
+    replace_bytes(&mut out, b"Liberation Serif", new_family_16.as_bytes());
+    replace_bytes(
+        &mut out,
+        &to_utf16_be("Liberation Serif"),
+        &to_utf16_be(new_family_16),
+    );
+    // Also rewrite the 15-byte PostScript stem (`LiberationSerif`) in `name` ID 6 so PDF
+    // `/BaseFont` subsets identify the synthetic family rather than colliding with bundled
+    // `LiberationSerif`.
+    let mut ps_15: String = new_family_16
+        .chars()
+        .filter(|c| !c.is_whitespace())
         .collect();
-    let new_u16: Vec<u8> = new_family_16
-        .encode_utf16()
-        .flat_map(|u| u.to_be_bytes())
-        .collect();
-    for i in 0..=out.len().saturating_sub(old_u16.len()) {
-        if &out[i..i + old_u16.len()] == old_u16.as_slice() {
-            out[i..i + new_u16.len()].copy_from_slice(&new_u16);
-        }
+    while ps_15.len() < "LiberationSerif".len() {
+        ps_15.push('0');
     }
+    ps_15.truncate("LiberationSerif".len());
+    replace_bytes(&mut out, b"LiberationSerif", ps_15.as_bytes());
+    replace_bytes(
+        &mut out,
+        &to_utf16_be("LiberationSerif"),
+        &to_utf16_be(&ps_15),
+    );
     out
 }
 
@@ -1380,8 +1393,8 @@ fn part(
     }
 }
 
-/// A preview typesets one chapter, so its crash record names that chapter's fonts. Anything that
-/// is not a chapter with text keeps the whole volume's fonts.
+/// A preview typesets its resolved target (a chapter, an implicit divider, or the first chapter
+/// of the volume), so its crash record names only that target's fonts rather than the whole book.
 #[test]
 fn preview_font_attribution_follows_the_previewed_chapter() {
     use quire_core::model::NodeId;
@@ -1400,15 +1413,20 @@ fn preview_font_attribution_follows_the_previewed_chapter() {
             .iter()
             .any(|font| font.digest == thai_digest)
     };
-    // Asked twice in alternation, so one chapter's answer is never served for another.
+    // Asked twice in alternation, so one target's cached answer is never served for another.
     for _ in 0..2 {
         assert!(!names_thai(&session, Some(2)));
         assert!(names_thai(&session, Some(3)));
-        assert!(names_thai(&session, None));
-        assert!(names_thai(&session, Some(1)));
-        assert_eq!(
-            session.preview_active_font_refs(1, Some(NodeId(1))),
-            session.referenced_active_font_refs(Some(1), &[])
+        // `None` previews the volume's first chapter (NodeId(2), Latin only).
+        assert!(!names_thai(&session, None));
+        // `Some(1)` previews Part 1's own divider page ("Part", Latin only).
+        assert!(!names_thai(&session, Some(1)));
+        // Whole-volume attribution still includes Chapter 3's Thai font.
+        assert!(
+            session
+                .referenced_active_font_refs(Some(1), &[])
+                .iter()
+                .any(|font| font.digest == thai_digest)
         );
     }
 
@@ -1416,6 +1434,7 @@ fn preview_font_attribution_follows_the_previewed_chapter() {
         .edit_block(NodeId(2), 0, "Now with ก.".into())
         .unwrap();
     assert!(names_thai(&session, Some(2)));
+    assert!(names_thai(&session, None));
 }
 
 /// A part title prints only on its divider page. The crash record of the book and of the divider's
@@ -1744,6 +1763,7 @@ fn single_chapter_preview_attributes_part_running_head_font_and_skips_suppressed
         1,
         Some(NodeId(10)),
         Some(quire_core::typeset::PreviewPageKind::DividerPage),
+        None,
     );
     assert!(
         divider_refs.iter().any(|r| r.digest == thai_digest),
@@ -1816,9 +1836,299 @@ fn single_chapter_preview_attributes_part_running_head_font_and_skips_suppressed
     );
     assert!(
         excl_session
-            .preview_active_font_refs_for(1, Some(NodeId(2)), None)
+            .preview_active_font_refs_for(1, Some(NodeId(2)), None, None)
             .iter()
             .any(|r| r.digest == thai2_digest),
         "explicit chapter proof / preview for excluded chapter must attribute its Thai font"
+    );
+}
+
+fn with_thai_range_cmap(base: &[u8], end_cp: u16) -> Vec<u8> {
+    let (ver, mut tables) = unpack_sfnt(base);
+    let seg_count: u16 = 3;
+    let mut sub = Vec::new();
+    sub.extend_from_slice(&4u16.to_be_bytes());
+    sub.extend_from_slice(&0u16.to_be_bytes());
+    sub.extend_from_slice(&0u16.to_be_bytes());
+    sub.extend_from_slice(&(seg_count * 2).to_be_bytes());
+    sub.extend_from_slice(&4u16.to_be_bytes());
+    sub.extend_from_slice(&1u16.to_be_bytes());
+    sub.extend_from_slice(&2u16.to_be_bytes());
+    for end in [0x0041u16, end_cp, 0xFFFFu16] {
+        sub.extend_from_slice(&end.to_be_bytes());
+    }
+    sub.extend_from_slice(&0u16.to_be_bytes());
+    for start in [0x0041u16, 0x0E01u16, 0xFFFFu16] {
+        sub.extend_from_slice(&start.to_be_bytes());
+    }
+    for delta in [36i16.wrapping_sub(0x0041), 36i16.wrapping_sub(0x0E01), 1i16] {
+        sub.extend_from_slice(&delta.to_be_bytes());
+    }
+    for _ in 0..3 {
+        sub.extend_from_slice(&0u16.to_be_bytes());
+    }
+    let sub_len = sub.len() as u16;
+    sub[2..4].copy_from_slice(&sub_len.to_be_bytes());
+    let mut cmap = Vec::new();
+    cmap.extend_from_slice(&0u16.to_be_bytes());
+    cmap.extend_from_slice(&1u16.to_be_bytes());
+    cmap.extend_from_slice(&3u16.to_be_bytes());
+    cmap.extend_from_slice(&1u16.to_be_bytes());
+    cmap.extend_from_slice(&12u32.to_be_bytes());
+    cmap.extend_from_slice(&sub);
+    upsert_table(&mut tables, *b"cmap", cmap);
+    pack_sfnt(ver, tables)
+}
+
+#[test]
+fn preview_font_attribution_covers_implicit_dividers_added_pages_empty_leaves_and_special_pages() {
+    use quire_core::archive::export_project_archive;
+    use quire_core::model::{
+        AddedPage, AddedPageKind, AddedPagePosition, AssetStore, Block, Inline, LiteraryNode,
+        NodeId, NodeKind, Project, Work, WorkMetadata,
+    };
+    use quire_core::session::QuireSession;
+    use quire_core::typeset::{PreviewPageKind, font_bytes_digest};
+
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+    // Noto Looped Thai (curated Thai candidate) covers only U+0E01 ('ก'); CustomThaiSans01 covers
+    // U+0E01..=U+0E02 ('ก','ข'). Scanning page A ('ข') before page B ('ก') would pick
+    // CustomThaiSans01 and shadow Noto Looped Thai unless page B is scanned in isolation.
+    let serif_thai =
+        rename_liberation_family_16(&with_thai_range_cmap(&base, 0x0E01), "Noto Looped Thai");
+    let sans_thai =
+        rename_liberation_family_16(&with_thai_range_cmap(&base, 0x0E02), "CustomThaiSans01");
+    let serif_digest = font_bytes_digest(&serif_thai);
+    let sans_digest = font_bytes_digest(&sans_thai);
+
+    // Depth-3 pure container (Volume 1 -> Part 2 -> Book 3 titled "ก" -> Leaf 4 Latin),
+    // plus an unassigned pure Part (NodeId 10, titled "ก", blocks: [], children: [11]),
+    // plus an unassigned empty-block leaf chapter (NodeId 20, titled "ก", blocks: [], children: []).
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Selector Matrix".into(),
+            language: Some("en".into()),
+            ..Default::default()
+        },
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Part,
+                title: "Vol I".into(),
+                blocks: Vec::new(),
+                children: vec![LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Part,
+                    title: "Part I".into(),
+                    blocks: Vec::new(),
+                    children: vec![LiteraryNode {
+                        id: NodeId(3),
+                        kind: NodeKind::Part,
+                        title: "ก".into(),
+                        blocks: Vec::new(),
+                        children: vec![LiteraryNode {
+                            id: NodeId(4),
+                            kind: NodeKind::Chapter,
+                            title: "Assigned Latin".into(),
+                            blocks: vec![Block::paragraph(vec![Inline::Text(
+                                "Plain Latin.".into(),
+                            )])],
+                            children: Vec::new(),
+                        }],
+                    }],
+                }],
+            },
+            LiteraryNode {
+                id: NodeId(10),
+                kind: NodeKind::Part,
+                title: "ก".into(),
+                blocks: Vec::new(),
+                children: vec![LiteraryNode {
+                    id: NodeId(11),
+                    kind: NodeKind::Chapter,
+                    title: "Excluded Child".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
+                        "Excluded prose.".into(),
+                    )])],
+                    children: Vec::new(),
+                }],
+            },
+            LiteraryNode {
+                id: NodeId(20),
+                kind: NodeKind::Chapter,
+                title: "ก".into(),
+                blocks: Vec::new(),
+                children: Vec::new(),
+            },
+        ],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let mut project = Project::from_work(work);
+    project.volumes[0].node_ids = vec![NodeId(4)];
+    project.volumes[0].layout.include_end_page = false;
+    project.volumes[0].layout.end_page_title = Some("ก".into());
+    project.volumes[0].layout.added_pages = vec![
+        AddedPage {
+            id: "page-a".into(),
+            name: "Page A".into(),
+            kind: AddedPageKind::Dedication,
+            position: AddedPagePosition::AfterTitle,
+            enabled: true,
+            starts_on: Default::default(),
+            heading: None,
+            text: Some("ข".into()),
+            source: None,
+            asset_id: None,
+            framing: Default::default(),
+            list_in_contents: false,
+        },
+        AddedPage {
+            id: "page-b".into(),
+            name: "Page B".into(),
+            kind: AddedPageKind::Dedication,
+            position: AddedPagePosition::AfterTitle,
+            enabled: true,
+            starts_on: Default::default(),
+            heading: None,
+            text: Some("ก".into()),
+            source: None,
+            asset_id: None,
+            framing: Default::default(),
+            list_in_contents: false,
+        },
+    ];
+    let archive = export_project_archive(&project).unwrap();
+    let mut session = QuireSession::new();
+    session.add_font_bytes(base);
+    assert!(session.add_user_font_bytes("NotoLoopedThai.ttf", serif_thai) > 0);
+    assert!(session.add_user_font_bytes("CustomThaiSans01.ttf", sans_thai) > 0);
+    session.load_project_archive(&archive).unwrap();
+
+    let has = |refs: Vec<quire_core::typeset::ActiveFontRef>, digest: &str| {
+        refs.iter().any(|r| r.digest == digest)
+    };
+
+    // 1. Implicit divider preview (`page_kind: None`) for BOTH unassigned Part (10) AND depth-3
+    //    assigned pure container (3) must attribute Noto Serif Thai.
+    assert!(has(
+        session.preview_active_font_refs_for(1, Some(NodeId(10)), None, None),
+        &serif_digest
+    ));
+    assert!(has(
+        session.preview_active_font_refs_for(1, Some(NodeId(3)), None, None),
+        &serif_digest
+    ));
+
+    // 2. Excluded empty-block leaf chapter (20) titled "ก" must attribute Noto Serif Thai.
+    assert!(has(
+        session.preview_active_font_refs_for(1, Some(NodeId(20)), None, None),
+        &serif_digest
+    ));
+
+    // 3. AddedPage attribution must isolate the selected page_id: page-b selects Serif (not
+    //    shadowed by page-a's Sans), while page-a selects Sans (not Serif). Also verify the actual
+    //    compiled PDF embeds Noto Serif Thai (proving preamble stack == attribution stack).
+    let page_b_refs = session.preview_active_font_refs_for(
+        1,
+        None,
+        Some(PreviewPageKind::AddedPage),
+        Some("page-b"),
+    );
+    assert!(
+        has(page_b_refs.clone(), &serif_digest) && !has(page_b_refs, &sans_digest),
+        "page-b must attribute only Noto Serif Thai without shadowing from page-a"
+    );
+    let page_b_pdf = session
+        .preview_chapter_with_selector(
+            1,
+            None,
+            1,
+            0,
+            true,
+            quire_core::typeset::PreviewFormat::Pdf,
+            Some(PreviewPageKind::AddedPage),
+            Some("page-b"),
+        )
+        .expect("page-b preview compiles")
+        .pdf_bytes
+        .expect("page-b pdf bytes");
+    let embedded_fonts = |pdf: &[u8]| -> Vec<String> {
+        let doc = lopdf::Document::load_mem(pdf).unwrap();
+        doc.objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .filter_map(|d| d.get(b"BaseFont").ok())
+            .filter_map(|n| n.as_name().ok())
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .collect()
+    };
+    let page_b_fonts = embedded_fonts(&page_b_pdf);
+    assert!(
+        page_b_fonts.iter().any(|f| f.contains("NotoLoopedThai0"))
+            && !page_b_fonts.iter().any(|f| f.contains("CustomThaiSans0")),
+        "page-b PDF must embed NotoLoopedThai0 (matching attribution), got: {page_b_fonts:?}"
+    );
+    let page_a_pdf = session
+        .preview_chapter_with_selector(
+            1,
+            None,
+            1,
+            0,
+            true,
+            quire_core::typeset::PreviewFormat::Pdf,
+            Some(PreviewPageKind::AddedPage),
+            Some("page-a"),
+        )
+        .expect("page-a preview compiles")
+        .pdf_bytes
+        .expect("page-a pdf bytes");
+    let page_a_fonts = embedded_fonts(&page_a_pdf);
+    assert!(
+        page_a_fonts.iter().any(|f| f.contains("CustomThaiSans0"))
+            && !page_a_fonts.iter().any(|f| f.contains("NotoLoopedThai0")),
+        "page-a PDF must embed CustomThaiSans0 (matching attribution), got: {page_a_fonts:?}"
+    );
+    let div_pdf = session
+        .preview_chapter_with_selector(
+            1,
+            Some(NodeId(10)),
+            1,
+            0,
+            true,
+            quire_core::typeset::PreviewFormat::Pdf,
+            Some(PreviewPageKind::DividerPage),
+            None,
+        )
+        .expect("unassigned divider preview compiles")
+        .pdf_bytes
+        .expect("divider pdf bytes");
+    let div_fonts = embedded_fonts(&div_pdf);
+    assert!(
+        div_fonts.iter().any(|f| f.contains("NotoLoopedThai0")),
+        "divider PDF preamble must embed NotoLoopedThai0 (matching attribution), got: {div_fonts:?}"
+    );
+    let page_a_refs = session.preview_active_font_refs_for(
+        1,
+        None,
+        Some(PreviewPageKind::AddedPage),
+        Some("page-a"),
+    );
+    assert!(
+        has(page_a_refs.clone(), &sans_digest) && !has(page_a_refs, &serif_digest),
+        "page-a must attribute only Noto Sans Thai"
+    );
+
+    // 4. Special pages isolate their own text: EndPage (even toggled off) attributes Serif;
+    //    TitlePage (Latin only) attributes neither Thai font.
+    assert!(has(
+        session.preview_active_font_refs_for(1, None, Some(PreviewPageKind::EndPage), None),
+        &serif_digest
+    ));
+    let title_refs =
+        session.preview_active_font_refs_for(1, None, Some(PreviewPageKind::TitlePage), None);
+    assert!(
+        !has(title_refs.clone(), &serif_digest) && !has(title_refs, &sans_digest),
+        "Latin TitlePage preview must not pull in added-page or end-page Thai fonts"
     );
 }

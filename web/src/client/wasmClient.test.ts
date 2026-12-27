@@ -1615,10 +1615,18 @@ describe('WasmWorkerQuireClient font quarantine', () => {
         [3, 42, 'divider_page'],
       ]);
 
+      await client.previewChapterSvg(3, undefined, 1, 0, true, 'added_page', 'dedication');
+      expect(sent.filter((m) => m.method === 'previewUserFontRefs').map((m) => m.args)).toEqual([
+        [3, 42],
+        [3, 42, 'divider_page'],
+        [3, undefined, 'added_page', 'dedication'],
+      ]);
+
       await client.exportTestPrintPdf(3, { nodeId: 42, page: 1, imposedSheet: false });
       expect(sent.filter((m) => m.method === 'previewUserFontRefs').map((m) => m.args)).toEqual([
         [3, 42],
         [3, 42, 'divider_page'],
+        [3, undefined, 'added_page', 'dedication'],
         [3, 42],
       ]);
 

@@ -350,6 +350,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     commitsEdit = false,
     chapterId?: number,
     pageKind?: PreviewPageKind,
+    addedPageId?: string,
   ): Promise<T> {
     const generation = this.ownerGeneration;
     await this.checkLibrary();
@@ -374,11 +375,15 @@ export class WasmWorkerQuireClient implements QuireClient {
     if (this.loadedUserFonts.size === 0 && !this.archiveMayHoldFonts) return finish(await run(guard));
     let refs: ActiveFontRef[] = [];
     try {
-      refs = chapterId === undefined && pageKind === undefined
+      refs = chapterId === undefined && pageKind === undefined && addedPageId === undefined
         ? await this.rawCall<ActiveFontRef[]>('activeUserFontRefs', [volumeId, extraFamilies])
         : await this.rawCall<ActiveFontRef[]>(
             'previewUserFontRefs',
-            pageKind !== undefined ? [volumeId, chapterId, pageKind] : [volumeId, chapterId],
+            addedPageId !== undefined
+              ? [volumeId, chapterId, pageKind, addedPageId]
+              : pageKind !== undefined
+                ? [volumeId, chapterId, pageKind]
+                : [volumeId, chapterId],
           );
     } catch (err) {
       // A lookup failure leaves the compile unguarded rather than blocking it; a fatal trap
@@ -1549,6 +1554,7 @@ export class WasmWorkerQuireClient implements QuireClient {
       false,
       nodeId,
       pageKind,
+      addedPageId,
     );
   }
 

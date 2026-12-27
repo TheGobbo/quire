@@ -992,14 +992,15 @@ async function handleCall(
       return { value: JSON.parse(refsJson) as ActiveFontRef[] };
     }
     case 'previewUserFontRefs': {
-      const [volumeId, chapterId, pageKind] = args as [
+      const [volumeId, chapterId, pageKind, addedPageId] = args as [
         number,
         number | undefined,
+        string | undefined,
         string | undefined,
       ];
       return {
         value: JSON.parse(
-          s.preview_user_font_refs(volumeId, chapterId, pageKind),
+          s.preview_user_font_refs(volumeId, chapterId, pageKind, addedPageId),
         ) as ActiveFontRef[],
       };
     }

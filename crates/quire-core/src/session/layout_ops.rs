@@ -1178,118 +1178,57 @@ impl QuireSession {
             let vol = project
                 .volume(volume_id)
                 .ok_or(SessionError::VolumeNotFound(volume_id))?;
-            match kind {
-                PreviewPageKind::TitlePage | PreviewPageKind::EndPage => {
-                    if node_id.is_some() || added_page_id.is_some() {
-                        return Err(SessionError::InvalidInput(
-                            "page_kind 'title_page' and 'end_page' do not accept 'node_id' or 'added_page_id'".into(),
-                        ));
-                    }
-                    Ok(preview_special_page_with_cache(
-                        work,
-                        vol,
-                        kind,
-                        &self.fonts,
-                        shared_library(),
-                        &project.custom_assets,
-                        &project.image_overrides,
-                        format,
-                        max_pages,
-                        self.memory_profile,
-                        Some(&mut self.prepared_asset_cache),
-                    )?)
-                }
-                PreviewPageKind::AddedPage => {
-                    if node_id.is_some() {
-                        return Err(SessionError::InvalidInput(
-                            "page_kind 'added_page' does not accept 'node_id'".into(),
-                        ));
-                    }
-                    let pid = added_page_id
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| {
-                            SessionError::InvalidInput(
-                                "page_kind 'added_page' requires 'added_page_id'".into(),
-                            )
-                        })?;
-                    let page = vol
-                        .layout
-                        .added_pages
-                        .iter()
-                        .find(|p| p.id == pid)
-                        .ok_or_else(|| {
-                            SessionError::InvalidInput(format!(
-                                "added page '{pid}' not found in volume {volume_id}"
-                            ))
-                        })?;
-                    Ok(preview_added_page_with_cache(
-                        work,
-                        vol,
-                        page,
-                        &self.fonts,
-                        shared_library(),
-                        &project.custom_assets,
-                        &project.image_overrides,
-                        format,
-                        max_pages,
-                        self.memory_profile,
-                        Some(&mut self.prepared_asset_cache),
-                    )?)
-                }
-                PreviewPageKind::DividerPage => {
-                    if added_page_id.is_some() {
-                        return Err(SessionError::InvalidInput(
-                            "page_kind 'divider_page' does not accept 'added_page_id'".into(),
-                        ));
-                    }
-                    let cid = node_id.ok_or_else(|| {
-                        SessionError::InvalidInput(
-                            "page_kind 'divider_page' requires a container 'node_id'".into(),
-                        )
-                    })?;
-                    let raw_node = work
-                        .find_node(cid)
-                        .ok_or(SessionError::NodeNotFound(cid.0))?;
-                    if raw_node.children.is_empty() {
-                        return Err(SessionError::InvalidInput(format!(
-                            "node {} is not a container with a divider page",
-                            cid.0
-                        )));
-                    }
-                    let continued = project.containers_continued_in(volume_id);
-                    if continued.contains(&cid) {
-                        return Err(SessionError::InvalidInput(format!(
-                            "node {} is continued from an earlier physical volume and has no divider page in volume {volume_id}",
-                            cid.0
-                        )));
-                    }
-                    let prints_here = || {
-                        let ancestors = work.ancestor_containers_map();
-                        volume_divider_ids(vol, &work.node_map(), &ancestors, &continued)
-                            .contains(&cid)
-                    };
-                    if !allow_unassigned && !prints_here() {
-                        return Err(SessionError::InvalidInput(format!(
-                            "node {} has no divider page in physical volume {volume_id}",
-                            cid.0
-                        )));
-                    }
-                    Ok(preview_divider_page_with_cache(
-                        work,
-                        vol,
-                        raw_node,
-                        &self.fonts,
-                        shared_library(),
-                        &project.custom_assets,
-                        &project.image_overrides,
-                        format,
-                        max_pages,
-                        self.memory_profile,
-                        &project.chapter_numbers(),
-                        Some(&mut self.prepared_asset_cache),
-                    )?)
-                }
+            let target = resolve_preview_target(
+                project,
+                work,
+                vol,
+                node_id,
+                Some(kind),
+                added_page_id,
+                allow_unassigned,
+            )?;
+            match target {
+                ResolvedPreviewTarget::SpecialPage(kind) => Ok(preview_special_page_with_cache(
+                    work,
+                    vol,
+                    kind,
+                    &self.fonts,
+                    shared_library(),
+                    &project.custom_assets,
+                    &project.image_overrides,
+                    format,
+                    max_pages,
+                    self.memory_profile,
+                    Some(&mut self.prepared_asset_cache),
+                )?),
+                ResolvedPreviewTarget::AddedPage(page) => Ok(preview_added_page_with_cache(
+                    work,
+                    vol,
+                    page,
+                    &self.fonts,
+                    shared_library(),
+                    &project.custom_assets,
+                    &project.image_overrides,
+                    format,
+                    max_pages,
+                    self.memory_profile,
+                    Some(&mut self.prepared_asset_cache),
+                )?),
+                ResolvedPreviewTarget::Divider(raw_node) => Ok(preview_divider_page_with_cache(
+                    work,
+                    vol,
+                    raw_node,
+                    &self.fonts,
+                    shared_library(),
+                    &project.custom_assets,
+                    &project.image_overrides,
+                    format,
+                    max_pages,
+                    self.memory_profile,
+                    &project.chapter_numbers(),
+                    Some(&mut self.prepared_asset_cache),
+                )?),
+                ResolvedPreviewTarget::Chapter(_) => unreachable!(),
             }
         })();
         self.record_result("preview_chapter", &sw, res, |p| {
@@ -1327,36 +1266,17 @@ impl QuireSession {
             let vol = project
                 .volume(volume_id)
                 .ok_or(SessionError::VolumeNotFound(volume_id))?;
-            let vol_expanded = work
-                .expand_node_ids(&vol.node_ids)
-                .map_err(SessionError::InvalidInput)?;
-            let container = node_id.and_then(|id| {
-                work.find_node(id)
-                    .filter(|n| !n.children.is_empty() && n.blocks.is_empty())
-                    .map(|n| (id, n))
-            });
-            // A container continued from an earlier book prints no divider here (compile
-            // suppresses it), so its first chapter in this book is previewed instead.
-            let mut continued_leaf = None;
-            if let Some((id, raw_node)) = container {
-                let expanded = work
-                    .expand_node_ids(&[id])
-                    .map_err(SessionError::InvalidInput)?;
-                if project.containers_continued_in(volume_id).contains(&id) {
-                    continued_leaf = expanded
-                        .iter()
-                        .copied()
-                        .find(|leaf| vol_expanded.contains(leaf));
-                }
-                if continued_leaf.is_none() {
-                    if !allow_unassigned && !expanded.iter().any(|leaf| vol_expanded.contains(leaf))
-                    {
-                        return Err(SessionError::InvalidInput(format!(
-                            "node {} is not assigned to physical volume {volume_id}",
-                            id.0
-                        )));
-                    }
-                    let preview = preview_divider_page_with_cache(
+            let node = match resolve_preview_target(
+                project,
+                work,
+                vol,
+                node_id,
+                None,
+                None,
+                allow_unassigned,
+            )? {
+                ResolvedPreviewTarget::Divider(raw_node) => {
+                    return Ok(preview_divider_page_with_cache(
                         work,
                         vol,
                         raw_node,
@@ -1369,31 +1289,13 @@ impl QuireSession {
                         self.memory_profile,
                         &project.chapter_numbers(),
                         Some(&mut self.prepared_asset_cache),
-                    )?;
-                    return Ok(preview);
+                    )?);
                 }
-            }
-            let target_id = match continued_leaf.or(node_id) {
-                Some(id) => {
-                    let expanded = work
-                        .expand_node_ids(&[id])
-                        .map_err(SessionError::InvalidInput)?;
-                    let first = *expanded.first().ok_or(SessionError::NodeNotFound(id.0))?;
-                    if !allow_unassigned && !vol_expanded.contains(&first) {
-                        return Err(SessionError::InvalidInput(format!(
-                            "node {} is not assigned to physical volume {volume_id}",
-                            id.0
-                        )));
-                    }
-                    first
+                ResolvedPreviewTarget::Chapter(node) => node,
+                ResolvedPreviewTarget::SpecialPage(_) | ResolvedPreviewTarget::AddedPage(_) => {
+                    unreachable!()
                 }
-                None => *vol_expanded
-                    .first()
-                    .ok_or(SessionError::EmptyVolume(volume_id))?,
             };
-            let node = work
-                .find_node(target_id)
-                .ok_or(SessionError::NodeNotFound(target_id.0))?;
 
             let continued = project.containers_continued_in(volume_id);
             let preview = crate::typeset::preview_chapter_window_with_doc_cache(
@@ -1597,4 +1499,163 @@ pub(super) fn append_unassigned_chapter_warning(
             &unassigned,
         ));
     }
+}
+
+/// Concrete target resolved for a preview or chapter-scoped Test Print. Shared by rendering
+/// (`preview_chapter_with_selector`, `preview_chapter_window_capped`) and `DA-11` crash-attribution
+/// font resolution (`QuireSession::preview_active_font_refs_for`) so both always resolve the exact
+/// same target.
+pub(super) enum ResolvedPreviewTarget<'a> {
+    Chapter(&'a crate::model::LiteraryNode),
+    Divider(&'a crate::model::LiteraryNode),
+    SpecialPage(PreviewPageKind),
+    AddedPage(&'a crate::model::AddedPage),
+}
+
+pub(super) fn resolve_preview_target<'a>(
+    project: &'a Project,
+    work: &'a Work,
+    vol: &'a PhysicalBook,
+    node_id: Option<NodeId>,
+    page_kind: Option<PreviewPageKind>,
+    added_page_id: Option<&str>,
+    allow_unassigned: bool,
+) -> Result<ResolvedPreviewTarget<'a>, SessionError> {
+    let volume_id = vol.id;
+    if let Some(kind) = page_kind {
+        return match kind {
+            PreviewPageKind::TitlePage | PreviewPageKind::EndPage => {
+                if node_id.is_some() || added_page_id.is_some() {
+                    return Err(SessionError::InvalidInput(
+                        "page_kind 'title_page' and 'end_page' do not accept 'node_id' or 'added_page_id'".into(),
+                    ));
+                }
+                Ok(ResolvedPreviewTarget::SpecialPage(kind))
+            }
+            PreviewPageKind::AddedPage => {
+                if node_id.is_some() {
+                    return Err(SessionError::InvalidInput(
+                        "page_kind 'added_page' does not accept 'node_id'".into(),
+                    ));
+                }
+                let pid = added_page_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        SessionError::InvalidInput(
+                            "page_kind 'added_page' requires 'added_page_id'".into(),
+                        )
+                    })?;
+                let page = vol
+                    .layout
+                    .added_pages
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .ok_or_else(|| {
+                        SessionError::InvalidInput(format!(
+                            "added page '{pid}' not found in volume {volume_id}"
+                        ))
+                    })?;
+                Ok(ResolvedPreviewTarget::AddedPage(page))
+            }
+            PreviewPageKind::DividerPage => {
+                if added_page_id.is_some() {
+                    return Err(SessionError::InvalidInput(
+                        "page_kind 'divider_page' does not accept 'added_page_id'".into(),
+                    ));
+                }
+                let cid = node_id.ok_or_else(|| {
+                    SessionError::InvalidInput(
+                        "page_kind 'divider_page' requires a container 'node_id'".into(),
+                    )
+                })?;
+                let raw_node = work
+                    .find_node(cid)
+                    .ok_or(SessionError::NodeNotFound(cid.0))?;
+                if raw_node.children.is_empty() {
+                    return Err(SessionError::InvalidInput(format!(
+                        "node {} is not a container with a divider page",
+                        cid.0
+                    )));
+                }
+                let continued = project.containers_continued_in(volume_id);
+                if continued.contains(&cid) {
+                    return Err(SessionError::InvalidInput(format!(
+                        "node {} is continued from an earlier physical volume and has no divider page in volume {volume_id}",
+                        cid.0
+                    )));
+                }
+                let prints_here = || {
+                    let ancestors = work.ancestor_containers_map();
+                    volume_divider_ids(vol, &work.node_map(), &ancestors, &continued).contains(&cid)
+                };
+                if !allow_unassigned && !prints_here() {
+                    return Err(SessionError::InvalidInput(format!(
+                        "node {} has no divider page in physical volume {volume_id}",
+                        cid.0
+                    )));
+                }
+                Ok(ResolvedPreviewTarget::Divider(raw_node))
+            }
+        };
+    }
+
+    if added_page_id.is_some() {
+        return Err(SessionError::InvalidInput(
+            "added_page_id requires page_kind 'added_page'".into(),
+        ));
+    }
+    let vol_expanded = work
+        .expand_node_ids(&vol.node_ids)
+        .map_err(SessionError::InvalidInput)?;
+    let container = node_id.and_then(|id| {
+        work.find_node(id)
+            .filter(|n| !n.children.is_empty() && n.blocks.is_empty())
+            .map(|n| (id, n))
+    });
+    // A container continued from an earlier book prints no divider here (compile
+    // suppresses it), so its first chapter in this book is previewed instead.
+    let mut continued_leaf = None;
+    if let Some((id, raw_node)) = container {
+        let expanded = work
+            .expand_node_ids(&[id])
+            .map_err(SessionError::InvalidInput)?;
+        if project.containers_continued_in(volume_id).contains(&id) {
+            continued_leaf = expanded
+                .iter()
+                .copied()
+                .find(|leaf| vol_expanded.contains(leaf));
+        }
+        if continued_leaf.is_none() {
+            if !allow_unassigned && !expanded.iter().any(|leaf| vol_expanded.contains(leaf)) {
+                return Err(SessionError::InvalidInput(format!(
+                    "node {} is not assigned to physical volume {volume_id}",
+                    id.0
+                )));
+            }
+            return Ok(ResolvedPreviewTarget::Divider(raw_node));
+        }
+    }
+    let target_id = match continued_leaf.or(node_id) {
+        Some(id) => {
+            let expanded = work
+                .expand_node_ids(&[id])
+                .map_err(SessionError::InvalidInput)?;
+            let first = *expanded.first().ok_or(SessionError::NodeNotFound(id.0))?;
+            if !allow_unassigned && !vol_expanded.contains(&first) {
+                return Err(SessionError::InvalidInput(format!(
+                    "node {} is not assigned to physical volume {volume_id}",
+                    id.0
+                )));
+            }
+            first
+        }
+        None => *vol_expanded
+            .first()
+            .ok_or(SessionError::EmptyVolume(volume_id))?,
+    };
+    let node = work
+        .find_node(target_id)
+        .ok_or(SessionError::NodeNotFound(target_id.0))?;
+    Ok(ResolvedPreviewTarget::Chapter(node))
 }
