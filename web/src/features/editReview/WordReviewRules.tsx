@@ -44,7 +44,7 @@ export function WordReviewRules({ dictionary, slots }: WordSettingsProps) {
     s.pulseSpotlight('[data-field="language"]', t('bookOpt.language'));
   });
   const toggle = (key: keyof typeof checks, value: boolean) =>
-    store.getState().patchEditTool({ wordChecks: { ...checks, [key]: value }, wordGroupIndex: 0 });
+    store.getState().patchEditTool({ wordChecks: { ...checks, [key]: value } });
   return (
     <div className={styles.rules} data-q-slot="word-rules">
       <QCheckbox label={t('words.artifacts')} checked={checks.include_artifacts} disabled={slots.applying}
@@ -75,7 +75,7 @@ export function WordDictionaryPanel({ dictionary, slots }: WordSettingsProps) {
   const choose = (wordDictionaryId: string) => {
     const { editTool, patchEditTool } = store.getState();
     patchEditTool({
-      wordDictionaryId, wordGroupIndex: 0,
+      wordDictionaryId,
       wordChecks: { ...editTool.wordChecks, include_unknown_words: true },
     });
   };

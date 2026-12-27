@@ -309,6 +309,7 @@
   "words.restoreTip": "Vérifier à nouveau cette graphie dans ce livre.",
   "words.hide": "Masquer pour le moment",
   "words.hideTip": "Masquer ce mot pour cette session de vérification sans modifier le livre.",
+  "words.hidden": "«\u00a0{word}\u00a0» est masqué pour le moment.",
   "words.reset": "Afficher les mots masqués ({count})",
   "words.resetTip": "Afficher tous les mots masqués pendant cette vérification.",
   "words.custom": "Remplacer par…",

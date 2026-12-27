@@ -49,7 +49,7 @@ export function createWordReviewSlice(
       const selected = state.editTool.wordDictionaryId ??
         matchDictionaryForLanguage(wordReviewLanguage(state), state.dictionaries, []).installed?.id;
       if (typeof entry === 'string' && selected === id) {
-        set({ dictionaries, editTool: { ...state.editTool, wordDictionaryId: '', wordGroupIndex: 0 } });
+        set({ dictionaries, editTool: { ...state.editTool, wordDictionaryId: '' } });
       } else {
         set({ dictionaries });
       }

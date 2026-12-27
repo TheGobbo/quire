@@ -244,12 +244,34 @@ test('a broken hyphen previews and applies in Review Words, with one undoable ch
   await expect(id('word-selected')).toBeVisible();
   await expect(id('review-words-dialog')).toBeVisible();
   await expect(id('proofing-paper')).toContainText('a paragraph.');
-  await id('accepted-words').press('Control+z');
+  await page.keyboard.press('Control+z');
   await expect(row).toBeVisible();
-  await id('accepted-words').press('Control+y');
+  await page.keyboard.press('Control+y');
   await expect(id('proofing-paper')).toContainText('a paragraph.');
   await id('btn-edit-review-close').click();
   await expect(id('block-card-1-0')).toContainText('a paragraph.');
+});
+
+test('Undo and Redo follow the last hide before touching the book history', async ({ page }) => {
+  await openWords(page);
+  const id = (name: string) => page.getByTestId(name);
+  await id('word-group-broken_hyphen').click();
+  await id('word-allow').click();
+  await expect(id('accepted-words')).toHaveText('Allowed (1)');
+  await id('word-group-mixed_digit').click();
+  await id('proof-next').click();
+  await id('word-hide').click();
+  await expect(id('word-group-mixed_digit')).toHaveCount(0);
+  await page.keyboard.press('Control+z');
+  await expect(id('proof-position')).toHaveText('2 / 2');
+  await expect(id('accepted-words')).toHaveText('Allowed (1)');
+  await page.keyboard.press('Control+y');
+  await expect(id('word-group-mixed_digit')).toHaveCount(0);
+  await page.keyboard.press('Control+z');
+  await expect(id('word-group-mixed_digit')).toBeVisible();
+  await page.keyboard.press('Control+z');
+  await expect(id('accepted-words')).toHaveText('Allowed (0)');
+  await expect(id('word-group-broken_hyphen')).toBeVisible();
 });
 
 test('a session hide survives unguarded dismissal and can be reversed', async ({ page }) => {
@@ -257,6 +279,10 @@ test('a session hide survives unguarded dismissal and can be reversed', async ({
   const id = (name: string) => page.getByTestId(name);
   const row = id('word-group-mixed_digit');
   await row.click();
+  await id('word-hide').click();
+  await expect(row).toHaveCount(0);
+  await id('toast-action-neutral').click();
+  await expect(row).toHaveAttribute('aria-current', 'true');
   await id('word-hide').click();
   await expect(row).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -343,9 +369,9 @@ test('a custom dictionary survives reload, accepted words travel with the book, 
     await id('word-allow').click();
     await expect(id('accepted-words')).toHaveText('Allowed (1)');
     await expect(spelling).toBeHidden();
-    await id('accepted-words').press('Control+z');
+    await page.keyboard.press('Control+z');
     await expect(spelling).toBeVisible();
-    await id('accepted-words').press('Control+y');
+    await page.keyboard.press('Control+y');
     await expect(id('accepted-words')).toHaveText('Allowed (1)');
     await id('btn-edit-review-close').click();
     const download = page.waitForEvent('download');
@@ -389,9 +415,9 @@ test('a custom dictionary survives reload, accepted words travel with the book, 
     await expect(id('proofing-paper')).toContainText('The word is here');
     await expect(id('btn-edit-review-close')).toBeEnabled();
     await expect(typo).toBeHidden();
-    await id('accepted-words').press('Control+z');
+    await page.keyboard.press('Control+z');
     await expect(typo).toBeVisible();
-    await id('accepted-words').press('Control+y');
+    await page.keyboard.press('Control+y');
     await expect(id('proofing-paper')).toContainText('The word is here');
     await expect(typo).toBeHidden();
     await expect(id('word-selected')).toBeVisible();

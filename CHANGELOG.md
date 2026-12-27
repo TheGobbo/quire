@@ -20,7 +20,8 @@ notes.
   suggestion to preview it. Replace one occurrence, or check the scope and count before
   confirming **Replace all**. Use **Find & Replace** for matches that need a closer look.
   **Allow in book** saves a spelling in the `.quire` file. Replacements and allowances
-  support Undo. **Hide for now** leaves the book unchanged.
+  support Undo. **Hide for now** leaves the book unchanged. Undo brings back the hidden
+  word at the same occurrence.
 - **Library Assets.** Manage fonts, initials, ornaments, page artwork and dictionaries in one
   place. Review Words can use an installed dictionary or download a verified starter pack
   for offline use in US or British English, Brazilian Portuguese, Spanish, French or German.

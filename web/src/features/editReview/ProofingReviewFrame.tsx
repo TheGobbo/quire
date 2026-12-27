@@ -40,6 +40,7 @@ interface FrameProps extends Omit<ProofingReviewBodyProps<ProofingTool>, 'onClos
   scopeNote?: ReactNode;
   aboveRules?: ReactNode;
   dictionary?: { label: string; content: ReactNode };
+  onHistory?: (forward: boolean) => void;
   rules: ReactNode;
   rulesSummary: string;
   primaryAction: ReactNode;
@@ -71,11 +72,10 @@ export function ProofingRescanButton({ tool, refreshing, onRescan }: Pick<FrameP
 function useProofingKeys(
   tool: ProofingTool, slots: ProofingReviewBodyProps<ProofingTool>['slots'],
   setPreview: (show: boolean) => void,
+  onHistory: FrameProps['onHistory'],
 ) {
   const { applying } = slots;
-  const { setProofingTool, undo, redo } = useStudioShallow((s) => ({
-    setProofingTool: s.setProofingTool, undo: s.undo, redo: s.redo,
-  }));
+  const setProofingTool = useStudioSelector((s) => s.setProofingTool);
   const body = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const dialog = body.current?.closest<HTMLElement>('[role="dialog"]');
@@ -85,9 +85,9 @@ function useProofingKeys(
       if (!(e.target instanceof Element) || e.target.closest('[role="dialog"],[role="alertdialog"]') !== dialog) return;
       const key = e.key.toLowerCase();
       // The dialog shell already prevents native undo outside fields. This pass owns book history.
-      if (tool === 'words' && (key === 'z' || key === 'y') && !e.target.closest('input,textarea,[contenteditable]')) {
+      if (onHistory && (key === 'z' || key === 'y') && !e.target.closest('input,textarea,[contenteditable]')) {
         e.preventDefault();
-        if (!applying) void (key === 'y' || e.shiftKey ? redo() : undo());
+        if (!applying) onHistory(key === 'y' || e.shiftKey);
         return;
       }
       if (key !== 'f' || e.defaultPrevented) return;
@@ -103,18 +103,18 @@ function useProofingKeys(
     };
     dialog.addEventListener('keydown', find);
     return () => dialog.removeEventListener('keydown', find);
-  }, [setProofingTool, setPreview, applying, tool, slots.dialog, undo, redo]);
+  }, [setProofingTool, setPreview, applying, tool, slots.dialog, onHistory]);
   return body;
 }
 
 export function ProofingReviewFrame({
   tool, panel, setPanel, slots, refreshing, onRescan, intro, scopeNote, aboveRules,
-  dictionary, rules, rulesSummary,
+  dictionary, rules, rulesSummary, onHistory,
   primaryAction, children, preview, showingPreview, setPreview,
 }: FrameProps) {
   const { t } = useI18n();
   const { compact, header, footer, mobileSwitcher, dialog, applying } = slots;
-  const body = useProofingKeys(tool, slots, setPreview);
+  const body = useProofingKeys(tool, slots, setPreview, onHistory);
   const settings = useRef<HTMLDivElement>(null);
   const panelId = useId();
   const trigger = useRef<HTMLButtonElement | null>(null);

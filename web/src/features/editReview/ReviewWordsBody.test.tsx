@@ -389,7 +389,7 @@ it('keeps review settings across Find and closing and resets them with the next 
   expect(byId('proof-position').textContent).toBe('2 / 2');
   expect(state().editTool).toMatchObject({
     wordDictionaryId: '', wordChecks: { include_source_markers: false },
-    wordSkips: ['source_marker:etext'], wordSelectedKey: 'mixed_digit:l0ve', wordOccurrenceIndex: 1,
+    wordSkips: [{ key: 'source_marker:etext' }], wordSelectedKey: 'mixed_digit:l0ve', wordOccurrenceIndex: 1,
   });
   await click(byId('btn-edit-review-close'));
   const gen = state().projectGen;
@@ -464,7 +464,7 @@ it('keeps unchanged spellings in reading order while previewing a change of case
   expect(current()?.textContent).toBe('L0ve');
 });
 
-it('pages the virtual list and reopens a selection beyond the first group page', async () => {
+it('keeps the selected group and hidden count across rule changes, rescans and reopening a paged list', async () => {
   const words = Array.from({ length: 32 }, (_, i) => 'typo' + i + 'word');
   const { scans, reopen } = await mount(words.join(' '));
   const all = () => [...document.querySelectorAll<HTMLElement>('[data-testid="word-group-mixed_digit"]')];
@@ -481,9 +481,25 @@ it('pages the virtual list and reopens a selection beyond the first group page',
   const row = all().at(-1)!;
   const name = row.querySelector('strong')!.textContent;
   await click(row);
+  await click(byId('btn-edit-open-rules'));
+  await click(document.querySelector<HTMLElement>('[aria-label="Source markers"]')!);
+  await scan();
+  expect(byId('word-selected').textContent).toBe(name);
   await click(byId('btn-edit-review-close'));
   await reopen();
   expect(byId('word-selected').textContent).toBe(name);
+  await click(byId('word-hide'));
+  const count = () => byId('word-list-flagged').textContent;
+  expect(count()).toBe('To review (31)');
+  await click(byId('btn-words-rescan'));
+  await scan();
+  expect(count()).toBe('To review (31)');
+  await fill('word-filter', name);
+  await scan();
+  expect(count()).toBe('To review (0)');
+  await fill('word-filter', '');
+  await scan();
+  expect(count()).toBe('To review (31)');
 });
 
 it('steps across occurrence pages, wraps both ways and jumps from a paper mark', async () => {
@@ -601,6 +617,8 @@ it.each(['l0ve', 'L0ve'])('can change case to %s without counting identical hits
   await click(byId('word-replace-all'));
   await scan();
   expect(byId('word-replace-confirm').textContent).toContain('Replace all 2 occurrences?');
+  const changed = spelling === 'l0ve' ? 'L0ve' : 'l0ve';
+  expect(byId('word-replace-confirm').textContent).toContain(`Replace “${changed}” with “${spelling}”?`);
   expect(byId('word-confirm-all').textContent).toBe('Apply 1 change');
   await click(byId('word-confirm-all'));
   await scan();
@@ -615,6 +633,7 @@ it('checks the entire scope for a case change even when the current page already
   await click(byId('word-replace-menu'));
   await click(byId('word-replace-all'));
   await scan();
+  expect(byId('word-replace-confirm').textContent).toContain('Replace “L0ve” with “l0ve”?');
   expect(byId('word-confirm-all').textContent).toBe('Apply 1 change');
 });
 
@@ -648,7 +667,7 @@ it('reconciles an out-of-band state_version advance on rescan instead of deadloc
   expect(group('mixed_digit')).toBeTruthy();
 });
 
-it('resets wordGroupIndex when changing scope or check toggles', async () => {
+it('falls back to the first group when a change in scope or rules removes the selection', async () => {
   const { state } = await mount('The etext has l0ve and para- graph.');
   await act(async () => { state().patchEditTool({ wordGroupIndex: 120 }); });
   await click(byId('find-scope-current'));
@@ -656,7 +675,9 @@ it('resets wordGroupIndex when changing scope or check toggles', async () => {
   await act(async () => { state().patchEditTool({ wordGroupIndex: 95 }); });
   await click(byId('btn-edit-open-rules'));
   await click(document.querySelector<HTMLElement>('[aria-label="Scanning errors"]')!);
+  await scan();
   expect(state().editTool.wordGroupIndex).toBe(0);
+  expect(byId('word-selected').textContent).toBe('etext');
 });
 
 it('keeps full review scope when previewing a group that touches a shared image caption', async () => {

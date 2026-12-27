@@ -235,6 +235,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
   // Dialogs that have no editable unsaved form draft (instant-apply, confirmation, search, or read-only).
   const NON_DRAFT_DIALOG_ALLOWLIST: Record<string, string> = {
     'features/panels/ReplaceBookConfirmDialog.tsx': 'Close and replace confirmations own no editable fields',
+    'features/editReview/WordReplaceConfirmation.tsx': 'Read-only confirmation. Cancel returns to the unchanged Review Words draft.',
     'components/TopBar.tsx': 'Confirm-shutdown and close-book alert dialogs',
     'features/canvas/DraftRecovery.tsx': 'Read-only drafts survive dismissal. Discard requires a separate confirmation.',
     'features/canvas/TestPrintDialog.tsx': 'Instant-apply calibration/test-print generator dialog',

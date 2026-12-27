@@ -309,6 +309,7 @@
   "words.restoreTip": "Voltar a verificar esta grafia neste livro.",
   "words.hide": "Ocultar por enquanto",
   "words.hideTip": "Ocultar a palavra nesta sessão de revisão sem alterar o livro.",
+  "words.hidden": "“{word}” foi ocultada por enquanto.",
   "words.reset": "Mostrar ocultas ({count})",
   "words.resetTip": "Mostrar todas as palavras ocultas nesta revisão.",
   "words.custom": "Substituir por…",

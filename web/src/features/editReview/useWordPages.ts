@@ -38,7 +38,9 @@ export function useWordGroups(dictionaryId: string | null, reading: boolean, pas
     generation: projectGen,
     execute: async ({ query, previous }: Request) => {
       const offset = previous.length;
-      const limit = Math.max(GROUP_PAGE, store.getState().editTool.wordGroupIndex + 1 - offset);
+      const { wordGroupIndex, wordSkips } = store.getState().editTool;
+      const lastRank = wordSkips.reduce((rank, skip) => Math.max(rank, skip.rank), wordGroupIndex);
+      const limit = Math.max(GROUP_PAGE, lastRank + 1 - offset);
       const page = await query.client.reviewWords({
         ...query.scan, filter: query.filter, offset, limit, defer_group_details: true,
       }, query.dictionaryId);
@@ -63,7 +65,7 @@ export function useWordGroups(dictionaryId: string | null, reading: boolean, pas
   const invalid = !!error || (!!result && result.page.state_version !== version);
   const report = invalid ? undefined : result?.page;
   const { rows, group } = useMemo(() => {
-    const hidden = new Set(skips);
+    const hidden = new Set(skips.map(({ key }) => key));
     let saved: WordReviewGroup | undefined;
     let successor: WordReviewGroup | undefined;
     const rows = !report || !result ? [] : result.items.filter((row, i) => {
@@ -93,9 +95,14 @@ export function useWordGroups(dictionaryId: string | null, reading: boolean, pas
     patch({ wordSelectedKey: key, wordGroupIndex: groupIndex, wordOccurrenceIndex: position });
   }, [applying, key, selected, rank, groupIndex, index, position, patch, store, projectGen, version]);
 
+  // A filter or a different scope can move a hidden word outside the loaded window.
+  // Keep the plain tab label until the count is known, never count an unseen skip twice.
+  const hiddenCount = result ? result.items.length - rows.length : 0;
+  const reviewCount = report && (!report.has_more || hiddenCount === skips.length)
+    ? report.total_groups - hiddenCount : undefined;
   return {
     scan, report, rows, group, position, pending, invalid,
-    reviewCount: report && result ? report.total_groups - (result.items.length - rows.length) : 0,
+    reviewCount,
     loadMore: () => {
       if (!pending && report?.has_more && result) run({ query: result.query, previous: result.items });
     },

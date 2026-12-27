@@ -309,6 +309,7 @@
   "words.restoreTip": "Check this spelling again in this book.",
   "words.hide": "Hide for now",
   "words.hideTip": "Hide this word for this review session without changing the book.",
+  "words.hidden": "Hid “{word}” for now.",
   "words.reset": "Show hidden ({count})",
   "words.resetTip": "Show all words hidden during this review.",
   "words.custom": "Replace with…",

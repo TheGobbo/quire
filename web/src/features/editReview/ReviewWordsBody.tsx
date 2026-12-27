@@ -13,6 +13,7 @@ import { useWordDictionary, WordDictionaryPanel, WordReviewRules } from './WordR
 import { WordReviewRow } from './WordReviewRow';
 import { WordReviewPreview } from './WordReviewPreview';
 import { useAllowedWords } from './useAllowedWords';
+import { useWordHistory } from './useWordHistory';
 import { useWordGroups, wordGroupKey } from './useWordPages';
 import styles from './ReviewWords.module.css';
 
@@ -59,6 +60,7 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
     useWordGroups(dictionary.dictionaryId, dictionary.reading, pass, applying);
   const list = useReviewList(null);
   const allowed = useAllowedWords(wordFilter.trim(), pass);
+  const { history, hide, showHidden } = useWordHistory();
   useRevealHit(list, allowed.view === 'flagged' && group ? rows.indexOf(group) : -1);
 
   const writing = useRef(false);
@@ -90,6 +92,13 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   };
 
   const key = group && wordGroupKey(group);
+  // Disabling or removing a decision button can strand focus on BODY. Keep the next
+  // shortcut inside Proofing without taking focus from a field or nested confirmation.
+  useLayoutEffect(() => {
+    if (!applying && document.activeElement === document.body) {
+      filterButton.current?.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
+    }
+  }, [applying, key]);
   const [custom, setCustom] = useState<{ key: string; value: string; version: number }>();
   const updateFilter = (next: string) => {
     if (maxFilterChars === undefined) return;
@@ -125,10 +134,12 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
       setPreview={list.setPreview}
       refreshing={pending}
       onRescan={() => rescan((n) => n + 1)}
+      onHistory={history}
       primaryAction={null}
       preview={group && key && report && scan && (!compact || list.preview) ? (
         <WordReviewPreview key={key} group={group} index={position} version={report.state_version}
           dictionaryId={dictionary.dictionaryId} scan={scan} slots={slots} list={list} write={write}
+          onHide={() => hide(key, group.word, report.state_version)}
           replacement={custom?.key === key && custom.version === report.state_version ? custom.value : ''}
           setCustom={(value) => setCustom({ key, value, version: report.state_version })} />
       ) : <div className={styles.empty}>{empty}</div>}
@@ -142,7 +153,8 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
             options={[
               {
                 value: 'flagged', testId: 'word-list-flagged',
-                label: report ? t('words.tabFlaggedCount', { count: formatNumber(reviewCount, 0) }) : t('words.tabFlagged'),
+                label: reviewCount === undefined ? t('words.tabFlagged')
+                  : t('words.tabFlaggedCount', { count: formatNumber(reviewCount, 0) }),
                 title: scanSummary,
               },
               {
@@ -178,7 +190,7 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
             )}
             {wordSkips.length > 0 && (
               <QButton size="xs" variant="ghost" title={t('words.resetTip')} testId="word-show-hidden"
-                onClick={() => patch({ wordSkips: [] })}>
+                onClick={showHidden}>
                 {t('words.reset', { count: formatNumber(wordSkips.length, 0) })}
               </QButton>
             )}

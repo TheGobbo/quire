@@ -170,6 +170,8 @@ describe('RibbonFind', () => {
     await toggle('Regular expression');
     await click('ribbon-find-replace');
     await scan();
+    expect(byId('btn-edit-open-rules').textContent).toContain('.*');
+    await click('btn-edit-open-rules');
     expect(byId('find-regex').getAttribute('aria-checked')).toBe('true');
     expect((byId('input-replace-text') as HTMLInputElement).value).toBe('$2-$1');
     expect(search.mock.lastCall![0]).toMatchObject({ regex: true, replace: '$2-$1' });
@@ -184,7 +186,8 @@ describe('RibbonFind', () => {
 
     await click('ribbon-find-replace');
     await scan();
-    expect(byId('proof-position').textContent).toBe('1 / 1');
+    expect(byId('proof-position')).toBeNull();
+    expect(document.querySelectorAll('[data-testid^="edit-occ-check-"]')).toHaveLength(1);
     expect(byId('edit-occ-check-1-0-2')).not.toBeNull();
     act(() => store.getState().patchEditTool({ replaceText: '$0', regex: true }));
     await scan();
@@ -356,6 +359,8 @@ describe('RibbonFind', () => {
     expect((byId('ribbon-find') as HTMLInputElement).value).toBe('cat');
     await click('ribbon-find-replace');
     expect((byId('input-find-text') as HTMLInputElement).value).toBe('cat');
+    expect(byId('btn-edit-open-rules').getAttribute('aria-expanded')).toBe('false');
+    await click('btn-edit-open-rules');
     expect(byId('find-case-sensitive').getAttribute('aria-pressed')).toBe('true');
     expect(byId('find-whole-word').getAttribute('aria-pressed')).toBe('true');
     expect(byId('find-include-titles').getAttribute('aria-pressed')).toBe('false');

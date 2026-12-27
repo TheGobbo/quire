@@ -1,12 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { AcceptedWordsReport, ReplaceReport, ReplaceTextOptions, WordReviewGroup } from '@/client/types';
 import { useI18n } from '@/i18n';
-import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QButton, QDialog, QPendingSpinner, useSingleFlightDryRun } from '@/ui';
+import { useStudioStoreApi } from '@/state/studioStore';
+import { QButton, QPendingSpinner } from '@/ui';
 import { ArrowRight, ChevronDown } from '@/ui/icons';
 import { QMenu } from '@/ui/QMenu';
 import { QSuggestionInput } from '@/ui/QSuggestionInput';
 import { QFieldNote } from '@/ui/options/QOptionsFieldNote';
+import { WordReplaceConfirmation } from './WordReplaceConfirmation';
 import { matchPosition } from './editReviewModel';
 import { ProofingPreview } from './ProofingPreview';
 import type { ProofingReviewBodyProps } from './ProofingReviewFrame';
@@ -24,12 +25,13 @@ interface WordPreviewProps {
   slots: ProofingReviewBodyProps<'words'>['slots'];
   list: ReturnType<typeof useReviewList>;
   write: (action: () => Promise<AcceptedWordsReport | ReplaceReport | null>) => Promise<void>;
+  onHide: () => void;
   replacement: string;
   setCustom: (value: string) => void;
 }
 
 export function WordReviewPreview({
-  group, index, scan, dictionaryId, version, slots, list, write, replacement, setCustom,
+  group, index, scan, dictionaryId, version, slots, list, write, onHide, replacement, setCustom,
 }: WordPreviewProps) {
   const { t, formatNumber } = useI18n();
   const store = useStudioStoreApi();
@@ -94,10 +96,6 @@ export function WordReviewPreview({
       void write(() => store.getState().replaceText({ ...options, only }));
     }
   };
-  const hide = () => {
-    const { patchEditTool, editTool } = store.getState();
-    patchEditTool({ wordSkips: [...editTool.wordSkips, wordGroupKey(group)] });
-  };
   const allLabel = t('words.replaceAll', { count: formatNumber(total, 0) });
   const actions = (
     <div className={styles.actions}>
@@ -136,7 +134,7 @@ export function WordReviewPreview({
               onClick={() => write(() => store.getState().acceptWords([word], version))}>{t('words.accept')}</QButton>
           )}
           <QButton variant="ghost" size="sm" testId="word-hide" title={t('words.hideTip')} tipAbove
-            disabled={applying} onClick={hide}>{t('words.hide')}</QButton>
+            disabled={applying} onClick={onHide}>{t('words.hide')}</QButton>
         </div>
       </div>
       {!direct && (
@@ -155,55 +153,12 @@ export function WordReviewPreview({
         resultView={changing ? { value: view, onChange: setView } : null}
         actionBar={actions} onPick={pickMark} onStep={(delta) => pick(index + delta)} />
       {confirm && (
-        <ReplaceAllConfirmation options={confirm} total={total} onCancel={() => setConfirm(null)}
+        <WordReplaceConfirmation options={confirm} total={total} onCancel={() => setConfirm(null)}
           onApply={() => {
             setConfirm(null);
             void write(() => store.getState().replaceText(confirm));
           }} />
       )}
     </>
-  );
-}
-
-/** A case-insensitive match can already have the requested spelling. Count actual edits in scope. */
-function ReplaceAllConfirmation({ options, total, onCancel, onApply }: {
-  options: ReplaceTextOptions;
-  total: number;
-  onCancel: () => void;
-  onApply: () => void;
-}) {
-  const { t, tp, formatNumber } = useI18n();
-  const { projectGen, scope, bookId, replaceText } = useStudioShallow((s) => ({
-    projectGen: s.projectGen, scope: s.editTool.scope, bookId: s.activeVolumeId, replaceText: s.replaceText,
-  }));
-  const { data, run, error } = useSingleFlightDryRun({
-    generation: projectGen,
-    execute: async (request: ReplaceTextOptions) => ({
-      report: await replaceText({ ...request, dryRun: true, samples: { offset: 0, limit: 0 } }),
-    }),
-  });
-  useEffect(() => { run(options); }, [options, run]);
-  const report = data?.report;
-  const valid = report && report.state_version === options.expectedStateVersion && report.matches === total;
-  const scopeName = scope === 'book' ? t('edit.scopeBook', { id: bookId })
-    : t(scope === 'chapter' ? 'edit.scopeCurrentChapter' : 'edit.scopeManuscript');
-  const count = formatNumber(total, 0);
-  const title = t('words.replaceAllConfirmTitle', { count });
-  return (
-    <QDialog open confirm size="sm" title={title} onOpenChange={(open) => { if (!open) onCancel(); }}
-      testId="word-replace-confirm" footer={<>
-        <QButton dialogDismiss onClick={onCancel} testId="word-cancel-all">{t('common.cancel')}</QButton>
-        <QButton variant="primary" agentConfirm={title} testId="word-confirm-all"
-          disabled={!valid || !report.replacements} onClick={onApply}>
-          {valid ? tp('edit.applyChangesCount', report.replacements) : t('common.apply')}
-        </QButton>
-      </>}>
-      <p className={styles.confirmText}>
-        {t('words.replaceAllConfirmBody', { word: options.find, replacement: options.replace ?? '' })}
-      </p>
-      <p>{t('common.colonPair', { a: t('edit.scope'), b: scopeName })}</p>
-      {error || (data && !valid) ? <QFieldNote className={styles.error} text={t('words.scanError')} />
-        : <QPendingSpinner pending={!data} variant="inline" label={t('common.loading')} />}
-    </QDialog>
   );
 }

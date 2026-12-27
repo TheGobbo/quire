@@ -309,6 +309,7 @@
   "words.restoreTip": "Diese Schreibweise im Buch wieder prüfen.",
   "words.hide": "Vorerst ausblenden",
   "words.hideTip": "Dieses Wort für diese Prüfung ausblenden, ohne das Buch zu ändern.",
+  "words.hidden": "„{word}“ ist vorerst ausgeblendet.",
   "words.reset": "Ausgeblendete zeigen ({count})",
   "words.resetTip": "Alle bei dieser Prüfung ausgeblendeten Wörter zeigen.",
   "words.custom": "Ersetzen durch…",

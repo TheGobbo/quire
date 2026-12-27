@@ -233,7 +233,8 @@ export interface EditToolState {
   wordDictionaryId?: string;
   wordChecks: SegmentScanOptions;
   wordFilter: string;
-  wordSkips: string[];
+  /** Session-only. Remember the cursor for Undo and the rank for paged rescans. */
+  wordSkips: Array<{ key: string; rank: number; occurrence: number; version: number }>;
   wordSelectedKey: string | null;
   /** Restore a selection past Load more, or its successor if a fix removed the group. */
   wordGroupIndex: number;
