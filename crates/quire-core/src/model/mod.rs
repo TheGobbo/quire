@@ -63,7 +63,8 @@ pub use work::{
     LiteraryNode, MAX_TREE_DEPTH, NodeId, NodeKind, OrderedListStyle, PlainInlineSpan,
     PlainSpanKind, ScriptWordCounter, SharedBytes, SourceFormat, TextAlign, Work, WorkMetadata,
     auto_exclusion_reason, collect_plain_inline_spans, count_inline_words, count_script_words,
-    has_visible_text, image_source_caption, is_auto_excluded_boilerplate, is_short_figure_caption,
+    has_visible_text, image_source_caption, inlines_have_visible_content,
+    is_auto_excluded_boilerplate, is_short_figure_caption,
 };
 pub(crate) use work::{format_image_plain_text, is_title_page_title};
 

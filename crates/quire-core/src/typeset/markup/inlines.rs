@@ -88,12 +88,16 @@ enum InlineLeadKind {
     Visible,
 }
 
+fn has_non_collapsible(s: &str) -> bool {
+    s.chars().any(|c| !is_collapsible_ws(c))
+}
+
 fn classify_inlines_lead(inlines: &[Inline]) -> InlineLeadKind {
     let mut saw_ws = false;
     for inline in inlines {
         let kind = match inline {
             Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => {
-                if s.chars().any(|c| !is_collapsible_ws(c)) {
+                if has_non_collapsible(s) {
                     InlineLeadKind::Visible
                 } else if !s.is_empty() {
                     InlineLeadKind::WhitespaceOnly
@@ -102,10 +106,12 @@ fn classify_inlines_lead(inlines: &[Inline]) -> InlineLeadKind {
                 }
             }
             Inline::Ruby { base, annotation } => {
-                if base.is_empty() && annotation.is_empty() {
-                    InlineLeadKind::Empty
-                } else {
+                if has_non_collapsible(base) || has_non_collapsible(annotation) {
                     InlineLeadKind::Visible
+                } else if !base.is_empty() || !annotation.is_empty() {
+                    InlineLeadKind::WhitespaceOnly
+                } else {
+                    InlineLeadKind::Empty
                 }
             }
             Inline::Footnote(_) => InlineLeadKind::Visible,
@@ -396,7 +402,11 @@ fn flatten_code_units<'a>(
                 push_text(s, child_style, ws, out);
             }
             Inline::Ruby { base, annotation } => {
-                if base.is_empty() && annotation.is_empty() {
+                if !has_non_collapsible(base) && !has_non_collapsible(annotation) {
+                    if (!base.is_empty() || !annotation.is_empty()) && *ws == WsState::AfterContent
+                    {
+                        *ws = WsState::PendingSpace;
+                    }
                     continue;
                 }
                 if *ws == WsState::PendingSpace {
@@ -799,15 +809,18 @@ fn split_grapheme_chunks<'a>(stretch: &'a [CodeUnit<'a>], out: &mut Vec<&'a [Cod
     while start < stretch.len() {
         let mut end = (start + CODE_FIT_PIECE).min(stretch.len());
         // Keep short ellipses (`..` / `...`) intact inside one piece while still allowing long
-        // dot leaders (4+ dots) to break cleanly.
+        // dot leaders (4+ dots) to break cleanly in O(1) per boundary.
         if end < stretch.len() && is_dot_cluster(&stretch[end - 1]) && is_dot_cluster(&stretch[end])
         {
             let mut dot_start = end - 1;
-            while dot_start > start && is_dot_cluster(&stretch[dot_start - 1]) {
+            while dot_start > 0 && end - dot_start <= 3 && is_dot_cluster(&stretch[dot_start - 1]) {
                 dot_start -= 1;
             }
             let mut dot_end = end;
-            while dot_end < stretch.len() && is_dot_cluster(&stretch[dot_end]) {
+            while dot_end < stretch.len()
+                && dot_end - dot_start <= 3
+                && is_dot_cluster(&stretch[dot_end])
+            {
                 dot_end += 1;
             }
             if dot_end - dot_start <= 3 {
@@ -926,7 +939,14 @@ fn emit_inlines_with_state(out: &mut String, inlines: &[Inline], state: &mut Inl
                 out.push(']');
             }
             Inline::Ruby { base, annotation } => {
-                if base.is_empty() && annotation.is_empty() {
+                if !has_non_collapsible(base) && !has_non_collapsible(annotation) {
+                    if (!base.is_empty() || !annotation.is_empty())
+                        && state.ws == WsState::AfterContent
+                    {
+                        state.ws = WsState::PendingSpace;
+                        state.reset_run();
+                        state.last_char = None;
+                    }
                     continue;
                 }
                 if state.ws == WsState::PendingSpace {

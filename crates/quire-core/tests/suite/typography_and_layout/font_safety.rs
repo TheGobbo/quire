@@ -2132,3 +2132,191 @@ fn preview_font_attribution_covers_implicit_dividers_added_pages_empty_leaves_an
         "Latin TitlePage preview must not pull in added-page or end-page Thai fonts"
     );
 }
+
+#[test]
+fn preview_font_attribution_matches_embedded_pdf_across_default_shifted_and_clipped_windows() {
+    use quire_core::archive::export_project_archive;
+    use quire_core::model::{
+        AddedPage, AddedPageKind, AddedPagePosition, AssetStore, Block, Inline, LiteraryNode,
+        NodeId, NodeKind, Project, Work, WorkMetadata,
+    };
+    use quire_core::session::QuireSession;
+    use quire_core::typeset::{PreviewFormat, font_bytes_digest};
+
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+    let serif_thai =
+        rename_liberation_family_16(&with_thai_range_cmap(&base, 0x0E01), "Noto Looped Thai");
+    let sans_thai =
+        rename_liberation_family_16(&with_thai_range_cmap(&base, 0x0E02), "CustomThaiSans01");
+    let serif_digest = font_bytes_digest(&serif_thai);
+    let sans_digest = font_bytes_digest(&sans_thai);
+
+    let embedded_fonts = |pdf: &[u8]| -> Vec<String> {
+        let doc = lopdf::Document::load_mem(pdf).unwrap();
+        doc.objects
+            .values()
+            .filter_map(|o| o.as_dict().ok())
+            .filter_map(|d| d.get(b"BaseFont").ok())
+            .filter_map(|n| n.as_name().ok())
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .collect()
+    };
+
+    // Chapter 1: small chapter with 'ก' only, while an enabled AddedPage has 'ข'.
+    // Default selector (`node_id: None, page_kind: None, added_page_id: None`) must attribute AND
+    // embed NotoLoopedThai0 (not CustomThaiSans0 from the added page).
+    let ch1 = LiteraryNode {
+        id: NodeId(1),
+        kind: NodeKind::Chapter,
+        title: "Opening".into(),
+        blocks: vec![Block::paragraph(vec![Inline::Text("ก".into())])],
+        children: Vec::new(),
+    };
+    // Chapter 2: 600 short paragraphs exceeding MAX_PREVIEW_BLOCKS (500) so `page_offset = 4`
+    // slides past block 0 ('ข'). Both attribution and shifted PDF must embed CustomThaiSans0.
+    let mut shifted_blocks = Vec::with_capacity(600);
+    shifted_blocks.push(Block::paragraph(vec![Inline::Text("ข".into())]));
+    for i in 1..600 {
+        shifted_blocks.push(Block::paragraph(vec![Inline::Text(format!(
+            "Paragraph {i} ก repeated prose to advance past opening pages."
+        ))]));
+    }
+    let ch2 = LiteraryNode {
+        id: NodeId(2),
+        kind: NodeKind::Chapter,
+        title: "Shifted".into(),
+        blocks: shifted_blocks,
+        children: Vec::new(),
+    };
+    // Chapter 3: 600 short paragraphs with 'ก' at block 0 and 'ข' in the clipped tail (block 550).
+    // Every embedded non-bundled PDF font on page 0 must be covered by attribution.
+    let mut tail_blocks = Vec::with_capacity(600);
+    for i in 0..600 {
+        let glyph = if i == 550 { "ข" } else { "ก" };
+        tail_blocks.push(Block::paragraph(vec![Inline::Text(format!(
+            "Paragraph {i} {glyph} clipped tail coverage check."
+        ))]));
+    }
+    let ch3 = LiteraryNode {
+        id: NodeId(3),
+        kind: NodeKind::Chapter,
+        title: "Tail".into(),
+        blocks: tail_blocks,
+        children: Vec::new(),
+    };
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Window Attribution".into(),
+            language: Some("en".into()),
+            ..Default::default()
+        },
+        tree: vec![ch1, ch2, ch3],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let mut project = Project::from_work(work);
+    project.volumes[0].layout.added_pages = vec![AddedPage {
+        id: "ded-x".into(),
+        name: "Dedication".into(),
+        kind: AddedPageKind::Dedication,
+        position: AddedPagePosition::AfterTitle,
+        enabled: true,
+        starts_on: Default::default(),
+        heading: None,
+        text: Some("ข".into()),
+        source: None,
+        asset_id: None,
+        framing: Default::default(),
+        list_in_contents: false,
+    }];
+    let archive = export_project_archive(&project).unwrap();
+    let mut session = QuireSession::new();
+    session.add_font_bytes(base);
+    assert!(session.add_user_font_bytes("NotoLoopedThai.ttf", serif_thai) > 0);
+    assert!(session.add_user_font_bytes("CustomThaiSans01.ttf", sans_thai) > 0);
+    session.load_project_archive(&archive).unwrap();
+
+    let has = |refs: &[quire_core::typeset::ActiveFontRef], digest: &str| {
+        refs.iter().any(|r| r.digest == digest)
+    };
+
+    // 1. Default selector preview (`None, None, None`).
+    let default_refs = session.preview_active_font_refs_for(1, None, None, None);
+    let default_pdf = session
+        .preview_chapter_with_selector(1, None, 1, 0, false, PreviewFormat::Pdf, None, None)
+        .expect("default preview compiles")
+        .pdf_bytes
+        .expect("default pdf");
+    let default_fonts = embedded_fonts(&default_pdf);
+    assert!(
+        has(&default_refs, &serif_digest) && !has(&default_refs, &sans_digest),
+        "default selector attribution must pick NotoLoopedThai0, got {default_refs:?}"
+    );
+    assert!(
+        default_fonts.iter().any(|f| f.contains("NotoLoopedThai0"))
+            && !default_fonts.iter().any(|f| f.contains("CustomThaiSans0")),
+        "default selector PDF must embed NotoLoopedThai0, got {default_fonts:?}"
+    );
+
+    // 2. Shifted sliced chapter preview (`page_offset = 4`, block 0 skipped from rendered slice).
+    let shifted_refs = session.preview_active_font_refs_for(1, Some(NodeId(2)), None, None);
+    let shifted_preview = session
+        .preview_chapter_with_selector(
+            1,
+            Some(NodeId(2)),
+            1,
+            4,
+            false,
+            PreviewFormat::Pdf,
+            None,
+            None,
+        )
+        .expect("shifted sliced preview compiles");
+    assert!(
+        shifted_preview.truncated,
+        "chapter 2 must slice at 600 blocks"
+    );
+    let shifted_fonts = embedded_fonts(&shifted_preview.pdf_bytes.expect("shifted pdf"));
+    assert!(
+        has(&shifted_refs, &sans_digest),
+        "shifted chapter attribution must include CustomThaiSans0, got {shifted_refs:?}"
+    );
+    assert!(
+        shifted_fonts.iter().any(|f| f.contains("CustomThaiSans0"))
+            && !shifted_fonts.iter().any(|f| f.contains("NotoLoopedThai0")),
+        "shifted sliced PDF must keep chapter font CustomThaiSans0 (matching attribution), got {shifted_fonts:?}"
+    );
+
+    // 3. Clipped-tail chapter preview (`page_offset = 0`, block 550 clipped).
+    let tail_refs = session.preview_active_font_refs_for(1, Some(NodeId(3)), None, None);
+    let tail_preview = session
+        .preview_chapter_with_selector(
+            1,
+            Some(NodeId(3)),
+            1,
+            0,
+            false,
+            PreviewFormat::Pdf,
+            None,
+            None,
+        )
+        .expect("clipped tail preview compiles");
+    assert!(
+        tail_preview.truncated,
+        "chapter 3 must clip tail at 600 blocks"
+    );
+    let tail_fonts = embedded_fonts(&tail_preview.pdf_bytes.expect("tail pdf"));
+    if tail_fonts.iter().any(|f| f.contains("NotoLoopedThai0")) {
+        assert!(has(&tail_refs, &serif_digest));
+    }
+    if tail_fonts.iter().any(|f| f.contains("CustomThaiSans0")) {
+        assert!(has(&tail_refs, &sans_digest));
+    }
+    assert!(
+        tail_fonts
+            .iter()
+            .any(|f| f.contains("NotoLoopedThai0") || f.contains("CustomThaiSans0")),
+        "clipped-tail PDF must embed a tracked Thai fallback, got {tail_fonts:?}"
+    );
+}

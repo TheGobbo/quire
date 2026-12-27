@@ -338,19 +338,17 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   /**
-   * Runs a compile, preview, or export with the crash-attribution sentinel set for the
-   * non-bundled fonts of `volumeId` plus the dry-run `extraFamilies`, or of one previewed
-   * `chapterId` in that volume. A `wasm_panic` or `wasm_oom` leaves the sentinel for the next
-   * init to settle; any other outcome clears it.
+   * Runs a compile, preview, or export with the crash-attribution sentinel set for the explicit
+   * compile target (`volume` or `preview`). A `wasm_panic` or `wasm_oom` leaves the sentinel for
+   * the next init to settle; any other outcome clears it.
    */
   private async withCompileFontSentinel<T>(
     volumeId: number | null,
-    extraFamilies: string[],
+    target:
+      | { kind: 'volume'; extraFamilies?: string[] }
+      | { kind: 'preview'; chapterId?: number; pageKind?: PreviewPageKind; addedPageId?: string },
     run: (guard: CompileGuard) => Promise<T>,
     commitsEdit = false,
-    chapterId?: number,
-    pageKind?: PreviewPageKind,
-    addedPageId?: string,
   ): Promise<T> {
     const generation = this.ownerGeneration;
     await this.checkLibrary();
@@ -375,15 +373,17 @@ export class WasmWorkerQuireClient implements QuireClient {
     if (this.loadedUserFonts.size === 0 && !this.archiveMayHoldFonts) return finish(await run(guard));
     let refs: ActiveFontRef[] = [];
     try {
-      refs = chapterId === undefined && pageKind === undefined && addedPageId === undefined
-        ? await this.rawCall<ActiveFontRef[]>('activeUserFontRefs', [volumeId, extraFamilies])
+      refs = target.kind === 'volume'
+        ? await this.rawCall<ActiveFontRef[]>('activeUserFontRefs', [volumeId, target.extraFamilies ?? []])
         : await this.rawCall<ActiveFontRef[]>(
             'previewUserFontRefs',
-            addedPageId !== undefined
-              ? [volumeId, chapterId, pageKind, addedPageId]
-              : pageKind !== undefined
-                ? [volumeId, chapterId, pageKind]
-                : [volumeId, chapterId],
+            target.addedPageId !== undefined
+              ? [volumeId, target.chapterId, target.pageKind, target.addedPageId]
+              : target.pageKind !== undefined
+                ? [volumeId, target.chapterId, target.pageKind]
+                : target.chapterId !== undefined
+                  ? [volumeId, target.chapterId]
+                  : [volumeId],
           );
     } catch (err) {
       // A lookup failure leaves the compile unguarded rather than blocking it; a fatal trap
@@ -1465,18 +1465,21 @@ export class WasmWorkerQuireClient implements QuireClient {
     patch: TypographyPatch,
     opts?: { expectedStateVersion?: number },
   ): Promise<TypographyPreviewReport> {
-    return this.withCompileFontSentinel(volumeId, patchFontFamilies(patch), (ownerId) =>
-      this.command(
-        {
-          set_typography: {
-            volume_id: volumeId,
-            patch,
-            dry_run: true,
-            expected_state_version: opts?.expectedStateVersion,
+    return this.withCompileFontSentinel(
+      volumeId,
+      { kind: 'volume', extraFamilies: patchFontFamilies(patch) },
+      (ownerId) =>
+        this.command(
+          {
+            set_typography: {
+              volume_id: volumeId,
+              patch,
+              dry_run: true,
+              expected_state_version: opts?.expectedStateVersion,
+            },
           },
-        },
-        ownerId,
-      ),
+          ownerId,
+        ),
     );
   }
 
@@ -1509,19 +1512,22 @@ export class WasmWorkerQuireClient implements QuireClient {
     dryRun: boolean;
     expectedStateVersion?: number;
   }): Promise<NudgeReport> {
-    return this.withCompileFontSentinel(opts.volumeId, [], (ownerId) =>
-      this.command(
-        {
-          nudge_trailing_pages: {
-            volume_id: opts.volumeId,
-            max_leading_delta_pt: opts.maxLeadingDeltaPt,
-            max_tracking_em: opts.maxTrackingEm,
-            dry_run: opts.dryRun,
-            expected_state_version: opts.expectedStateVersion,
+    return this.withCompileFontSentinel(
+      opts.volumeId,
+      { kind: 'volume' },
+      (ownerId) =>
+        this.command(
+          {
+            nudge_trailing_pages: {
+              volume_id: opts.volumeId,
+              max_leading_delta_pt: opts.maxLeadingDeltaPt,
+              max_tracking_em: opts.maxTrackingEm,
+              dry_run: opts.dryRun,
+              expected_state_version: opts.expectedStateVersion,
+            },
           },
-        },
-        ownerId,
-      ),
+          ownerId,
+        ),
       !opts.dryRun,
     );
   }
@@ -1535,26 +1541,25 @@ export class WasmWorkerQuireClient implements QuireClient {
     pageKind?: PreviewPageKind,
     addedPageId?: string,
   ): Promise<ChapterPreview> {
-    return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
-      this.command(
-        {
-          preview_chapter: {
-            volume_id: volumeId,
-            node_id: nodeId,
-            max_pages: maxPages,
-            page_offset: pageOffset,
-            allow_unassigned: allowUnassigned,
-            format: 'svg',
-            page_kind: pageKind,
-            added_page_id: addedPageId,
+    return this.withCompileFontSentinel(
+      volumeId,
+      { kind: 'preview', chapterId: nodeId, pageKind, addedPageId },
+      (ownerId) =>
+        this.command(
+          {
+            preview_chapter: {
+              volume_id: volumeId,
+              node_id: nodeId,
+              max_pages: maxPages,
+              page_offset: pageOffset,
+              allow_unassigned: allowUnassigned,
+              format: 'svg',
+              page_kind: pageKind,
+              added_page_id: addedPageId,
+            },
           },
-        },
-        ownerId,
-      ),
-      false,
-      nodeId,
-      pageKind,
-      addedPageId,
+          ownerId,
+        ),
     );
   }
 
@@ -1563,7 +1568,7 @@ export class WasmWorkerQuireClient implements QuireClient {
     opts?: { fetchPdf?: boolean },
   ): Promise<{ diagnostics: BookDiagnostics; pdfBytes: Uint8Array | null }> {
     const fetchPdf = opts?.fetchPdf ?? true;
-    return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
+    return this.withCompileFontSentinel(volumeId, { kind: 'volume' }, (ownerId) =>
       this.call('compileBook', [volumeId, fetchPdf], [], ownerId),
     );
   }
@@ -1591,7 +1596,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   imposePdf(volumeId: number, signatureIndex?: number): Promise<ImposedOutput> {
-    return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
+    return this.withCompileFontSentinel(volumeId, { kind: 'volume' }, (ownerId) =>
       this.call('imposePdf', [volumeId, signatureIndex], [], ownerId),
     );
   }
@@ -1601,7 +1606,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   exportAllSignaturesZip(volumeId: number): Promise<PrintExport> {
-    return this.withCompileFontSentinel(volumeId, [], (ownerId) =>
+    return this.withCompileFontSentinel(volumeId, { kind: 'volume' }, (ownerId) =>
       this.call('exportAllSignaturesZip', [volumeId], [], ownerId),
     );
   }
@@ -1612,7 +1617,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   ): Promise<PrintExport> {
     return this.withCompileFontSentinel(
       volumeId,
-      [],
+      opts.nodeId !== undefined ? { kind: 'preview', chapterId: opts.nodeId } : { kind: 'volume' },
       (ownerId) =>
         this.call(
           'exportTestPrintPdf',
@@ -1620,8 +1625,6 @@ export class WasmWorkerQuireClient implements QuireClient {
           [],
           ownerId,
         ),
-      false,
-      opts.nodeId,
     );
   }
 

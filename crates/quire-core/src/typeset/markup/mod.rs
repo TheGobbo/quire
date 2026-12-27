@@ -27,8 +27,9 @@ use crate::model::{
     ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode,
     MM_TO_PT, NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
     PageArtworkFraming, PageDirection, PageNumberPosition, PageNumberStart, PhysicalBook,
-    RunningHeadRecto, TextAlign, TextCase, TextDirection, TocStyle, Work, has_visible_text,
-    is_verse_paragraph, primary_lang_subtag, split_inline_lines, trim_blank_edge_lines, typst_lang,
+    RunningHeadRecto, TextAlign, TextCase, TextDirection, TocStyle, Work,
+    inlines_have_visible_content, is_verse_paragraph, primary_lang_subtag, split_inline_lines,
+    trim_blank_edge_lines, typst_lang,
 };
 
 use super::fonts::FontRegistry;
@@ -444,6 +445,7 @@ pub(crate) fn generate_typst_source_with_options(
         chapter_numbers,
         0,
         &[],
+        None,
     )
 }
 
@@ -474,6 +476,7 @@ pub(crate) fn generate_typst_source_with_preamble_text(
         chapter_numbers,
         0,
         extra_scan_text,
+        None,
     )
 }
 
@@ -491,6 +494,7 @@ pub(crate) fn generate_typst_source_with_page_offset(
     chapter_numbers: &ChapterNumbers,
     slice_page_base: usize,
     extra_scan_text: &[&str],
+    font_scan_source: Option<(&[&LiteraryNode], &BTreeMap<AssetId, ImageSpec>)>,
 ) -> VolumeSource {
     // Determine whether this book spans literary containers (Volume / Part / Book).
     // When containers exist, they print as divider pages at heading level 1..depth,
@@ -532,16 +536,17 @@ pub(crate) fn generate_typst_source_with_page_offset(
     } else {
         HashMap::new()
     };
+    let (font_nodes, font_overrides) = font_scan_source.unwrap_or((nodes, image_overrides));
     let text = super::FontScanText::new(
         work,
         &resolved_titles,
-        image_overrides,
+        font_overrides,
         emit_dividers,
         super::SceneArtwork::Prepared(prepared_assets),
         chapter_numbers,
     )
     .with_extra_text(extra_scan_text);
-    let font_stack = resolve_volume_font_stack(&text, book, nodes, fonts, &[]);
+    let font_stack = resolve_volume_font_stack(&text, book, font_nodes, fonts, &[]);
     let l: &LayoutSpec = &font_stack.printed_layout;
     let mut out = String::with_capacity(64 * 1024);
 
@@ -2325,17 +2330,6 @@ fn emit_chapter(
         out.push_str("]\n");
     }
     after_plate
-}
-
-fn inlines_have_visible_content(inlines: &[Inline]) -> bool {
-    inlines.iter().any(|inl| match inl {
-        Inline::Text(t) | Inline::Superscript(t) | Inline::Subscript(t) => has_visible_text(t),
-        Inline::LineBreak => false,
-        Inline::Emphasis(ch) | Inline::Strong(ch) | Inline::Footnote(ch) => {
-            inlines_have_visible_content(ch)
-        }
-        Inline::Ruby { base, annotation } => has_visible_text(base) || has_visible_text(annotation),
-    })
 }
 
 fn typst_align_keyword(align: TextAlign) -> &'static str {

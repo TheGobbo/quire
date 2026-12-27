@@ -927,55 +927,6 @@ pub(crate) fn visual_char_units(text: &str) -> f64 {
     units
 }
 
-/// Streaming zero-allocation equivalent of `visual_char_units(&inlines_plain_text)` matching
-/// `Inline::plain_text` character-for-character (`Inline::Footnote` adds `" ["` + children + `"]"`,
-/// `Inline::LineBreak` emits `' '` = 1.0 unit, and `Inline::Ruby` emits `base`).
-fn inlines_visual_char_units(inlines: &[Inline]) -> f64 {
-    let mut units = 0.0f64;
-    for inline in inlines {
-        match inline {
-            Inline::Text(t) | Inline::Superscript(t) | Inline::Subscript(t) => {
-                units += visual_char_units(t);
-            }
-            Inline::Ruby { base, .. } => {
-                units += visual_char_units(base);
-            }
-            Inline::Emphasis(ch) | Inline::Strong(ch) => {
-                units += inlines_visual_char_units(ch);
-            }
-            Inline::Footnote(ch) => {
-                units += 3.0 + inlines_visual_char_units(ch);
-            }
-            Inline::LineBreak => {
-                units += 1.0;
-            }
-        }
-    }
-    units
-}
-
-fn block_plain_visual_char_units(block: &Block) -> f64 {
-    match block {
-        Block::Paragraph { content, .. }
-        | Block::Heading { content, .. }
-        | Block::Preformatted { content, .. } => inlines_visual_char_units(content),
-        Block::SceneBreak => 5.0,
-        Block::BlockQuote(children) => {
-            let mut units = 0.0f64;
-            for (idx, child) in children.iter().enumerate() {
-                if idx > 0 {
-                    units += 1.0;
-                }
-                units += block_plain_visual_char_units(child);
-            }
-            units
-        }
-        Block::List { .. } | Block::Table { .. } | Block::Image { .. } => {
-            visual_char_units(&block.plain_text())
-        }
-    }
-}
-
 fn is_wide_cjk_char(ch: char) -> bool {
     matches!(
         ch as u32,
@@ -1084,14 +1035,35 @@ impl BodyMetrics {
         }
     }
 
+    fn table_lines(headers: &[Vec<Inline>], rows: &[Vec<Vec<Inline>>]) -> f64 {
+        let (row_count, max_cols) = table_rendered_dims(headers, rows);
+        if row_count == 0 {
+            return 0.0;
+        }
+        // Narrow columns in wide tables wrap each cell across more lines and incur
+        // disproportionate Typst table layout cost.
+        let col_factor = if max_cols > 6 {
+            1.0 + (max_cols - 6) as f64 * 0.25
+        } else {
+            1.0
+        };
+        (row_count as f64 * 1.4 * col_factor).max(2.0)
+    }
+
     fn blockquote_child_lines(&self, block: &Block, cpl: f64) -> f64 {
         match block {
             Block::Paragraph {
                 content: inlines, ..
+            } => {
+                if !crate::model::inlines_have_visible_content(inlines) {
+                    return 0.0;
+                }
+                inlines_wrapped_lines(inlines, cpl, 0.0)
             }
-            | Block::Heading {
+            Block::Heading {
                 content: inlines, ..
             } => inlines_wrapped_lines(inlines, cpl, 0.0),
+            Block::SceneBreak => 2.0,
             Block::Preformatted { content, .. } => self.preformatted_lines(content),
             Block::BlockQuote(nested) => {
                 let inner_cpl = (cpl * 0.85).max(1.0);
@@ -1107,7 +1079,8 @@ impl BodyMetrics {
                     .map(|item| inlines_wrapped_lines(item, l_cpl, 0.0))
                     .sum()
             }
-            _ => (block_plain_visual_char_units(block) / cpl).ceil().max(1.0),
+            Block::Table { headers, rows } => Self::table_lines(headers, rows),
+            Block::Image { .. } => self.lines_per_page * 0.45,
         }
     }
 
@@ -1115,7 +1088,12 @@ impl BodyMetrics {
         match block {
             Block::Paragraph {
                 content: inlines, ..
-            } => inlines_wrapped_lines(inlines, self.chars_per_line, 3.0),
+            } => {
+                if !crate::model::inlines_have_visible_content(inlines) {
+                    return 0.0;
+                }
+                inlines_wrapped_lines(inlines, self.chars_per_line, 3.0)
+            }
             Block::Heading { .. } => 3.0,
             Block::SceneBreak => 2.0,
             Block::BlockQuote(inner) => {
@@ -1133,20 +1111,7 @@ impl BodyMetrics {
                     .map(|item| inlines_wrapped_lines(item, l_cpl, 0.0))
                     .sum()
             }
-            Block::Table { headers, rows } => {
-                let (row_count, max_cols) = table_rendered_dims(headers, rows);
-                if row_count == 0 {
-                    return 0.0;
-                }
-                // Narrow columns in wide tables wrap each cell across more lines and incur
-                // disproportionate Typst table layout cost.
-                let col_factor = if max_cols > 6 {
-                    1.0 + (max_cols - 6) as f64 * 0.25
-                } else {
-                    1.0
-                };
-                (row_count as f64 * 1.4 * col_factor).max(2.0)
-            }
+            Block::Table { headers, rows } => Self::table_lines(headers, rows),
             Block::Image { .. } => self.lines_per_page * 0.45,
         }
     }
@@ -3379,7 +3344,6 @@ pub fn estimate_spine_thickness_mm(padded_pages: usize, paper_caliper_mm: f64) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{AssetId, OrderedListStyle};
 
     #[test]
     fn a_volume_opens_the_outer_two_containers_of_its_nodes_once_and_only_where_they_begin() {
@@ -3421,65 +3385,6 @@ mod tests {
         assert_eq!(headings(0..2), (false, false));
         assert_eq!(headings(0..3), (true, true));
         assert_eq!(headings(2..3), (true, false));
-    }
-
-    #[test]
-    fn streaming_visual_char_units_matches_plain_text_for_all_inline_and_block_variants() {
-        let rich_inlines = vec![
-            Inline::Text("Hello 世界 ".into()),
-            Inline::Emphasis(vec![Inline::Text("italic".into())]),
-            Inline::Strong(vec![
-                Inline::Superscript("2".into()),
-                Inline::Subscript("x".into()),
-            ]),
-            Inline::Ruby {
-                base: "漢字".into(),
-                annotation: "かんじ".into(),
-            },
-            Inline::Footnote(vec![Inline::Text("note 註".into())]),
-            Inline::LineBreak,
-            Inline::Text("end".into()),
-        ];
-        let mut plain = String::new();
-        for i in &rich_inlines {
-            i.plain_text(&mut plain);
-        }
-        assert!(
-            (inlines_visual_char_units(&rich_inlines) - visual_char_units(&plain)).abs() < 1e-9
-        );
-
-        let blocks = vec![
-            Block::paragraph(rich_inlines.clone()),
-            Block::heading(2, rich_inlines.clone()),
-            Block::SceneBreak,
-            Block::BlockQuote(vec![
-                Block::paragraph(rich_inlines.clone()),
-                Block::SceneBreak,
-                Block::List {
-                    ordered: true,
-                    start: Some(3),
-                    list_style: Some(OrderedListStyle::Decimal),
-                    items: vec![rich_inlines.clone(), vec![Inline::Text("second".into())]],
-                },
-            ]),
-            Block::Table {
-                headers: vec![vec![Inline::Text("H1".into())]],
-                rows: vec![vec![vec![Inline::Text("C1".into())]]],
-            },
-            Block::Image {
-                asset_id: AssetId("fig1.png".into()),
-                alt: "Alt text".into(),
-                caption: Some("Caption text".into()),
-            },
-        ];
-        for b in &blocks {
-            let expected = visual_char_units(&b.plain_text());
-            let actual = block_plain_visual_char_units(b);
-            assert!(
-                (actual - expected).abs() < 1e-9,
-                "mismatch for {b:?}: {actual} vs {expected}"
-            );
-        }
     }
 
     #[test]

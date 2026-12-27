@@ -1340,6 +1340,9 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
             chapter_numbers,
             approx_page_base,
             &[],
+            // Always resolve the fallback font stack from the full chapter so sliced/shifted
+            // preview windows render with the same typography and DA-11 attribution as page 1.
+            Some((&[node], image_overrides)),
         );
         let world = QuireWorld::new_with_bytes(library, source.markup, fonts, virtual_files);
         let warned = typst::compile::<PagedDocument>(&world);
@@ -5532,22 +5535,34 @@ mod tests {
                     },
                     Inline::Superscript(String::new()),
                     Inline::Subscript(String::new()),
-                    Inline::Text("Alpha beta gamma".into()),
+                    Inline::Text("Alpha ".into()),
+                    Inline::Superscript(" ".into()),
+                    Inline::Subscript(" ".into()),
+                    Inline::Ruby {
+                        base: " ".into(),
+                        annotation: " ".into(),
+                    },
+                    Inline::Text(" beta gamma".into()),
                 ]),
                 Block::paragraph(vec![
                     Inline::Text("Hello ".into()),
                     Inline::Emphasis(vec![Inline::Ruby {
-                        base: String::new(),
-                        annotation: String::new(),
+                        base: " ".into(),
+                        annotation: " ".into(),
                     }]),
                 ]),
                 Block::Preformatted {
                     content: vec![
                         Inline::Text("code ".into()),
                         Inline::Ruby {
-                            base: String::new(),
-                            annotation: String::new(),
+                            base: " ".into(),
+                            annotation: " ".into(),
                         },
+                        Inline::Text(format!(
+                            "aaaaaa...{} {}",
+                            "b".repeat(80),
+                            ".".repeat(32_768)
+                        )),
                     ],
                     language: None,
                 },
@@ -5601,21 +5616,72 @@ mod tests {
         );
         assert!(
             src.markup.contains("((\"Alpha\", [#\"Alpha\";], false, []), (\"beta\", [#\"beta\";], true, []), (\"gamma\","),
-            "empty leading Ruby/Sup/Sub must not insert a phantom token before Alpha and beta:\n{}",
+            "empty/whitespace Ruby/Sup/Sub must not insert a phantom token before Alpha and beta:\n{}",
             src.markup
         );
+        // Short 3-dot ellipsis straddling an 8-cluster boundary stays intact while a 32,768-dot
+        // leader breaks cleanly into 8-dot pieces in linear time.
+        assert!(
+            src.markup.contains("\"aaaaaa...\""),
+            "short 3-dot ellipsis must stay intact inside code fitting"
+        );
 
-        // 2. Completely empty tables charge 0 estimated body lines, so 150 empty tables never
-        //    exhaust an interactive preview's soft line budget before real prose.
+        // Whitespace-only leading Superscript/Subscript/Ruby must not suppress chapter drop caps.
+        let ws_open = LiteraryNode {
+            id: NodeId(2),
+            kind: NodeKind::Chapter,
+            title: "Two".into(),
+            blocks: vec![Block::paragraph(vec![
+                Inline::Superscript(" ".into()),
+                Inline::Ruby {
+                    base: " ".into(),
+                    annotation: " ".into(),
+                },
+                Inline::Text("Alpha".into()),
+            ])],
+            children: Vec::new(),
+        };
+        assert!(!crate::model::inlines_have_visible_content(&[
+            Inline::Ruby {
+                base: " ".into(),
+                annotation: " ".into(),
+            }
+        ]));
+        assert_eq!(
+            crate::typeset::chapter_opening_letter(&ws_open).as_deref(),
+            Some("A")
+        );
+
+        // 2. Completely empty tables (top-level or nested inside blockquotes) and empty-Ruby
+        //    paragraphs charge 0 estimated body lines, so 150 invisible blocks never exhaust an
+        //    interactive preview's soft line budget before real prose.
         let empty_tbl = Block::Table {
             headers: Vec::new(),
             rows: Vec::new(),
         };
+        let empty_quoted_tbl = Block::BlockQuote(vec![empty_tbl.clone()]);
+        let empty_ruby_para = Block::paragraph(vec![Inline::Ruby {
+            base: String::new(),
+            annotation: String::new(),
+        }]);
         assert_eq!(
             crate::structure::estimate_block_lines(&empty_tbl, &book.layout),
             0.0
         );
-        let mut table_blocks = vec![empty_tbl; 150];
+        assert_eq!(
+            crate::structure::estimate_block_lines(&empty_quoted_tbl, &book.layout),
+            0.0
+        );
+        assert_eq!(
+            crate::structure::estimate_block_lines(&empty_ruby_para, &book.layout),
+            0.0
+        );
+        let mut table_blocks = Vec::with_capacity(515);
+        for _ in 0..50 {
+            table_blocks.push(empty_tbl.clone());
+            table_blocks.push(empty_quoted_tbl.clone());
+            table_blocks.push(empty_ruby_para.clone());
+        }
         table_blocks.push(Block::paragraph(vec![Inline::Text(
             "VISIBLE_AFTER_EMPTY_TABLES".into(),
         )]));

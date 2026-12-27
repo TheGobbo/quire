@@ -1606,17 +1606,27 @@ describe('WasmWorkerQuireClient font quarantine', () => {
       const last = sent.filter((m) => m.method === 'activeUserFontRefs').at(-1);
       expect(last?.args).toEqual([3, []]);
 
+      const activeBeforeDefaultPreview = sent.filter((m) => m.method === 'activeUserFontRefs').length;
+      await client.previewChapterSvg(3);
+      expect(sent.filter((m) => m.method === 'activeUserFontRefs')).toHaveLength(activeBeforeDefaultPreview);
+      expect(sent.filter((m) => m.method === 'previewUserFontRefs').map((m) => m.args)).toEqual([[3]]);
+
       await client.previewChapterSvg(3, 42);
-      expect(sent.filter((m) => m.method === 'previewUserFontRefs').map((m) => m.args)).toEqual([[3, 42]]);
+      expect(sent.filter((m) => m.method === 'previewUserFontRefs').map((m) => m.args)).toEqual([
+        [3],
+        [3, 42],
+      ]);
 
       await client.previewChapterSvg(3, 42, 1, 0, true, 'divider_page');
       expect(sent.filter((m) => m.method === 'previewUserFontRefs').map((m) => m.args)).toEqual([
+        [3],
         [3, 42],
         [3, 42, 'divider_page'],
       ]);
 
       await client.previewChapterSvg(3, undefined, 1, 0, true, 'added_page', 'dedication');
       expect(sent.filter((m) => m.method === 'previewUserFontRefs').map((m) => m.args)).toEqual([
+        [3],
         [3, 42],
         [3, 42, 'divider_page'],
         [3, undefined, 'added_page', 'dedication'],
@@ -1624,6 +1634,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
 
       await client.exportTestPrintPdf(3, { nodeId: 42, page: 1, imposedSheet: false });
       expect(sent.filter((m) => m.method === 'previewUserFontRefs').map((m) => m.args)).toEqual([
+        [3],
         [3, 42],
         [3, 42, 'divider_page'],
         [3, undefined, 'added_page', 'dedication'],
@@ -1960,7 +1971,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
           });
           return;
         }
-        if (data.method === 'activeUserFontRefs') {
+        if (data.method === 'activeUserFontRefs' || data.method === 'previewUserFontRefs') {
           refCall += 1;
           this.reply(data.id, refCall === 1 ? [CRASHY] : [OTHER]);
           return;
@@ -2041,7 +2052,7 @@ describe('WasmWorkerQuireClient font quarantine', () => {
           });
           return;
         }
-        if (data.method === 'activeUserFontRefs') {
+        if (data.method === 'activeUserFontRefs' || data.method === 'previewUserFontRefs') {
           this.reply(data.id, [CRASHY]);
           return;
         }

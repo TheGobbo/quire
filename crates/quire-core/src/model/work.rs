@@ -2075,6 +2075,19 @@ pub fn has_visible_text(s: &str) -> bool {
     })
 }
 
+/// Whether `inlines` emits visible paragraph content. Shared between pagination estimation and
+/// Typst paragraph emission so empty/whitespace-only paragraphs are skipped identically in both.
+pub fn inlines_have_visible_content(inlines: &[Inline]) -> bool {
+    inlines.iter().any(|inl| match inl {
+        Inline::Text(t) | Inline::Superscript(t) | Inline::Subscript(t) => has_visible_text(t),
+        Inline::LineBreak => false,
+        Inline::Emphasis(ch) | Inline::Strong(ch) | Inline::Footnote(ch) => {
+            inlines_have_visible_content(ch)
+        }
+        Inline::Ruby { base, annotation } => has_visible_text(base) || has_visible_text(annotation),
+    })
+}
+
 /// Returns the source caption of the image block at `blocks[idx]`: its own non-blank `caption`,
 /// else a following paragraph that `is_short_figure_caption` accepts. `None` for any other block.
 pub fn image_source_caption(blocks: &[Block], idx: usize) -> Option<Caption<'_>> {

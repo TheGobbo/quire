@@ -53,8 +53,26 @@ fn first_initial(inlines: &[Inline]) -> Option<char> {
                     *pending = Some(letter);
                 }
                 Inline::Emphasis(children) | Inline::Strong(children) => visit(children, pending)?,
-                Inline::Superscript(s) | Inline::Subscript(s) if s.is_empty() => continue,
-                Inline::Ruby { base, annotation } if base.is_empty() && annotation.is_empty() => {
+                Inline::Superscript(s) | Inline::Subscript(s)
+                    if !s.chars().any(|c| !is_collapsible_ws(c)) =>
+                {
+                    if let Some(letter) = *pending
+                        && let Some(next) = s.chars().next()
+                    {
+                        return Break((!continues_grapheme(letter, next)).then_some(letter));
+                    }
+                    continue;
+                }
+                Inline::Ruby { base, annotation }
+                    if !base.chars().any(|c| !is_collapsible_ws(c))
+                        && !annotation.chars().any(|c| !is_collapsible_ws(c)) =>
+                {
+                    if let Some(letter) = *pending
+                        && let Some(next) =
+                            base.chars().next().or_else(|| annotation.chars().next())
+                    {
+                        return Break((!continues_grapheme(letter, next)).then_some(letter));
+                    }
                     continue;
                 }
                 Inline::Superscript(_)
@@ -627,7 +645,10 @@ fn extract_tokens(
                     st.push_styled_seg(&seg, em, strong);
                 }
                 Inline::Superscript(s) => {
-                    if s.is_empty() {
+                    if !s.chars().any(|c| !is_collapsible_ws(c)) {
+                        if !s.is_empty() && st.has_cur() {
+                            st.flush(true);
+                        }
                         continue;
                     }
                     st.cur_plain.push_str(s);
@@ -638,7 +659,10 @@ fn extract_tokens(
                     st.last_was_cjk_open = false;
                 }
                 Inline::Subscript(s) => {
-                    if s.is_empty() {
+                    if !s.chars().any(|c| !is_collapsible_ws(c)) {
+                        if !s.is_empty() && st.has_cur() {
+                            st.flush(true);
+                        }
                         continue;
                     }
                     st.cur_plain.push_str(s);
@@ -649,7 +673,12 @@ fn extract_tokens(
                     st.last_was_cjk_open = false;
                 }
                 Inline::Ruby { base, annotation } => {
-                    if base.is_empty() && annotation.is_empty() {
+                    if !base.chars().any(|c| !is_collapsible_ws(c))
+                        && !annotation.chars().any(|c| !is_collapsible_ws(c))
+                    {
+                        if (!base.is_empty() || !annotation.is_empty()) && st.has_cur() {
+                            st.flush(true);
+                        }
                         continue;
                     }
                     if st.has_cur() && !st.last_was_cjk_open {
