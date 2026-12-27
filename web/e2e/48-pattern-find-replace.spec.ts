@@ -1,4 +1,5 @@
-import { dismissVisibleNotices, openStudio, openTab, settleAnimations } from './helpers';
+import { openStudio, settleAnimations } from './helpers';
+import { openImportedManuscript } from './proofing';
 import { expect, type Locator, type Page, test } from './test';
 
 const DESKTOP = { width: 1366, height: 768 };
@@ -20,9 +21,7 @@ async function openBook(page: Page, viewport = DESKTOP, manuscript = MANUSCRIPT)
   await page.getByTestId('input-import-file').setInputFiles({
     name: 'bindery.md', mimeType: 'text/markdown', buffer: Buffer.from(manuscript),
   });
-  await expect(page.getByTestId('project-title')).toHaveText('bindery');
-  await dismissVisibleNotices(page);
-  await openTab(page, 'manuscript');
+  await openImportedManuscript(page, 'bindery');
 }
 
 /** Ticks Regular expression in Ribbon Find and closes its options again. */

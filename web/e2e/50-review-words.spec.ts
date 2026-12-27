@@ -1,11 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { buildSamplePdf, buildZip } from './fixtures';
 import {
-  chooseExport, dismissVisibleNotices, expectBackLayerReleased, importPdfFromWelcome,
+  chooseExport, expectBackLayerReleased, importPdfFromWelcome,
   openStudio, openTab, readDownloadBuffer,
 } from './helpers';
 import { SUPPORTED_LOCALES } from '../src/i18n/registry';
-import { inspect, setProofingPreferences, viewports } from './proofing';
+import { inspect, openImportedManuscript, setProofingPreferences, viewports } from './proofing';
 import { expect, type Page, test } from './test';
 
 const manuscript = '# Proofs\n\nThe etext has l0ve and a para- graph. A wrod and a Quireling.\n\nThe wrod is here. More l0ve in the e\u00adtext.';
@@ -34,9 +34,7 @@ async function openWords(page: Page, viewport = viewports[0], source = manuscrip
   await page.getByTestId('input-import-file').setInputFiles({
     name: 'review.md', mimeType: 'text/markdown', buffer: Buffer.from(source),
   });
-  await expect(page.getByTestId('project-title')).toHaveText('review');
-  await dismissVisibleNotices(page);
-  await openTab(page, 'manuscript');
+  await openImportedManuscript(page, 'review');
   expect(requests).toEqual([]);
   await page.getByTestId('ribbon-review-words').click();
   await expect(page.getByTestId('word-group-mixed_digit')).toContainText('l0ve');
@@ -224,8 +222,7 @@ test('cancelling a bulk change on another occurrence page preserves the draft an
     name: 'repeated.md', mimeType: 'text/markdown',
     buffer: Buffer.from('# Proofs\n\n' + Array(185).fill('l0ve').join(' ')),
   });
-  await expect(id('project-title')).toHaveText('repeated');
-  await openTab(page, 'manuscript');
+  await openImportedManuscript(page, 'repeated');
   await id('ribbon-review-words').click();
   await id('proof-prev').click();
   await expect(id('proof-position')).toHaveText('185 / 185');
@@ -326,9 +323,7 @@ test('Review Words replaces only the reviewed hits when the editor sees more mat
   await id('input-import-file').setInputFiles({
     name: 'scope.md', mimeType: 'text/markdown', buffer: Buffer.from('# Proofs\n\n' + source + '\n\nOther l0ve.'),
   });
-  await expect(id('project-title')).toHaveText('scope');
-  await dismissVisibleNotices(page);
-  await openTab(page, 'manuscript');
+  await openImportedManuscript(page, 'scope');
   await id('ribbon-review-words').click();
   const group = id('word-group-source_marker');
   await group.click();
@@ -462,9 +457,7 @@ test('a custom dictionary survives reload, accepted words travel with the book, 
     await page.reload();
     await id('welcome-dropzone').waitFor();
     await id('input-import-file').setInputFiles({ name: 'review.quire', mimeType: 'application/zip', buffer });
-    await expect(id('project-title')).toHaveText('review');
-    await dismissVisibleNotices(page);
-    await openTab(page, 'manuscript');
+    await openImportedManuscript(page, 'review');
     await id('ribbon-review-words').click();
     await chooseDictionary();
     await expect(unknown('wrod')).toBeVisible();

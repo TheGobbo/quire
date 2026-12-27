@@ -1,6 +1,6 @@
 import { SUPPORTED_LOCALES } from '../src/i18n/registry';
-import { dismissVisibleNotices, openStudio, openTab } from './helpers';
-import { inspect, setProofingPreferences, viewports } from './proofing';
+import { openStudio } from './helpers';
+import { inspect, openImportedManuscript, setProofingPreferences, viewports } from './proofing';
 import { expect, test } from './test';
 
 const manuscript = '# The railway\n\nI waited... by the bridge. "Mind the gap," she said.\n\nChapter Two\n\nThe train arrived... at the station.';
@@ -14,9 +14,7 @@ for (const { code: locale } of SUPPORTED_LOCALES) {
       await id('input-import-file').setInputFiles({
         name: 'railway.md', mimeType: 'text/markdown', buffer: Buffer.from(manuscript),
       });
-      await expect(id('project-title')).toHaveText('railway');
-      await dismissVisibleNotices(page);
-      await openTab(page, 'manuscript');
+      await openImportedManuscript(page, 'railway');
       await id('ribbon-find-replace').click();
       await id('input-find-text').fill('the');
       await id('input-replace-text').fill('one');

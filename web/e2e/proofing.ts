@@ -1,4 +1,4 @@
-import { settleAnimations } from './helpers';
+import { dismissVisibleNotices, openTab, settleAnimations } from './helpers';
 import { expect, type Page } from './test';
 
 export const viewports = [
@@ -11,6 +11,14 @@ export async function setProofingPreferences(page: Page, theme: string, locale: 
     localStorage.setItem('quire.theme', theme);
     localStorage.setItem('quire.locale', locale);
   }, { theme, locale });
+}
+
+export async function openImportedManuscript(page: Page, title: string) {
+  await expect(page.getByTestId('project-title')).toHaveText(title);
+  // The title appears before import finishes. A late success notice can cover the phone preview.
+  await expect(page.getByTestId('toast-ok').filter({ hasText: title })).toBeVisible();
+  await dismissVisibleNotices(page);
+  await openTab(page, 'manuscript');
 }
 
 export async function inspect(page: Page, name: string) {
