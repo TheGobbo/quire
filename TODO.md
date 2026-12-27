@@ -16,6 +16,10 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## After release
 
+- **3,000-chapter performance.** Run `make bench` on the baseline machine at `2026.12.24`.
+  Profile the time to the first spread in Browser WASM, the time to the first imposed sheet in
+  both runtimes, and peak core memory during structure inspection, editing, previews and project
+  open. All nine exceed the December 16 baseline on that release. Keep the baseline for comparison.
 - **Library font pushing a saved `.quire` over budget.** Save a book near the archive limit (256 MiB
   browser, ~2 GiB native), install a large library font in the family it uses, then reopen the `.quire`.
   Admission refuses it with the generic archive-too-large message; decide whether to name the library font
