@@ -15,7 +15,8 @@ use crate::policy::{
     MAX_ACCEPTED_WORD_BYTES, MAX_DICTIONARY_AFF_BYTES, MAX_DICTIONARY_ARCHIVE_BYTES,
     MAX_DICTIONARY_ARCHIVE_ENTRIES, MAX_DICTIONARY_DIC_BYTES, MAX_DICTIONARY_EXPANDED_FLAGS,
     MAX_DICTIONARY_LICENSE_BYTES, MAX_DICTIONARY_META_BYTES, MAX_DICTIONARY_NAME_BYTES,
-    MAX_DICTIONARY_SOURCE_BYTES, MAX_DICTIONARY_WHITESPACE_SCAN_BYTES, MAX_WORD_REVIEW_TOKEN_BYTES,
+    MAX_DICTIONARY_SOURCE_BYTES, MAX_DICTIONARY_WHITESPACE_SCAN_BYTES, MAX_WORD_FILTER_CHARS,
+    MAX_WORD_REVIEW_TOKEN_BYTES,
 };
 use crate::sha256::{Sha256Hasher, format_sha256_hex};
 
@@ -123,6 +124,21 @@ pub fn validate_dictionary_id(raw: &str) -> Result<String, SessionError> {
     // Canonicalize to ASCII lowercase so case-insensitive filesystems (Windows/macOS),
     // case-sensitive filesystems (Linux), and IndexedDB all share one storage identity.
     Ok(trimmed.to_ascii_lowercase())
+}
+
+/// Validates that a Review Words or Allowed-words filter query fits within
+/// `MAX_WORD_FILTER_CHARS` Unicode scalar values so Native HTTP and Browser WASM agree on every
+/// query length.
+pub fn validate_word_filter(filter: Option<&str>) -> Result<(), SessionError> {
+    if let Some(raw) = filter {
+        let chars = raw.chars().count();
+        if chars > MAX_WORD_FILTER_CHARS {
+            return Err(SessionError::InvalidInput(format!(
+                "word filter exceeds maximum length of {MAX_WORD_FILTER_CHARS} characters (got {chars})"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Computes the canonical, idempotent, order-independent lookup key for a reviewed word or

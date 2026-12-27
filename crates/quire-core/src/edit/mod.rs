@@ -1138,23 +1138,24 @@ pub fn delete_blocks(
         ));
     }
     let len = node.blocks.len();
-    let mut unique: Vec<usize> = Vec::with_capacity(block_indices.len());
+    let mut to_remove = std::collections::HashSet::with_capacity(block_indices.len());
     for &idx in block_indices {
         if idx >= len {
             return Err(format!(
                 "block index {idx} out of bounds (total blocks: {len})"
             ));
         }
-        if unique.contains(&idx) {
+        if !to_remove.insert(idx) {
             return Err(format!("duplicate block index {idx} in block_indices"));
         }
-        unique.push(idx);
     }
-    unique.sort_unstable_by(|a, b| b.cmp(a));
-    for idx in &unique {
-        node.blocks.remove(*idx);
-    }
-    Ok(unique.len())
+    let mut current = 0usize;
+    node.blocks.retain(|_| {
+        let keep = !to_remove.contains(&current);
+        current += 1;
+        keep
+    });
+    Ok(to_remove.len())
 }
 
 /// Inspects nodes and surfaces suspected boilerplate (Project Gutenberg legal text,

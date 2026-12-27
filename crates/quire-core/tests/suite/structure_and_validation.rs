@@ -1303,7 +1303,7 @@ fn block_writes_reject_shifted_indices_without_changing_the_manuscript_or_histor
             block_indices: vec![0, 2],
             expected_state_version: reread.state_version,
         })),
-        Ok(CoreOutput::BlocksDeleted { deleted: 2 })
+        Ok(CoreOutput::BlocksDeleted { deleted: 2, .. })
     ));
     let remaining = read(&session);
     assert_eq!(remaining.total_blocks, 1);
@@ -10184,4 +10184,170 @@ fn page_number_start_node_lifecycle_reset_and_preset_scrubbing() {
     assert_eq!(applied.page_number_size_pt, 10.5);
     assert_eq!(applied.page_number_start, PageNumberStart::FirstChapter);
     assert_eq!(applied.page_number_first, 101);
+
+    // Deleting the last introductory block of an anchored Part emits an observable
+    // PageNumberAnchorRemoved warning, and ungrouping an anchored container does the same.
+    let mut part_warn_work = make_flat_work(1, 5);
+    part_warn_work.tree = vec![
+        LiteraryNode {
+            id: NodeId(1),
+            title: "Prologue".into(),
+            kind: NodeKind::Chapter,
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "Prologue prose.".into(),
+            )])],
+            children: Vec::new(),
+        },
+        LiteraryNode {
+            id: NodeId(2),
+            title: "Part II".into(),
+            kind: NodeKind::Part,
+            blocks: vec![Block::paragraph(vec![Inline::Text("Intro prose.".into())])],
+            children: vec![LiteraryNode {
+                id: NodeId(3),
+                title: "Chapter 2".into(),
+                kind: NodeKind::Chapter,
+                blocks: vec![Block::paragraph(vec![Inline::Text("Body prose.".into())])],
+                children: Vec::new(),
+            }],
+        },
+    ];
+    let mut warn_sess = common::make_session(part_warn_work.clone(), false).unwrap();
+    warn_sess
+        .set_typography(
+            1,
+            TypographyPatch {
+                page_number_start: Some(PageNumberStart::Chapter { node_id: NodeId(2) }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let del_out = warn_sess
+        .execute(CoreCommand::EditText(
+            quire_core::command::EditTextCommand::DeleteBlocks {
+                node_id: NodeId(2),
+                block_indices: vec![0],
+                expected_state_version: None,
+            },
+        ))
+        .unwrap();
+    match del_out {
+        quire_core::command::CoreOutput::BlocksDeleted {
+            deleted,
+            structured_warnings,
+            ..
+        } => {
+            assert_eq!(deleted, 1);
+            assert!(structured_warnings.iter().any(|w| matches!(
+                w.detail,
+                Some(quire_core::diagnostics::WarningDetail::PageNumberAnchorRemoved {
+                    volume_id: 1,
+                    ref chapter_title,
+                }) if chapter_title == "Part II"
+            )));
+        }
+        _ => panic!("expected BlocksDeleted"),
+    }
+
+    // Deleting blocks on a non-anchored chapter emits no numbering-reset warning.
+    let quiet_del = warn_sess
+        .execute(CoreCommand::EditText(
+            quire_core::command::EditTextCommand::DeleteBlocks {
+                node_id: NodeId(1),
+                block_indices: vec![0],
+                expected_state_version: None,
+            },
+        ))
+        .unwrap();
+    match quiet_del {
+        quire_core::command::CoreOutput::BlocksDeleted {
+            deleted,
+            warnings,
+            structured_warnings,
+        } => {
+            assert_eq!(deleted, 1);
+            assert!(warnings.is_empty());
+            assert!(structured_warnings.is_empty());
+        }
+        _ => panic!("expected BlocksDeleted"),
+    }
+
+    // Ungrouping a content-bearing Part container is rejected while leaving its anchor intact.
+    let mut ungroup_sess = common::make_session(part_warn_work, false).unwrap();
+    ungroup_sess
+        .set_typography(
+            1,
+            TypographyPatch {
+                page_number_start: Some(PageNumberStart::Chapter { node_id: NodeId(2) }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        ungroup_sess.execute(CoreCommand::OrganizeLiterary(
+            quire_core::command::OrganizeLiteraryCommand::Ungroup { node_id: NodeId(2) },
+        )),
+        Err(SessionError::InvalidInput(_))
+    ));
+    assert_eq!(
+        ungroup_sess.project().unwrap().volumes[0]
+            .layout
+            .page_number_start,
+        PageNumberStart::Chapter { node_id: NodeId(2) }
+    );
+
+    // Large books (>200 chapters) expose every printable chapter in `page_number_chapters` on
+    // VolumeSettingsView even when `inspect_structure` returns a paginated outline window.
+    let large_sess = common::make_session(make_flat_work(250, 10), false).unwrap();
+    let paged_struct = large_sess.inspect_structure(0, 50).unwrap();
+    assert!(paged_struct.tree_truncated);
+    let large_view = large_sess.get_volume_settings(1).unwrap();
+    assert_eq!(large_view.page_number_chapters.len(), 250);
+    assert_eq!(large_view.page_number_chapters[239].id, NodeId(240));
+    assert!(
+        large_view.bounds.edit.max_word_filter_chars == quire_core::policy::MAX_WORD_FILTER_CHARS
+    );
+
+    // Bulk block deletion runs linearly for large chapters and preserves exact surviving order.
+    let mut bulk_work = make_flat_work(1, 5);
+    bulk_work.tree = vec![LiteraryNode {
+        id: NodeId(1),
+        title: "Long".into(),
+        kind: NodeKind::Chapter,
+        blocks: (0..10_000)
+            .map(|i| Block::paragraph(vec![Inline::Text(format!("Block {i}"))]))
+            .collect(),
+        children: Vec::new(),
+    }];
+    let mut bulk_sess = common::make_session(bulk_work, false).unwrap();
+    let even_indices: Vec<usize> = (0..10_000).step_by(2).collect();
+    assert_eq!(
+        bulk_sess.delete_blocks(NodeId(1), &even_indices).unwrap(),
+        5_000
+    );
+    let remaining_blocks = &bulk_sess.project().unwrap().work().unwrap().tree[0].blocks;
+    assert_eq!(remaining_blocks.len(), 5_000);
+    assert_eq!(remaining_blocks[0].plain_text(), "Block 1");
+    assert_eq!(remaining_blocks[4_999].plain_text(), "Block 9999");
+
+    // Word filter bounds match identically across list_accepted_words and review_words.
+    let exact_max = "漢".repeat(quire_core::policy::MAX_WORD_FILTER_CHARS);
+    let over_max = "漢".repeat(quire_core::policy::MAX_WORD_FILTER_CHARS + 1);
+    assert!(
+        bulk_sess
+            .list_accepted_words_filtered(Some(&exact_max))
+            .is_ok()
+    );
+    assert!(matches!(
+        bulk_sess.list_accepted_words_filtered(Some(&over_max)),
+        Err(SessionError::InvalidInput(_))
+    ));
+    let review_opts = quire_core::spell::WordReviewOptions {
+        filter: Some(over_max),
+        ..Default::default()
+    };
+    assert!(matches!(
+        bulk_sess.review_words(&review_opts),
+        Err(SessionError::InvalidInput(_))
+    ));
 }

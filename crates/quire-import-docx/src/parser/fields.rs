@@ -183,19 +183,79 @@ fn is_pre_anchor_split_toc(instr: &str) -> bool {
     let mut prev_was_f = false;
     for tok in tokens {
         if prev_was_f {
-            if tok.trim_matches('"') == "P" {
-                has_table_p = true;
+            if tok.trim_matches('"') != "P" {
+                return false;
             }
+            has_table_p = true;
             prev_was_f = false;
             continue;
         }
         if tok.eq_ignore_ascii_case("\\f") {
             prev_was_f = true;
+        } else if let Some(rest) = tok.strip_prefix("\\f").or_else(|| tok.strip_prefix("\\F")) {
+            if rest.trim_matches('"') != "P" {
+                return false;
+            }
+            has_table_p = true;
         } else if tok.eq_ignore_ascii_case("\\n") {
             has_omit_pages = true;
+        } else if tok.eq_ignore_ascii_case("\\o") {
+            return false;
         }
     }
-    has_table_p && has_omit_pages
+    has_table_p && has_omit_pages && !prev_was_f
+}
+
+/// Inspects a candidate second half of Quire's split Contents (`TOC \f C ...`):
+/// returns `(is_complete_match, may_still_match)` so partial `<w:instrText>` runs stay undecided
+/// while writer switches (`\o`, `\f X`, etc.) immediately disqualify it.
+fn check_post_anchor_split_toc(instr: &str) -> (bool, bool) {
+    if may_name_contents(instr) && !names_contents(instr) {
+        return (false, true);
+    }
+    let mut tokens = instr.split_ascii_whitespace();
+    let Some(first) = tokens.next() else {
+        return (false, true);
+    };
+    if !first.eq_ignore_ascii_case(CONTENTS_FIELD) {
+        return (false, false);
+    }
+    let mut table_c = false;
+    let mut prev_was_f = false;
+    for tok in tokens {
+        if prev_was_f {
+            let id = tok.trim_matches('"');
+            if id != "C" {
+                return (false, false);
+            }
+            table_c = true;
+            prev_was_f = false;
+            continue;
+        }
+        if tok.eq_ignore_ascii_case("\\f") {
+            prev_was_f = true;
+        } else if let Some(rest) = tok.strip_prefix("\\f").or_else(|| tok.strip_prefix("\\F")) {
+            let id = rest.trim_matches('"');
+            if id != "C" {
+                return (false, false);
+            }
+            table_c = true;
+        } else if tok.eq_ignore_ascii_case("\\o")
+            || tok.starts_with("\\o")
+            || tok.starts_with("\\O")
+        {
+            return (false, false);
+        }
+    }
+    (table_c && !prev_was_f, true)
+}
+
+fn is_post_anchor_split_toc(instr: &str) -> bool {
+    check_post_anchor_split_toc(instr).0
+}
+
+fn may_be_post_anchor_split_toc(instr: &str) -> bool {
+    check_post_anchor_split_toc(instr).1
 }
 
 pub(super) fn classify_field_instr(instr: &str) -> FieldKind {
@@ -350,8 +410,11 @@ enum SplitTocState {
     None,
     /// Immediately under a `QuireGeneratedToc` heading, ready to recognize a split `TOC \f P \n`.
     Ready,
-    /// The first half (`TOC \f P \n`) with this `field_id` settled; one companion `TOC` may follow.
+    /// The first half (`TOC \f P \n`) with this `field_id` is open.
     First(usize),
+    /// The first half (`TOC \f P \n`) ended; only a matching companion `TOC \f C` field
+    /// (without `\o` or another table id) qualifies as generated.
+    ExpectSecond,
 }
 
 #[derive(Default)]
@@ -438,11 +501,36 @@ impl OpenFields {
         })
     }
 
+    /// Whether `field` has not yet accumulated enough instruction text to decide ownership.
+    fn field_is_undecided(&self, field: &ActiveField) -> bool {
+        if field.is_undecided() {
+            return true;
+        }
+        self.split_toc == SplitTocState::ExpectSecond
+            && field.owner == Owner::Unknown
+            && field.result.is_none()
+            && may_be_post_anchor_split_toc(&field.instr)
+    }
+
+    /// Whether `field` has already proved a non-generated writer instruction if its instruction
+    /// ends now.
+    fn field_has_writers_name(&self, field: &ActiveField) -> bool {
+        if field.has_writers_name() {
+            return true;
+        }
+        self.split_toc == SplitTocState::ExpectSecond
+            && field.owner == Owner::Unknown
+            && !field.instr.is_empty()
+            && !is_post_anchor_split_toc(&field.instr)
+    }
+
     /// Whether the innermost field may still turn out to be that of a generated list. One that only
     /// begins beside the title does not wait for that.
     fn is_undecided(&self) -> bool {
         (self.open.last()).is_some_and(|field| {
-            field.is_undecided() && self.is_heard(field) && Some(field.seen_in) > self.title
+            self.field_is_undecided(field)
+                && self.is_heard(field)
+                && Some(field.seen_in) > self.title
         })
     }
 
@@ -623,12 +711,14 @@ impl OpenFields {
             return;
         }
         let owner = self.settle_owner(stats);
-        if let Some(ended) = self.close_innermost()
-            && owner == Owner::Writer
-            && ended.result.is_none()
-            && !ended.instr.is_empty()
-        {
-            count_field(classify_field_instr(&ended.instr), stats);
+        if let Some(ended) = self.close_innermost() {
+            if matches!(self.split_toc, SplitTocState::First(id) if id == ended.field_id) {
+                self.split_toc = SplitTocState::ExpectSecond;
+                self.follows_title = true;
+            }
+            if owner == Owner::Writer && ended.result.is_none() && !ended.instr.is_empty() {
+                count_field(classify_field_instr(&ended.instr), stats);
+            }
         }
     }
 
@@ -644,7 +734,8 @@ impl OpenFields {
         push_instr(&mut top.instr, text);
         top.seen_in = self.number;
         let owner = top.owner;
-        if !top.is_undecided() {
+        let undecided = self.open.last().is_some_and(|f| self.field_is_undecided(f));
+        if !undecided {
             self.settle_owner(stats);
         } else {
             if owner == Owner::Unknown && self.in_generated_paragraph() {
@@ -682,7 +773,7 @@ impl OpenFields {
                 ParagraphKind::Manuscript => true,
                 ParagraphKind::Generated { .. } => false,
                 ParagraphKind::ContentsEntry => match part {
-                    Part::Instruction => !top.is_undecided(),
+                    Part::Instruction => !self.field_is_undecided(top),
                     Part::Separator => true,
                     Part::End => false,
                 },
@@ -705,7 +796,12 @@ impl OpenFields {
     /// A contents list that goes on keeps every part, but in the manuscript none that belongs before
     /// the result of the writer's field: no list starts in an instruction.
     fn is_for_innermost(&self, part: Part) -> bool {
-        if part == Part::Separator && self.open.last().is_some_and(ActiveField::has_writers_name) {
+        if part == Part::Separator
+            && self
+                .open
+                .last()
+                .is_some_and(|f| self.field_has_writers_name(f))
+        {
             return true;
         }
         let writers_lacks_it = self.paragraph == ParagraphKind::Manuscript
@@ -726,7 +822,7 @@ impl OpenFields {
             top.owner == Owner::Quire
                 && match part {
                     Part::Instruction => true,
-                    Part::Separator => self.open[index].has_writers_name(),
+                    Part::Separator => self.field_has_writers_name(&self.open[index]),
                     Part::End => false,
                 }
         });
@@ -764,7 +860,12 @@ impl OpenFields {
     fn names_list_before(&self, part: Part) -> bool {
         part != Part::Instruction
             && (self.open.last()).is_some_and(|field| {
-                field.owner != Owner::Writer && names_contents(&field.instr) && self.is_heard(field)
+                field.owner != Owner::Writer
+                    && names_contents(&field.instr)
+                    && self.is_heard(field)
+                    && (self.split_toc != SplitTocState::ExpectSecond
+                        || field.owner == Owner::Quire
+                        || is_post_anchor_split_toc(&field.instr))
             })
     }
 
@@ -772,6 +873,7 @@ impl OpenFields {
     /// that. What Quire generated has fields of other kinds too.
     fn settle_owner(&mut self, stats: &mut DocxStats) -> Owner {
         let in_generated_paragraph = self.in_generated_paragraph();
+        let expecting_companion = self.split_toc == SplitTocState::ExpectSecond;
         let Some(top) = self.open.last_mut() else {
             return Owner::Writer;
         };
@@ -780,8 +882,17 @@ impl OpenFields {
             return Owner::Writer;
         }
         let is_list = names_contents(&top.instr);
-        if top.owner == Owner::Unknown && !is_list && !in_generated_paragraph {
+        let qualifies_as_list = if expecting_companion && top.owner == Owner::Unknown {
+            is_list && is_post_anchor_split_toc(&top.instr)
+        } else {
+            is_list
+        };
+        if top.owner == Owner::Unknown && !qualifies_as_list && !in_generated_paragraph {
             top.owner = Owner::Writer;
+            if expecting_companion {
+                self.split_toc = SplitTocState::None;
+                self.follows_title = false;
+            }
             self.meet_writers_field(stats);
             self.take_retired();
             return Owner::Writer;
@@ -798,6 +909,10 @@ impl OpenFields {
                 }
                 SplitTocState::First(id) if id == field_id => {
                     self.follows_title = true;
+                }
+                SplitTocState::ExpectSecond => {
+                    self.follows_title = false;
+                    self.split_toc = SplitTocState::None;
                 }
                 _ => {
                     self.follows_title = false;

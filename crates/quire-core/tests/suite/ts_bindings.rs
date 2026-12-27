@@ -75,7 +75,8 @@ use quire_core::session::{
     ReplaceManuscriptStageOptions, ReplaceManuscriptStageReport, ReplaceMatchDecision,
     ReplaceMatchEvidence, ReplaceMatchReviewKind, ReplaceMatchReviewRow, SewingMarksPatch,
     SplitChapterFact, SplitLiteraryResult, SplitsMigrationStatus, StructureReport, TocPatch,
-    TrimPresetFit, TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
+    TrimPresetFit, TypographyPatch, TypographyPreviewReport, UndoReport, VolumeChapterRef,
+    VolumeSettingsView,
 };
 use quire_core::structure::{
     BookPageEntry, BookPageFacing, BookPageInactiveReason, BookPageKey, ChapterBreakCandidate,
@@ -297,6 +298,7 @@ fn render_core_ts() -> String {
     export_decl::<TrimPresetFit>(&cfg, &mut out);
     export_decl::<quire_core::session::MarginsHeld>(&cfg, &mut out);
     export_decl::<quire_core::session::SettingFields>(&cfg, &mut out);
+    export_decl::<VolumeChapterRef>(&cfg, &mut out);
     export_decl::<VolumeSettingsView>(&cfg, &mut out);
     export_decl::<TypographyPreviewReport>(&cfg, &mut out);
     export_decl::<NudgeAction>(&cfg, &mut out);

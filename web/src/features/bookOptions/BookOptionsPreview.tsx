@@ -468,7 +468,7 @@ function headPx(layout: LayoutSpec, bounds: ContractBounds['layout']): number {
 
 function folioPx(layout: LayoutSpec, bounds: ContractBounds['layout']): number {
   const p = boundProgress(layout.page_number_size_pt, bounds.page_number_size_pt);
-  return Math.round(lerp(11, 14, p));
+  return Number(lerp(9.5, 16, p).toFixed(2));
 }
 
 /**
@@ -476,7 +476,10 @@ function folioPx(layout: LayoutSpec, bounds: ContractBounds['layout']): number {
  * Start numbering at (`first_page` vs `first_chapter`/`chapter`) or First number visibly updates
  * the figure.
  */
-function previewFolioNumbers(layout: LayoutSpec): {
+function previewFolioNumbers(
+  layout: LayoutSpec,
+  bounds: ContractBounds['layout'],
+): {
   readonly opener: number;
   readonly nextVerso: number;
   readonly nextOpener: number;
@@ -485,7 +488,10 @@ function previewFolioNumbers(layout: LayoutSpec): {
   readonly bodyVerso: number;
   readonly bodyRecto: number;
 } {
-  const first = Math.max(1, Math.round(layout.page_number_first || 1));
+  const first = Math.max(
+    bounds.page_number_first.min,
+    Math.round(layout.page_number_first || bounds.page_number_first.default),
+  );
   const blindFront = layout.page_number_start.mode === 'first_page' ? 4 : 0;
   return {
     opener: first + blindFront,
@@ -574,7 +580,7 @@ function renderFolio(
       h={g.headH}
       align={align}
       fsPx={px}
-      lhPx={Math.round(px * 1.3)}
+      lhPx={Number((px * 1.3).toFixed(2))}
       quiet
       testId={testId}
       dataAttrs={{ 'data-size-pt': String(layout.page_number_size_pt) }}
@@ -742,7 +748,7 @@ function renderInlineChapter(
           rtl={rtl}
         />
       )}
-      {renderFolio('recto-folio', layout, bounds, g, 'recto', x, previewFolioNumbers(layout).inlineNext, false, 'book-preview-folio-recto')}
+      {renderFolio('recto-folio', layout, bounds, g, 'recto', x, previewFolioNumbers(layout, bounds).inlineNext, false, 'book-preview-folio-recto')}
     </>
   );
 }
@@ -914,7 +920,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
           paras={[5, 3]}
           rtl={rtlText}
         />,
-        renderFolio('verso-folio', layout, bounds, g, 'verso', g.versoX, previewFolioNumbers(layout).nextVerso, false, 'book-preview-folio-verso'),
+        renderFolio('verso-folio', layout, bounds, g, 'verso', g.versoX, previewFolioNumbers(layout, bounds).nextVerso, false, 'book-preview-folio-verso'),
       );
     }
   }
@@ -1357,7 +1363,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
     );
   }
 
-  const chapterFolios = previewFolioNumbers(layout);
+  const chapterFolios = previewFolioNumbers(layout, bounds);
   const openerFolioNum = same
     ? chapterFolios.inlineOpener
     : layout.chapter_start === 'next_page'
@@ -1648,8 +1654,8 @@ function renderBodyDiagram({
         noIndentFirst
         rtl={rtlText}
       />
-      {renderFolio('body-verso-folio', layout, bounds, g, 'verso', VX, previewFolioNumbers(layout).bodyVerso, false, 'book-preview-folio-verso')}
-      {renderFolio('body-recto-folio', layout, bounds, g, 'recto', RX, previewFolioNumbers(layout).bodyRecto, false, 'book-preview-folio-recto')}
+      {renderFolio('body-verso-folio', layout, bounds, g, 'verso', VX, previewFolioNumbers(layout, bounds).bodyVerso, false, 'book-preview-folio-verso')}
+      {renderFolio('body-recto-folio', layout, bounds, g, 'recto', RX, previewFolioNumbers(layout, bounds).bodyRecto, false, 'book-preview-folio-recto')}
 
       {pagePaperParts && renderPagePaperParts(ctx, scale, g, unitMm, locale)}
       {layout.running_headers && (

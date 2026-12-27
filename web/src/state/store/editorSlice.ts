@@ -14,6 +14,7 @@ import {
   type ReplaceReport,
   type SmartTypographyOptions,
   type StagedBatchFilePayload,
+  type StructuredWarning,
   type TextEditScope,
   type TextFormat,
 } from '@/client/types';
@@ -496,10 +497,14 @@ export function createEditorSlice(
           return false;
         }
         let count;
+        let warnings: StructuredWarning[] = [];
+        const onWarnings = (ws: StructuredWarning[]) => {
+          warnings = ws;
+        };
         try {
           count = batch
-            ? await client.deleteBlocks(nodeId, indices, version)
-            : await client.deleteBlock(nodeId, indices[0], version).then(() => 1);
+            ? await client.deleteBlocks(nodeId, indices, version, onWarnings)
+            : await client.deleteBlock(nodeId, indices[0], version, onWarnings).then(() => 1);
         } catch (error) {
           if (outcomeUnknown(error)) {
             await h.reconcileUnconfirmedWrite(client, projectGen, version, nodeId);
@@ -513,6 +518,9 @@ export function createEditorSlice(
         await refreshAfterDeletion(client, projectGen, selectedNodeId, nodeId, indices);
         if (!current()) return false;
         if (batch) h.pushToast('ok', deps.i18n.tp('toast.deletedBlocks', count));
+        for (const w of warnings) {
+          h.pushToast('warn', formatStructuredWarning(w, deps.i18n));
+        }
         return true;
       })),
     );

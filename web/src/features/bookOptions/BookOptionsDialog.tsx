@@ -18,7 +18,6 @@ import {
   type BookOptionsFormValues,
   type BookPreviewLink,
   type BookPreviewTab,
-  collectVolumeChapters,
   countCustomBookPages,
   customInkInput,
   hasBookContainers,
@@ -83,12 +82,10 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
   const bounds = volumeSettings?.bounds.layout;
 
   const bookHasGroups = Boolean(structure && hasBookContainers(structure.tree));
-  const activeVolumeId = volumeSettings?.volume_id;
-  const volumeChapters = useMemo(() => {
-    if (!structure) return [];
-    const activeVol = structure.volumes.find((v) => v.volume_id === activeVolumeId);
-    return collectVolumeChapters(structure.tree, activeVol?.node_ids);
-  }, [structure, activeVolumeId]);
+  const volumeChapters = useMemo(
+    () => volumeSettings?.page_number_chapters ?? [],
+    [volumeSettings?.page_number_chapters],
+  );
   const tocPreview = useMemo(() => volumeSettings?.toc_preview ?? [], [volumeSettings?.toc_preview]);
   const maxTocLevel = useMemo(() => highestTocLevel(tocPreview), [tocPreview]);
   // Keep the TOC depth reason stable while a typography reply is in flight so it never flashes.

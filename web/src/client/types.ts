@@ -327,6 +327,7 @@ export type {
   TypographyPreviewReport,
   TypstFontSkipReason,
   UndoReport,
+  VolumeChapterRef,
   VolumeEstimate,
   VolumeSettingsView,
   WarningCode,
@@ -799,7 +800,7 @@ export interface QuireClient {
     title: string,
     memberIds: number[],
   ): Promise<number>;
-  ungroupLiterary(containerId: number): Promise<number>;
+  ungroupLiterary(containerId: number, onWarnings?: (warnings: StructuredWarning[]) => void): Promise<number>;
   /** Sets any supplied title, kind, and print exclusion as one undo step. */
   updateNode(nodeId: number, title?: string, kind?: NodeKind, excluded?: boolean): Promise<void>;
   mergeLiteraryWithPrevious(nodeId: NodeId): Promise<LiteraryMergeResult>;
@@ -857,8 +858,18 @@ export interface QuireClient {
   splitParagraph(nodeId: number, blockIndex: number, charOffset: number, expectedStateVersion?: number): Promise<BlockRepairResult>;
   joinParagraph(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<BlockRepairResult>;
   moveFigure(nodeId: number, blockIndex: number, direction: MoveDirection, expectedStateVersion?: number): Promise<BlockRepairResult>;
-  deleteBlock(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<void>;
-  deleteBlocks(nodeId: number, blockIndices: number[], expectedStateVersion?: number): Promise<number>;
+  deleteBlock(
+    nodeId: number,
+    blockIndex: number,
+    expectedStateVersion?: number,
+    onWarnings?: (warnings: StructuredWarning[]) => void,
+  ): Promise<void>;
+  deleteBlocks(
+    nodeId: number,
+    blockIndices: number[],
+    expectedStateVersion?: number,
+    onWarnings?: (warnings: StructuredWarning[]) => void,
+  ): Promise<number>;
   replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport>;
   applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport>;
 

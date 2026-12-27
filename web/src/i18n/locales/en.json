@@ -2250,6 +2250,7 @@
   "warn.splitContainerExceeded": "{container} (~{pages} pages) exceeds the {target}-page target and was split across {books} books.",
   "warn.splitVolumeOvershoot": "Book {id} (~{pages} pages) exceeds the {target}-page target by more than 35%.",
   "warn.pageNumberStartReset": "Book {volume}: numbering anchor “{chapter}” was not matched in the incoming manuscript; numbering now starts at the first chapter.",
+  "warn.pageNumberAnchorRemoved": "Book {volume}: page numbering anchor “{chapter}” was removed; numbering now starts at the first chapter.",
   "warn.docxExportPageNumberParity": "Word ties facing-page margins and odd/even headers to printed page numbers; starting at {first} or after reflowable unnumbered pages may flip facing sides in Word. Use PDF export for exact physical recto/verso parity.",
   "warn.splitCompileLimitExceeded": "Book {id} (~{pages} pages, {words} words) exceeds the active compile limit ({maxPages} pages / {maxWords} words).",
   "warn.nudgeSamePageSkipped.one": "Same-page chapter starts kept {after} short trailing page (was {before}); overrides were skipped to avoid reshuffling later chapters.",

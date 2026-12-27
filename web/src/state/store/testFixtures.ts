@@ -79,6 +79,7 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
   },
   edit: {
     max_find_replace_chars: 4096,
+    max_word_filter_chars: 4096,
     max_block_bytes: 512 * 1024,
     max_undo_depth: 30,
   },

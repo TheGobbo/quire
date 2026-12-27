@@ -975,10 +975,17 @@ export class LocalHttpQuireClient implements QuireClient {
     return res.created_node_id;
   }
 
-  async ungroupLiterary(containerId: number): Promise<number> {
-    const res = await this.callTool<{ restored_children: number }>('ungroup_node', {
+  async ungroupLiterary(
+    containerId: number,
+    onWarnings?: (warnings: StructuredWarning[]) => void,
+  ): Promise<number> {
+    const res = await this.callTool<{
+      restored_children: number;
+      structured_warnings?: StructuredWarning[];
+    }>('ungroup_node', {
       node_id: containerId,
     });
+    if (res.structured_warnings?.length) onWarnings?.(res.structured_warnings);
     return res.restored_children;
   }
 
@@ -1177,16 +1184,30 @@ export class LocalHttpQuireClient implements QuireClient {
     return result;
   }
 
-  async deleteBlock(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<void> {
-    await this.deleteBlocks(nodeId, [blockIndex], expectedStateVersion);
+  async deleteBlock(
+    nodeId: number,
+    blockIndex: number,
+    expectedStateVersion?: number,
+    onWarnings?: (warnings: StructuredWarning[]) => void,
+  ): Promise<void> {
+    await this.deleteBlocks(nodeId, [blockIndex], expectedStateVersion, onWarnings);
   }
 
-  async deleteBlocks(nodeId: number, blockIndices: number[], expectedStateVersion?: number): Promise<number> {
-    const res = await this.callTool<{ deleted: number }>('delete_blocks', {
+  async deleteBlocks(
+    nodeId: number,
+    blockIndices: number[],
+    expectedStateVersion?: number,
+    onWarnings?: (warnings: StructuredWarning[]) => void,
+  ): Promise<number> {
+    const res = await this.callTool<{
+      deleted: number;
+      structured_warnings?: StructuredWarning[];
+    }>('delete_blocks', {
       node_id: nodeId,
       block_indices: blockIndices,
       expected_state_version: expectedStateVersion,
     });
+    if (res.structured_warnings?.length) onWarnings?.(res.structured_warnings);
     return res.deleted;
   }
 

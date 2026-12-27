@@ -506,6 +506,13 @@ pub const MAX_ACCEPTED_WORDS: usize = 10_000;
 /// Maximum UTF-8 bytes of one accepted spelling entry.
 pub const MAX_ACCEPTED_WORD_BYTES: usize = 128;
 
+/// Maximum Unicode character length accepted for a Review Words or Allowed-words filter query.
+///
+/// Calibration: matches `MAX_FIND_REPLACE_CHARS` (4,096 chars, at most 16 KiB UTF-8), which is
+/// 16x `MAX_WORD_REVIEW_TOKEN_BYTES` and 32x below Native HTTP's 512 KiB JSON body limit so both
+/// Native and WASM runtimes accept and reject filter queries identically.
+pub const MAX_WORD_FILTER_CHARS: usize = 4_096;
+
 /// Maximum grouped word entries returned in one paginated Review Words response.
 pub const MAX_WORD_REVIEW_GROUPS_PAGE: usize = 200;
 

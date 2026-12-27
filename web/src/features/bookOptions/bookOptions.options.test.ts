@@ -40,6 +40,11 @@ function makeBookSections(
   bookHasGroups = false,
   language = makeTestVolumeSettings().language ?? null,
   translate: Pick<ReturnType<typeof createTranslator>, 't' | 'tp'> = { t: (k) => k, tp: (k) => k },
+  volumeChapters: readonly { id: number; kind: 'front_matter' | 'chapter'; label: string }[] = [
+    { id: 1, kind: 'front_matter', label: 'Preface' },
+    { id: 2, kind: 'chapter', label: 'Chapter 1' },
+    { id: 3, kind: 'chapter', label: 'Chapter 2' },
+  ],
 ) {
   const settings = makeTestVolumeSettings();
   const values: BookOptionsFormValues = { ...settings.layout, toc: settings.toc };
@@ -54,11 +59,7 @@ function makeBookSections(
     language,
     locale: 'en',
     bookHasGroups,
-    volumeChapters: [
-      { id: 1, kind: 'front_matter', label: 'Preface' },
-      { id: 2, kind: 'chapter', label: 'Chapter 1' },
-      { id: 3, kind: 'chapter', label: 'Chapter 2' },
-    ],
+    volumeChapters,
     maxTocLevel: 2,
     customPageCount: 1,
     labelTextField: noopText,
@@ -332,11 +333,25 @@ describe('Book Options definition contract', () => {
     expect(chapterField).toBeDefined();
     const opts = typeof chapterField!.options === 'function' ? chapterField!.options(chapterValues) : [];
     expect(opts[0]).toEqual({ value: '99', label: 'bookOpt.pageNumberChapterMissing' });
-    expect(chapterField!.set!('0', chapterValues)).toEqual({
-      page_number_start: { mode: 'chapter', node_id: 0 },
-    });
+    // Empty strings and IDs absent from the volume's core-supplied chapter list emit no patch.
+    expect(chapterField!.set!('', chapterValues)).toEqual({});
+    expect(chapterField!.set!('0', chapterValues)).toEqual({});
     expect(chapterField!.set!('3', chapterValues)).toEqual({
       page_number_start: { mode: 'chapter', node_id: 3 },
+    });
+    // NodeId(0) IS accepted when it actually appears in the volume's core-supplied chapter list.
+    const { sections: zeroSections } = makeBookSections(
+      false,
+      undefined,
+      undefined,
+      [{ id: 0, kind: 'chapter', label: 'Chapter 0' }],
+    );
+    let zeroField: BookOptionsField | undefined;
+    walkShownFields(zeroSections, chapterValues, ({ field, shown }) => {
+      if (shown && field.id === 'page_number_start.node_id') zeroField = field;
+    });
+    expect(zeroField!.set!('0', chapterValues)).toEqual({
+      page_number_start: { mode: 'chapter', node_id: 0 },
     });
   });
 });

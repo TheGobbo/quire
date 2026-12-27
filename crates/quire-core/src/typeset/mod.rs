@@ -669,6 +669,44 @@ pub fn preview_chapter_window(
     )
 }
 
+/// Returns whether `node_id` literally opens physical page 1 of `book` under `continued_containers`,
+/// sharing `structure::volume_openings` (the same divider-emission truth as full compilation and
+/// DOCX export) and the exact front-page sequence emitted before body content in `build_typst_source`.
+pub(crate) fn node_opens_physical_page_one(
+    work: &Work,
+    book: &PhysicalBook,
+    node_id: NodeId,
+    continued_containers: &BTreeSet<NodeId>,
+) -> bool {
+    let has_front_pages = book.layout.include_title_page
+        || book.toc.enabled
+        || book.layout.added_pages.iter().any(|p| {
+            p.enabled
+                && matches!(
+                    p.position,
+                    crate::model::AddedPagePosition::BeforeTitle
+                        | crate::model::AddedPagePosition::AfterTitle
+                        | crate::model::AddedPagePosition::BeforeContents
+                        | crate::model::AddedPagePosition::AfterContents
+                )
+        });
+    if has_front_pages {
+        return false;
+    }
+    let node_map = work.node_map();
+    let expanded = Work::expand_node_ids_with_map(&book.node_ids, &node_map).unwrap_or_default();
+    if expanded.first().copied() != Some(node_id) {
+        return false;
+    }
+    let nodes: Vec<&LiteraryNode> = expanded
+        .iter()
+        .filter_map(|id| node_map.get(id).copied())
+        .collect();
+    let ancestors = work.ancestor_containers_map();
+    let openings = crate::structure::volume_openings(&nodes, &ancestors, continued_containers);
+    !openings.dividers.iter().any(|divider| divider.before == 0)
+}
+
 /// The book a chapter preview typesets: `node_id` alone, in `book`'s settings. Resolves the real
 /// volume's page-numbering anchor so pre-anchor chapters (for example a Preface before
 /// `FirstChapter`) omit folios just like the full compiled volume while keeping running heads,
@@ -679,6 +717,7 @@ pub(crate) fn chapter_preview_book(
     work: &Work,
     book: &PhysicalBook,
     node_id: NodeId,
+    continued_containers: &BTreeSet<NodeId>,
 ) -> PhysicalBook {
     let mut layout = book.layout.clone();
     layout.include_title_page = false;
@@ -721,28 +760,7 @@ pub(crate) fn chapter_preview_book(
                 }
             }
             crate::typeset::markup::ResolvedPageNumberAnchor::FirstPage => {
-                // Only keep the book's custom `page_number_first` in a standalone chapter preview
-                // when this chapter literally opens physical page 1 of the book (no title page,
-                // Contents, front added pages, or leading divider before it). Later chapters use
-                // chapter-local numbering starting at 1 instead of repeating `page_number_first`.
-                let has_front_pages = book.layout.include_title_page
-                    || book.toc.enabled
-                    || book.layout.added_pages.iter().any(|p| {
-                        p.enabled
-                            && matches!(
-                                p.position,
-                                crate::model::AddedPagePosition::BeforeTitle
-                                    | crate::model::AddedPagePosition::AfterTitle
-                                    | crate::model::AddedPagePosition::BeforeContents
-                                    | crate::model::AddedPagePosition::AfterContents
-                            )
-                    });
-                let is_first_printed = printed.first().is_some_and(|&(id, _)| id == node_id);
-                let has_leading_divider = work
-                    .ancestor_containers_map()
-                    .get(&node_id)
-                    .is_some_and(|anc| !anc.is_empty());
-                if has_front_pages || !is_first_printed || has_leading_divider {
+                if !node_opens_physical_page_one(work, book, node_id, continued_containers) {
                     layout.page_number_first = 1;
                 }
             }
@@ -957,6 +975,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         format,
         memory_profile,
         chapter_numbers,
+        &BTreeSet::new(),
         asset_cache,
         None,
         0,
@@ -978,6 +997,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
     format: PreviewFormat,
     memory_profile: MemoryProfile,
     chapter_numbers: &ChapterNumbers,
+    continued_containers: &BTreeSet<NodeId>,
     asset_cache: Option<&mut PreparedAssetCache>,
     doc_cache: Option<&mut Option<CachedChapterPreviewDoc>>,
     state_version: u64,
@@ -1001,7 +1021,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
         return cached.render_window(fonts, max_pages, page_offset, format);
     }
 
-    let mut preview_book = chapter_preview_book(work, book, node.id);
+    let mut preview_book = chapter_preview_book(work, book, node.id, continued_containers);
 
     // Guard against giant monolithic single-chapter EPUBs (e.g. a 2.7M-word XHTML or a paragraph
     // packed with 10,000-character words) so `preview_chapter` never OOMs, while preserving exact
@@ -4011,8 +4031,10 @@ mod tests {
         }
         let book = &project.volumes[0];
 
+        let empty = BTreeSet::new();
+
         // Pre-anchor Preface suppresses folios while keeping running heads.
-        let pref_book = chapter_preview_book(&work, book, NodeId(1));
+        let pref_book = chapter_preview_book(&work, book, NodeId(1), &empty);
         assert_eq!(
             pref_book.layout.page_number_position,
             PageNumberPosition::None
@@ -4020,7 +4042,7 @@ mod tests {
         assert!(pref_book.layout.running_headers);
 
         // Anchor Chapter One keeps page_number_first = 241.
-        let anchor_book = chapter_preview_book(&work, book, NodeId(2));
+        let anchor_book = chapter_preview_book(&work, book, NodeId(2), &empty);
         assert_eq!(
             anchor_book.layout.page_number_position,
             PageNumberPosition::BottomCenter
@@ -4032,7 +4054,7 @@ mod tests {
         assert_eq!(anchor_book.layout.page_number_first, 241);
 
         // Post-anchor Chapter Two uses chapter-local folios (1), not 241.
-        let later_book = chapter_preview_book(&work, book, NodeId(3));
+        let later_book = chapter_preview_book(&work, book, NodeId(3), &empty);
         assert_eq!(
             later_book.layout.page_number_position,
             PageNumberPosition::BottomCenter
@@ -4050,22 +4072,110 @@ mod tests {
         fp_project.volumes[0].layout.page_number_first = 241;
         let fp_book = &fp_project.volumes[0];
         assert_eq!(
-            chapter_preview_book(&work, fp_book, NodeId(1))
+            chapter_preview_book(&work, fp_book, NodeId(1), &empty)
                 .layout
                 .page_number_first,
             241
         );
         assert_eq!(
-            chapter_preview_book(&work, fp_book, NodeId(2))
+            chapter_preview_book(&work, fp_book, NodeId(2), &empty)
                 .layout
                 .page_number_first,
             1
         );
         assert_eq!(
-            chapter_preview_book(&work, fp_book, NodeId(3))
+            chapter_preview_book(&work, fp_book, NodeId(3), &empty)
                 .layout
                 .page_number_first,
             1
+        );
+
+        // Container-divider invariants under FirstPage + page_number_first = 241:
+        // (a) A Part with introduction prose opens its own divider on physical page 1, so the
+        //     intro text starts after page 1 and chapter preview must reset to 1.
+        // (b) A Part [A, B] split across Volume 1 and Volume 2 continues in Volume 2 with no
+        //     second divider, so B opens physical page 1 of Volume 2 and keeps 241.
+        let mut part_work = work.clone();
+        part_work.tree = vec![LiteraryNode {
+            id: NodeId(10),
+            title: "Part I".into(),
+            kind: NodeKind::Part,
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "Part intro prose.".into(),
+            )])],
+            children: vec![
+                LiteraryNode {
+                    id: NodeId(11),
+                    title: "A".into(),
+                    kind: NodeKind::Chapter,
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
+                        "Chapter A prose.".into(),
+                    )])],
+                    children: Vec::new(),
+                },
+                LiteraryNode {
+                    id: NodeId(12),
+                    title: "B".into(),
+                    kind: NodeKind::Chapter,
+                    blocks: vec![Block::paragraph(vec![Inline::Text(
+                        "Chapter B prose.".into(),
+                    )])],
+                    children: Vec::new(),
+                },
+            ],
+        }];
+        let mut part_proj = Project::from_work(part_work.clone());
+        for vol in &mut part_proj.volumes {
+            vol.layout.include_title_page = false;
+            vol.layout.include_end_page = false;
+            vol.layout.page_number_position = PageNumberPosition::BottomCenter;
+            vol.layout.page_number_start = PageNumberStart::FirstPage;
+            vol.layout.page_number_first = 241;
+        }
+        // Part intro is first printed node, yet opens its own divider on physical page 1 -> resets.
+        assert!(
+            !node_opens_physical_page_one(&part_work, &part_proj.volumes[0], NodeId(10), &empty),
+            "Part intro prints after its own divider and does not open physical page 1"
+        );
+        assert_eq!(
+            chapter_preview_book(&part_work, &part_proj.volumes[0], NodeId(10), &empty)
+                .layout
+                .page_number_first,
+            1
+        );
+        // Split Part [intro+A] in Vol 1, [B] in Vol 2: Part is continued in Vol 2, so B opens
+        // physical page 1 of Vol 2 and must keep 241.
+        let mut vol2 = part_proj.volumes[0].clone();
+        vol2.id = 2;
+        part_proj.volumes[0].node_ids = vec![NodeId(10), NodeId(11)];
+        vol2.node_ids = vec![NodeId(12)];
+        part_proj.volumes.push(vol2);
+        let vol2_continued = part_proj.containers_continued_in(2);
+        assert!(vol2_continued.contains(&NodeId(10)));
+        assert!(
+            node_opens_physical_page_one(
+                &part_work,
+                &part_proj.volumes[1],
+                NodeId(12),
+                &vol2_continued
+            ),
+            "Chapter B in continued Part opens physical page 1 of Volume 2"
+        );
+        assert_eq!(
+            chapter_preview_book(
+                &part_work,
+                &part_proj.volumes[1],
+                NodeId(12),
+                &vol2_continued
+            )
+            .layout
+            .page_number_first,
+            241
+        );
+        // Without continued_containers (e.g. if Part opened fresh in Vol 1), B follows a divider.
+        assert!(
+            !node_opens_physical_page_one(&part_work, &part_proj.volumes[1], NodeId(12), &empty),
+            "fresh Part emits a divider before Chapter B"
         );
     }
 }

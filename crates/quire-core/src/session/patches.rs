@@ -192,6 +192,15 @@ pub struct MarginsHeld {
     pub text_mm: f64,
 }
 
+/// One printable content node in a volume eligible as a `page_number_start` chapter anchor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct VolumeChapterRef {
+    pub id: NodeId,
+    pub kind: NodeKind,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct VolumeSettingsView {
@@ -254,6 +263,12 @@ pub struct VolumeSettingsView {
     /// enabled. Empty for PDF projects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub toc_preview: Vec<TocPreviewEntry>,
+    /// Every printable content node in this volume in reading order, with its resolved display
+    /// label, so chapter-anchor pickers never depend on paginated sidebar trees or duplicate core
+    /// eligibility rules. Empty for PDF projects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub page_number_chapters: Vec<VolumeChapterRef>,
     /// Authoritative numeric validation ranges and defaults (`ContractBounds`).
     #[serde(default)]
     pub bounds: ContractBounds,

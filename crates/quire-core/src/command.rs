@@ -766,6 +766,10 @@ pub enum CoreOutput {
     LiteraryUngrouped {
         node_id: NodeId,
         restored_children: usize,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        structured_warnings: Vec<StructuredWarning>,
     },
     LiteraryUpdated {
         node_id: NodeId,
@@ -785,6 +789,10 @@ pub enum CoreOutput {
     BlockEdited(EditBlockResult),
     BlocksDeleted {
         deleted: usize,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        structured_warnings: Vec<StructuredWarning>,
     },
     TextReplaced(ReplaceReport),
     SmartTypography(TypographyCleanReport),
@@ -923,10 +931,17 @@ impl QuireSession {
                     Ok(CoreOutput::LiteraryGrouped { created_node_id })
                 }
                 OrganizeLiteraryCommand::Ungroup { node_id } => {
-                    let restored_children = self.ungroup_literary(node_id)?;
+                    let (restored_children, structured_warnings) =
+                        self.ungroup_literary_with_warnings(node_id)?;
+                    let warnings = structured_warnings
+                        .iter()
+                        .map(|w| w.message.clone())
+                        .collect();
                     Ok(CoreOutput::LiteraryUngrouped {
                         node_id,
                         restored_children,
+                        warnings,
+                        structured_warnings,
                     })
                 }
                 OrganizeLiteraryCommand::Update {
@@ -1074,12 +1089,20 @@ impl QuireSession {
                     block_indices,
                     expected_state_version,
                 } => {
-                    let deleted = self.delete_blocks_with_version(
+                    let (deleted, structured_warnings) = self.delete_blocks_with_warnings(
                         node_id,
                         &block_indices,
                         expected_state_version,
                     )?;
-                    Ok(CoreOutput::BlocksDeleted { deleted })
+                    let warnings = structured_warnings
+                        .iter()
+                        .map(|w| w.message.clone())
+                        .collect();
+                    Ok(CoreOutput::BlocksDeleted {
+                        deleted,
+                        warnings,
+                        structured_warnings,
+                    })
                 }
                 EditTextCommand::Replace(ReplaceTextArgs {
                     scope_node_ids,

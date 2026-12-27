@@ -2745,18 +2745,60 @@ fn docx_word_updated_split_contents_produces_no_omitted_field_warning_while_thir
         ),
         styled("TOC1", END),
     );
+    let post_toc_split_runs = format!(
+        "{}{}",
+        styled(
+            "TOC1",
+            &format!(
+                r#"{}<w:r><w:instrText xml:space="preserve"> TOC </w:instrText></w:r><w:r><w:instrText xml:space="preserve">\f </w:instrText></w:r><w:r><w:instrText xml:space="preserve">"C" \h \z </w:instrText></w:r>{}{}"#,
+                BEGIN,
+                SEPARATE,
+                entry("The Harbour", "241")
+            )
+        ),
+        styled("TOC1", END),
+    );
     let title = styled("QuireGeneratedToc", &run("Contents"));
     let chapter = harbour_chapter();
-    let split = import(&format!("{title}{pre_toc}{post_toc}{chapter}"));
-    assert!(
-        !split
-            .structured_import_warnings
-            .iter()
-            .any(|w| matches!(w.detail, Some(WarningDetail::DocxFieldsOmitted { .. }))),
-        "Word-updated split TOC pair must not emit DocxFieldsOmitted: {:?}",
-        split.structured_import_warnings
-    );
-    assert!(!paragraphs(&split).iter().any(|p| p.contains("241")));
+    for companion in [&post_toc, &post_toc_split_runs] {
+        let split = import(&format!("{title}{pre_toc}{companion}{chapter}"));
+        assert!(
+            !split
+                .structured_import_warnings
+                .iter()
+                .any(|w| matches!(w.detail, Some(WarningDetail::DocxFieldsOmitted { .. }))),
+            "Word-updated split TOC pair must not emit DocxFieldsOmitted: {:?}",
+            split.structured_import_warnings
+        );
+        assert!(!paragraphs(&split).iter().any(|p| p.contains("241")));
+    }
+
+    // Any unrelated writer TOC after `TOC \f P ... \n` (such as `\o "1-3"`, `\f X`, or bare
+    // `TOC`) must NOT be silently consumed as Quire's companion half.
+    for writer_instr in [r#" TOC \o "1-3" \h \z "#, r#" TOC \f X \h \z "#, " TOC "] {
+        let writer_toc = format!(
+            "{}{}",
+            styled(
+                "TOC1",
+                &format!(
+                    r#"{}<w:r><w:instrText xml:space="preserve">{writer_instr}</w:instrText></w:r>{}{}"#,
+                    BEGIN,
+                    SEPARATE,
+                    entry("Writer List", "99")
+                )
+            ),
+            styled("TOC1", END),
+        );
+        let parsed = import(&format!("{title}{pre_toc}{writer_toc}{chapter}"));
+        assert!(
+            parsed
+                .structured_import_warnings
+                .iter()
+                .any(|w| matches!(w.detail, Some(WarningDetail::DocxFieldsOmitted { .. }))),
+            "writer TOC `{writer_instr}` after pre-anchor TOC must emit DocxFieldsOmitted: {:?}",
+            parsed.structured_import_warnings
+        );
+    }
 
     // A third TOC field after the split pair is treated as the writer's and still warns.
     let extra = import(&format!("{title}{pre_toc}{post_toc}{post_toc}{chapter}"));

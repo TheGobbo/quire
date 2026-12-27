@@ -1192,6 +1192,13 @@ pub enum WarningDetail {
         chapter_title: String,
     },
     #[error(
+        "Book {volume_id}: page numbering anchor “{chapter_title}” was removed; numbering now starts at the first chapter."
+    )]
+    PageNumberAnchorRemoved {
+        volume_id: u32,
+        chapter_title: String,
+    },
+    #[error(
         "volume {volume_id} estimated size ({words} words, ~{estimated_pages} est. pages) exceeds the active compile limit ({max_words} words / {max_pages} pages)"
     )]
     SplitCompileLimitExceeded {
@@ -2950,6 +2957,14 @@ mod tests {
             WarningDetail::DocxMacrosIgnored,
             WarningDetail::DocxExportSvgCompatibility { count: 2 },
             WarningDetail::DocxExportPageNumberParity { first: 240 },
+            WarningDetail::PageNumberStartReset {
+                volume_id: 1,
+                chapter_title: "Part I".into(),
+            },
+            WarningDetail::PageNumberAnchorRemoved {
+                volume_id: 1,
+                chapter_title: "Part I".into(),
+            },
             WarningDetail::ExportHiddenImagesOmitted { count: 3 },
             WarningDetail::ExportWebpTranscodedToPng { count: 1 },
             WarningDetail::ExportMarkdownContainersFlattened { count: 2 },

@@ -1,4 +1,4 @@
-import { formatBookChanges } from '@/client/humanizeError';
+import { formatBookChanges, formatStructuredWarning } from '@/client/humanizeError';
 import {
   BeforeCommandError,
   QuireError,
@@ -9,6 +9,7 @@ import {
   type SplitLiteraryResult,
   type SplitPoint,
   type StructureReport,
+  type StructuredWarning,
   type VolumeEstimate,
 } from '@/client/types';
 import { pruneSkippedKeysForNodes } from '@/features/editReview/editReviewModel';
@@ -427,7 +428,12 @@ export function createStructureSlice(
           const fallbackId = summary?.children.find((child) =>
             collectLeafIds([child]).includes(leafId),
           )?.id;
-          await h.writeBook(client, () => client.ungroupLiterary(containerId));
+          let warnings: StructuredWarning[] = [];
+          await h.writeBook(client, () =>
+            client.ungroupLiterary(containerId, (ws) => {
+              warnings = ws;
+            }),
+          );
           if (gen !== get().projectGen) return false;
           const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
             fallbackNodeId: fallbackId,
@@ -436,6 +442,9 @@ export function createStructureSlice(
           if (!refreshed) return false;
           await internals.invalidateCompiled(true);
           h.pushToast('ok', deps.i18n.t('toast.ungrouped'));
+          for (const w of warnings) {
+            h.pushToast('warn', formatStructuredWarning(w, deps.i18n));
+          }
           return true;
         }),
       ));

@@ -8,6 +8,7 @@ pub mod export;
 pub mod images;
 pub mod importer;
 pub mod impose;
+pub mod json_strict;
 pub mod library_rules;
 pub mod model;
 mod pattern;

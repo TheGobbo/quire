@@ -18,9 +18,14 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   const { t, tp, formatNumber } = useI18n();
   const store = useStudioStoreApi();
   const { applying, setApplying, dialog, compact } = slots;
-  const { projectGen, version, editTool, patch, accepted, refreshAccepted } = useStudioShallow((s) => ({
-    projectGen: s.projectGen, version: s.structure?.state_version, editTool: s.editTool, patch: s.patchEditTool,
-    accepted: s.acceptedWords, refreshAccepted: s.refreshAcceptedWords,
+  const { projectGen, version, maxFilterChars, editTool, patch, accepted, refreshAccepted } = useStudioShallow((s) => ({
+    projectGen: s.projectGen,
+    version: s.structure?.state_version,
+    maxFilterChars: s.volumeSettings?.bounds.edit.max_word_filter_chars,
+    editTool: s.editTool,
+    patch: s.patchEditTool,
+    accepted: s.acceptedWords,
+    refreshAccepted: s.refreshAcceptedWords,
   }));
   const { wordFilter, wordSkips, wordRulesOpen } = editTool;
   const dictionary = useWordDictionary();
@@ -37,6 +42,14 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   const [filteredReport, setFilteredReport] = useState<{
     gen: number; version: number; query: string; words: string[]; total: number; error: boolean;
   } | null>(null);
+  // Track the book-level accepted total per revision independently of any active filter query
+  // so clearing a successful filtered query after an earlier failed unfiltered read never drops
+  // the tab badge back to 0.
+  const [confirmedTotal, setConfirmedTotal] = useState<{
+    gen: number; version: number; total: number;
+  } | null>(null);
+  const trimmedFilter = wordFilter.trim();
+  const filterCleared = trimmedFilter.length === 0;
   useEffect(() => {
     prevAllowedTotal.current = null;
   }, [projectGen]);
@@ -46,9 +59,8 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
       if (current) setFailedRead(!ok);
     }).catch(() => { if (current) setFailedRead(true); });
     return () => { current = false; };
-  }, [acceptedWords, refreshAccepted, version, projectGen, pass]);
+  }, [acceptedWords, refreshAccepted, version, projectGen, pass, filterCleared]);
 
-  const trimmedFilter = wordFilter.trim();
   // Delegate non-empty Allowed filtering to core (`listAcceptedWords(filter)`) so both lists
   // share the exact same canonicalization (soft hyphens, curly apostrophes, Unicode NFC).
   useEffect(() => {
@@ -67,6 +79,7 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
         return;
       }
       if (known !== res.state_version) return;
+      setConfirmedTotal({ gen: projectGen, version: res.state_version, total: res.total });
       setFilteredReport({
         gen: projectGen,
         version: res.state_version,
@@ -87,7 +100,9 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
     && filteredReport.version === version
     && filteredReport.query === trimmedFilter
     ? filteredReport : null;
-  const confirmedAllowedTotal = acceptedWords?.total ?? (matchingFilter && !matchingFilter.error ? matchingFilter.total : null);
+  const revisionTotal = confirmedTotal?.gen === projectGen && confirmedTotal.version === version
+    ? confirmedTotal.total : null;
+  const confirmedAllowedTotal = acceptedWords?.total ?? revisionTotal;
   useEffect(() => {
     if (confirmedAllowedTotal === null) return;
     if (listView === 'allowed' && prevAllowedTotal.current !== null && prevAllowedTotal.current > 0 && confirmedAllowedTotal === 0) {
@@ -133,7 +148,7 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   const [custom, setCustom] = useState<{ key: string; value: string }>();
   const empty = !scan ? t('edit.tip.pickChapterFirst') : invalid ? t('words.scanError')
     : report && !report.has_more ? t('words.empty') : <QPendingSpinner pending variant="inline" label={t('common.loading')} />;
-  const allowedCount = acceptedWords?.total ?? (matchingFilter && !matchingFilter.error ? matchingFilter.total : 0);
+  const allowedCount = confirmedAllowedTotal ?? 0;
   const allowedEmpty = trimmedFilter
     ? !filterReady
       ? failedFilter ? t('words.scanError') : <QPendingSpinner pending variant="inline" label={t('common.loading')} />
@@ -186,7 +201,14 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
           )}
         </div>
         <QInput type="search" ariaLabel={t('words.filter')} placeholder={t('words.filter')} testId="word-filter"
-          value={wordFilter} onChange={(wordFilter) => patch({ wordFilter, wordGroupIndex: 0 })} />
+          maxLength={maxFilterChars}
+          value={wordFilter}
+          onChange={(next) => {
+            const bounded = maxFilterChars !== undefined && next.length > maxFilterChars
+              ? next.slice(0, maxFilterChars)
+              : next;
+            patch({ wordFilter: bounded, wordGroupIndex: 0 });
+          }} />
         {listView === 'flagged' && report && (
           <div className={styles.note} role="status" title={tp('words.scannedTip', report.total_words_scanned, { count: formatNumber(report.total_words_scanned, 0) })}>
             {tp('words.groups', report.total_groups, { count: formatNumber(report.total_groups, 0) })}
@@ -195,7 +217,14 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
             {report.skipped_code_blocks > 0 && ' · ' + tp('words.code', report.skipped_code_blocks)}
           </div>
         )}
-        <QFieldNote className={styles.error} text={failedRead && !acceptedWords ? t('words.scanError') : null} />
+        <QFieldNote
+          className={styles.error}
+          text={
+            failedRead && !acceptedWords && !(listView === 'allowed' && trimmedFilter && matchingFilter && !matchingFilter.error)
+              ? t('words.scanError')
+              : null
+          }
+        />
       </div>
       {listView === 'flagged' ? (
         <>

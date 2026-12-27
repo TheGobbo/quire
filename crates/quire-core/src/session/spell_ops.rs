@@ -9,7 +9,7 @@ use crate::policy::MAX_ACCEPTED_WORDS;
 use crate::spell::review::{SegmentScanOptions, list_word_occurrences_cached, review_words_cached};
 use crate::spell::{
     DictionaryInfo, LoadedDictionary, WordOccurrencesReport, WordReviewOptions, WordReviewReason,
-    WordReviewReport, canonical_bounded_key, normalize_accepted_word,
+    WordReviewReport, canonical_bounded_key, normalize_accepted_word, validate_word_filter,
 };
 
 use super::{AssetDeltaSnapshot, HistoryScope, ProjectSnapshot, QuireSession, TreeSnapshot};
@@ -136,6 +136,7 @@ impl QuireSession {
         if project.source_kind() == SourceKind::Pdf {
             return Err(SessionError::UnsupportedForPdf("list_accepted_words"));
         }
+        validate_word_filter(filter)?;
         let total = project.accepted_words.len();
         let query = filter
             .map(str::trim)

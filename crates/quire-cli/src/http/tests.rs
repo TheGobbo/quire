@@ -4755,10 +4755,10 @@ fn dictionaries_and_review_words_http_round_trip() {
         assert_eq!(listed["total"], expected);
     }
 
-    // 8b. POST /api/list-accepted-words handles filters larger than the 16 KiB header cap
-    //     (e.g. 2,000 CJK chars) identically to WASM, and duplicate JSON keys are rejected on
-    //     both /mcp and /api/* routes identically to WASM direct deserialization.
-    let long_cjk = "漢".repeat(2_000);
+    // 8b. POST /api/list-accepted-words handles filters up to MAX_WORD_FILTER_CHARS (well past the
+    //     16 KiB header cap), rejects filters past MAX_WORD_FILTER_CHARS identically to WASM, and
+    //     duplicate JSON object/map keys are rejected across /mcp and /api/* routes.
+    let long_cjk = "漢".repeat(quire_core::policy::MAX_WORD_FILTER_CHARS);
     let long_body = serde_json::json!({ "filter": long_cjk }).to_string();
     let long_resp = send_raw_http(
         &state,
@@ -4768,7 +4768,21 @@ fn dictionaries_and_review_words_http_round_trip() {
         ),
     );
     assert!(long_resp.starts_with("HTTP/1.1 200 OK\r\n"), "{long_resp}");
-    let dup_rpc = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"set_typography","arguments":{"volume_id":1,"patch":{"page_number_start":{"mode":"first_chapter","mode":"first_page"}}}}}"#;
+    let over_cjk = "漢".repeat(quire_core::policy::MAX_WORD_FILTER_CHARS + 1);
+    let over_body = serde_json::json!({ "filter": over_cjk }).to_string();
+    let over_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/list-accepted-words HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{over_body}",
+            over_body.len()
+        ),
+    );
+    assert!(
+        over_resp.starts_with("HTTP/1.1 400 Bad Request\r\n")
+            && over_resp.contains("invalid_input"),
+        "filter past MAX_WORD_FILTER_CHARS must return invalid_input: {over_resp}"
+    );
+    let dup_rpc = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"set_typography","arguments":{"volume_id":1,"patch":{"chapter_overrides":{"1":null,"1":{"tracking_em":0.05}}}}}}"#;
     let dup_resp = send_raw_http(
         &state,
         &format!(

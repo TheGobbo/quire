@@ -156,6 +156,10 @@ fn rule_err(err: LibraryRuleError) -> JsValue {
 }
 
 fn deserialize_json_with_path<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
+    // Reject duplicate keys recursively (including inside BTreeMap fields such as
+    // `chapter_overrides`) identically to Native HTTP/MCP before typed deserialization.
+    quire_core::json_strict::check_no_duplicate_json_keys(raw.as_bytes())
+        .map_err(|e| e.to_string())?;
     // Use `from_slice` across `quire-wasm` to share the single `serde_json` slice reader already
     // compiled into `quire-core::archive` (keeping WASM size minimal).
     let mut de = serde_json::Deserializer::from_slice(raw.as_bytes());
@@ -172,9 +176,14 @@ fn deserialize_json_with_path<T: serde::de::DeserializeOwned>(raw: &str) -> Resu
     Ok(parsed)
 }
 
+fn deserialize_json_strict<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String> {
+    quire_core::json_strict::check_no_duplicate_json_keys(raw.as_bytes())
+        .map_err(|e| e.to_string())?;
+    serde_json::from_slice(raw.as_bytes()).map_err(|e| e.to_string())
+}
+
 fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, JsValue> {
-    serde_json::from_slice(raw.as_bytes())
-        .map_err(|e| create_quire_error("invalid_input", &e.to_string(), ""))
+    deserialize_json_strict(raw).map_err(|msg| create_quire_error("invalid_input", &msg, ""))
 }
 
 fn parse_json_with_path<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, JsValue> {
@@ -1368,6 +1377,23 @@ mod tests {
                 .expect_err("wrong-typed replace options must fail");
             assert!(err.contains(field), "error must name '{field}': {err}");
         }
+    }
+
+    #[test]
+    fn wasm_command_parser_rejects_duplicate_json_map_keys_identically_to_native() {
+        let dup = r#"{"set_typography":{"volume_id":1,"patch":{"chapter_overrides":{"1":null,"1":{"tracking_em":0.05}}}}}"#;
+        let strict_err = deserialize_json_strict::<CoreCommand>(dup)
+            .expect_err("execute_command parser must reject duplicate BTreeMap keys");
+        assert!(
+            strict_err.contains("duplicate field"),
+            "unexpected error: {strict_err}"
+        );
+        let path_err = deserialize_json_with_path::<CoreCommand>(dup)
+            .expect_err("path parser must reject duplicate BTreeMap keys");
+        assert!(
+            path_err.contains("duplicate field"),
+            "unexpected error: {path_err}"
+        );
     }
 
     #[test]

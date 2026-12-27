@@ -43,6 +43,7 @@ import {
   type AssetBatchSelection,
   type AssetBatchSelectionReport,
   type AssetBatchStageReport,
+  type StructuredWarning,
   type AssetBinary,
   type BookDiagnostics,
   type BootProgress,
@@ -995,10 +996,17 @@ export class WasmWorkerQuireClient implements QuireClient {
     return res.created_node_id;
   }
 
-  async ungroupLiterary(containerId: number): Promise<number> {
-    const res = await this.command<{ restored_children: number }>({
+  async ungroupLiterary(
+    containerId: number,
+    onWarnings?: (warnings: StructuredWarning[]) => void,
+  ): Promise<number> {
+    const res = await this.command<{
+      restored_children: number;
+      structured_warnings?: StructuredWarning[];
+    }>({
       organize_literary: { ungroup: { node_id: containerId } },
     });
+    if (res.structured_warnings?.length) onWarnings?.(res.structured_warnings);
     return res.restored_children;
   }
 
@@ -1172,12 +1180,25 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.command({ move_figure: { node_id: nodeId, block_index: blockIndex, direction, expected_state_version: expectedStateVersion } });
   }
 
-  async deleteBlock(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<void> {
-    await this.deleteBlocks(nodeId, [blockIndex], expectedStateVersion);
+  async deleteBlock(
+    nodeId: number,
+    blockIndex: number,
+    expectedStateVersion?: number,
+    onWarnings?: (warnings: StructuredWarning[]) => void,
+  ): Promise<void> {
+    await this.deleteBlocks(nodeId, [blockIndex], expectedStateVersion, onWarnings);
   }
 
-  async deleteBlocks(nodeId: number, blockIndices: number[], expectedStateVersion?: number): Promise<number> {
-    const res = await this.command<{ deleted: number }>({
+  async deleteBlocks(
+    nodeId: number,
+    blockIndices: number[],
+    expectedStateVersion?: number,
+    onWarnings?: (warnings: StructuredWarning[]) => void,
+  ): Promise<number> {
+    const res = await this.command<{
+      deleted: number;
+      structured_warnings?: StructuredWarning[];
+    }>({
       edit_text: {
         delete_blocks: {
           node_id: nodeId,
@@ -1186,6 +1207,7 @@ export class WasmWorkerQuireClient implements QuireClient {
         },
       },
     });
+    if (res.structured_warnings?.length) onWarnings?.(res.structured_warnings);
     return res.deleted;
   }
 

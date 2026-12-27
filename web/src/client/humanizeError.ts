@@ -1329,6 +1329,11 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         volume: fi(detail.volume_id),
         chapter: detail.chapter_title,
       });
+    case 'page_number_anchor_removed':
+      return t('warn.pageNumberAnchorRemoved', {
+        volume: fi(detail.volume_id),
+        chapter: detail.chapter_title,
+      });
     case 'split_volume_overshoot':
       return t('warn.splitVolumeOvershoot', {
         id: fi(detail.volume_id),

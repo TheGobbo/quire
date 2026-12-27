@@ -53,7 +53,7 @@ pub use patches::{
     ChapterOverridePatch, HistoryScope, ImpositionPatch, LiteraryMergeReport, MarginsHeld,
     NodeSummary, NudgeAction, NudgeReport, RedoReport, SettingFields, SewingMarksPatch,
     SplitChapterFact, SplitLiteraryResult, StructureReport, TocPatch, TrimPresetFit,
-    TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
+    TypographyPatch, TypographyPreviewReport, UndoReport, VolumeChapterRef, VolumeSettingsView,
 };
 pub use spell_ops::AcceptedWordsReport;
 
@@ -1232,7 +1232,10 @@ impl QuireSession {
         let node_map = work.node_map();
         let previewed = chapter
             .filter(|id| node_map.get(id).is_some_and(|node| !node.blocks.is_empty()))
-            .map(|id| crate::typeset::chapter_preview_book(work, target_volumes[0], id));
+            .map(|id| {
+                let continued = project.containers_continued_in(target_volumes[0].id);
+                crate::typeset::chapter_preview_book(work, target_volumes[0], id, &continued)
+            });
         if let Some(book) = &previewed {
             target_volumes = vec![book];
         }

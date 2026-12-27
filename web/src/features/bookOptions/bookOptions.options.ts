@@ -10,6 +10,7 @@ import type {
   SettingResetFields,
   TocConfig,
   TypographyPatch,
+  VolumeChapterRef,
 } from '@/client/types';
 import { changedMembers } from '@/features/changedMembers';
 import type { MessageKey, useI18n } from '@/i18n';
@@ -32,7 +33,6 @@ import {
   hasInlineChapterGap,
   headingStackHasGap,
   usesDefaultTocTitle,
-  type VolumeChapterChoice,
 } from './bookOptionsModel';
 import {
   chapterLabelText,
@@ -278,7 +278,8 @@ export interface BookOptionsBuilderContext {
   language: BookLanguage | null;
   locale: string;
   bookHasGroups: boolean;
-  volumeChapters?: readonly VolumeChapterChoice[];
+  /** Printable nodes in the active volume from core (`VolumeSettingsView.page_number_chapters`). */
+  volumeChapters?: readonly VolumeChapterRef[];
   maxTocLevel: number;
   customPageCount: number;
   labelTextField: TextCommitField;
@@ -813,9 +814,9 @@ export function buildBookOptionsSections(
               get: (v) =>
                 v.page_number_start.mode === 'chapter' ? String(v.page_number_start.node_id) : '',
               set: (next) => {
-                const nodeId = Number(next);
-                return Number.isInteger(nodeId) && nodeId >= 0 && nodeId <= 0xFFFF_FFFF
-                  ? { page_number_start: { mode: 'chapter', node_id: nodeId } }
+                const match = volumeChapters.find((c) => String(c.id) === next);
+                return match
+                  ? { page_number_start: { mode: 'chapter', node_id: match.id } }
                   : {};
               },
               options: (v) => {

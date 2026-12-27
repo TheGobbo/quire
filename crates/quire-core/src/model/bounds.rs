@@ -384,6 +384,7 @@ pub struct PageDesignBounds {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct EditBounds {
     pub max_find_replace_chars: usize,
+    pub max_word_filter_chars: usize,
     pub max_block_bytes: usize,
     pub max_undo_depth: usize,
 }
@@ -776,6 +777,7 @@ impl ContractBounds {
             },
             edit: EditBounds {
                 max_find_replace_chars: MAX_FIND_REPLACE_CHARS,
+                max_word_filter_chars: crate::policy::MAX_WORD_FILTER_CHARS,
                 max_block_bytes: crate::edit::MAX_MARKUP_BYTES,
                 max_undo_depth: crate::policy::MAX_UNDO_DEPTH,
             },

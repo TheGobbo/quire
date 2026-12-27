@@ -1393,6 +1393,7 @@ impl QuireSession {
                 .find_node(target_id)
                 .ok_or(SessionError::NodeNotFound(target_id.0))?;
 
+            let continued = project.containers_continued_in(volume_id);
             let preview = crate::typeset::preview_chapter_window_with_doc_cache(
                 work,
                 vol,
@@ -1406,6 +1407,7 @@ impl QuireSession {
                 format,
                 self.memory_profile,
                 &project.chapter_numbers(),
+                &continued,
                 Some(&mut self.prepared_asset_cache),
                 Some(&mut self.chapter_preview_cache),
                 self.state_version,

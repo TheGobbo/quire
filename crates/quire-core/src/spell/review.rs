@@ -2156,6 +2156,7 @@ pub(crate) fn review_words_cached(
     options: &WordReviewOptions,
     cache: &mut WordReviewCache,
 ) -> Result<WordReviewReport, SessionError> {
+    super::dict::validate_word_filter(options.filter.as_deref())?;
     let dedup_scope = canonical_scope_ids(options.scope_node_ids.as_deref());
     let scan_opts = SegmentScanOptions {
         include_artifacts: options.include_artifacts,

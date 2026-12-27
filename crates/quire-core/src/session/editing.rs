@@ -58,7 +58,8 @@ use crate::typeset::{
 use super::{
     HistoryScope, LiteraryMergeReport, MAX_READ_CHAPTER_BLOCKS, MarginsHeld, QuireSession,
     SplitChapterFact, SplitLiteraryResult, StructureReport, TreeSnapshot, TrimPresetFit,
-    VolumeSettingsView, prune_occurrence_caption_overrides_for_node, summarize_siblings,
+    VolumeChapterRef, VolumeSettingsView, prune_occurrence_caption_overrides_for_node,
+    summarize_siblings,
 };
 
 impl From<EditError> for SessionError {
@@ -435,6 +436,7 @@ impl QuireSession {
             print_source,
             artwork_diagnostics,
             toc_preview,
+            page_number_chapters,
             est_positions,
             continued_containers,
         ) = match &project.source {
@@ -455,6 +457,7 @@ impl QuireSession {
                     PageSource::for_pdf(&pdf.info),
                     Vec::new(),
                     Vec::new(),
+                    Vec::new(),
                     None,
                     std::collections::BTreeSet::new(),
                 )
@@ -471,6 +474,30 @@ impl QuireSession {
                 let chapter_count = nodes.iter().filter(|n| n.kind == NodeKind::Chapter).count();
                 let continued = project.containers_continued_in(volume_id);
                 let numbers = project.chapter_numbers();
+                let resolved_titles = work.resolved_titles_for(&vol.layout, &numbers);
+                let mut seen_chapter_ids = std::collections::HashSet::with_capacity(nodes.len());
+                let page_number_chapters: Vec<VolumeChapterRef> = nodes
+                    .iter()
+                    .filter(|n| seen_chapter_ids.insert(n.id))
+                    .map(|n| {
+                        let label = resolved_titles
+                            .get(&n.id)
+                            .map(String::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                let raw = n.title.trim();
+                                (!raw.is_empty()).then_some(raw)
+                            })
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("#{}", n.id.0));
+                        VolumeChapterRef {
+                            id: n.id,
+                            kind: n.kind,
+                            label,
+                        }
+                    })
+                    .collect();
                 let artwork_diagnostics =
                     inspect_layout_artwork(work, &project.custom_assets, vol, &nodes, &continued);
                 let (page_basis, toc_preview, est_positions) = match compiled {
@@ -503,6 +530,7 @@ impl QuireSession {
                     ),
                     artwork_diagnostics,
                     toc_preview,
+                    page_number_chapters,
                     est_positions,
                     continued,
                 )
@@ -633,6 +661,7 @@ impl QuireSession {
             unprinted_page_svg_viewports,
             artwork_diagnostics,
             toc_preview,
+            page_number_chapters,
             bounds: ContractBounds::current(),
             non_default: super::defaults::non_default(project, vol),
             page_floor_width_mm,
@@ -724,18 +753,31 @@ impl QuireSession {
     }
 
     pub fn ungroup_literary(&mut self, container_id: NodeId) -> Result<usize, SessionError> {
+        self.ungroup_literary_with_warnings(container_id)
+            .map(|(n, _)| n)
+    }
+
+    pub(crate) fn ungroup_literary_with_warnings(
+        &mut self,
+        container_id: NodeId,
+    ) -> Result<(usize, Vec<StructuredWarning>), SessionError> {
         let sw = Stopwatch::start();
         let mut pending = None;
         let res = (|| {
             self.require_editable_work("ungroup_literary")?;
-            if self
-                .project()?
-                .work()
-                .and_then(|w| w.find_node(container_id))
-                .is_none()
-            {
-                return Err(SessionError::NodeNotFound(container_id.0));
-            }
+            let removed_title = {
+                let node = self
+                    .project()?
+                    .work()
+                    .and_then(|w| w.find_node(container_id))
+                    .ok_or(SessionError::NodeNotFound(container_id.0))?;
+                let raw = node.title.trim();
+                if raw.is_empty() {
+                    format!("#{}", container_id.0)
+                } else {
+                    raw.to_string()
+                }
+            };
             pending = Some(self.begin_edit(self.capture_full_snapshot("ungroup_literary"))?);
             let project = self.project_mut()?;
             let expanded_if_referenced: Vec<NodeId> = project
@@ -747,6 +789,7 @@ impl QuireSession {
                 .ok_or(SessionError::UnsupportedForPdf("ungroup_literary"))?;
             let restored =
                 ungroup_literary_node(work, container_id).map_err(SessionError::InvalidInput)?;
+            let mut warnings = Vec::new();
             for vol in &mut project.volumes {
                 if vol.node_ids.contains(&container_id) {
                     let mut next_ids =
@@ -777,17 +820,23 @@ impl QuireSession {
                 });
                 if vol.layout.page_number_start.node_id() == Some(container_id) {
                     vol.layout.page_number_start = crate::model::PageNumberStart::FirstChapter;
+                    warnings.push(StructuredWarning::from(
+                        WarningDetail::PageNumberAnchorRemoved {
+                            volume_id: vol.id,
+                            chapter_title: removed_title.clone(),
+                        },
+                    ));
                 }
             }
             prune_occurrence_caption_overrides_for_node(&mut project.image_overrides, container_id);
             self.project_mut()?.refresh_book_subtitles()?;
-            Ok(restored)
+            Ok((restored, warnings))
         })();
         if let (Ok(_), Some(edit)) = (&res, &mut pending) {
             edit.history.snap.scope = HistoryScope::nodes(vec![container_id]);
         }
         let res = self.finish_structure_edit(pending, res);
-        self.record_result("ungroup_literary", &sw, res, |n| {
+        self.record_result("ungroup_literary", &sw, res, |(n, _)| {
             format!("ungrouped node {} ({n} children restored)", container_id.0)
         })
     }
@@ -1856,6 +1905,16 @@ impl QuireSession {
         block_indices: &[usize],
         expected_state_version: Option<u64>,
     ) -> Result<usize, SessionError> {
+        self.delete_blocks_with_warnings(node_id, block_indices, expected_state_version)
+            .map(|(n, _)| n)
+    }
+
+    pub(crate) fn delete_blocks_with_warnings(
+        &mut self,
+        node_id: NodeId,
+        block_indices: &[usize],
+        expected_state_version: Option<u64>,
+    ) -> Result<(usize, Vec<StructuredWarning>), SessionError> {
         let sw = Stopwatch::start();
         let mut pending = None;
         let res = (|| {
@@ -1871,7 +1930,7 @@ impl QuireSession {
             // (where empty containers expand into all descendants). Check in O(|indices|) only on
             // containers, rejecting before mutating if removal would empty a volume, and capture a
             // surviving sibling anchor in the same volume so excluded chapters restore accurately.
-            let emptied_container_anchor: Option<Option<NodeId>> = {
+            let emptied_container: Option<(Option<NodeId>, String)> = {
                 let project = self.project()?;
                 let work = project
                     .work()
@@ -1914,7 +1973,13 @@ impl QuireSession {
                             };
                             anchor = Some(fallback);
                         }
-                        Some(anchor)
+                        let raw = node.title.trim();
+                        let title = if raw.is_empty() {
+                            format!("#{}", node_id.0)
+                        } else {
+                            raw.to_string()
+                        };
+                        Some((anchor, title))
                     } else {
                         None
                     }
@@ -1929,25 +1994,32 @@ impl QuireSession {
                 delete_blocks(work, node_id, block_indices).map_err(SessionError::InvalidInput)?;
             BlockRelocation::delete(node_id, block_indices)
                 .apply(&mut project.volumes, &mut project.image_overrides);
-            if let Some(replacement_anchor) = emptied_container_anchor {
+            let mut warnings = Vec::new();
+            if let Some((replacement_anchor, removed_title)) = emptied_container {
                 for vol in &mut project.volumes {
                     vol.node_ids.retain(|&id| id != node_id);
                     vol.layout.chapter_overrides.remove(&node_id);
                     if vol.layout.page_number_start.node_id() == Some(node_id) {
                         vol.layout.page_number_start = crate::model::PageNumberStart::FirstChapter;
+                        warnings.push(StructuredWarning::from(
+                            WarningDetail::PageNumberAnchorRemoved {
+                                volume_id: vol.id,
+                                chapter_title: removed_title.clone(),
+                            },
+                        ));
                     }
                 }
                 self.project_mut()?.refresh_book_subtitles()?;
                 self.exclusions.remove(&node_id);
                 self.exclusions.redirect_anchor(node_id, replacement_anchor);
             }
-            Ok(n)
+            Ok((n, warnings))
         })();
-        if let (Ok(1), Some(edit)) = (&res, &mut pending) {
+        if let (Ok((1, _)), Some(edit)) = (&res, &mut pending) {
             edit.history.snap.action = "delete_block".into();
         }
         let res = self.finish_structure_edit(pending, res);
-        self.record_result("delete_blocks", &sw, res, |n| {
+        self.record_result("delete_blocks", &sw, res, |(n, _)| {
             format!("deleted {n} block(s) from node {}", node_id.0)
         })
     }

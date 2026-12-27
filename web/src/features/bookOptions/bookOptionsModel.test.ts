@@ -7,7 +7,6 @@ import {
   ACCENT_INK_PRESETS,
   accentPresetFor,
   BOOK_PREVIEW_LINKS,
-  collectVolumeChapters,
   countCustomBookPages,
   customInkInput,
   headingStackHasGap,
@@ -182,40 +181,57 @@ describe('preview link routing', () => {
     expect(findOwnerForSelector(sections, values, '[data-testid="select-code-font"]')?.section.id).toBe('pre');
   });
 
-  it('collectVolumeChapters excludes blockless dividers and filters to the active volume', () => {
-    const tree = [
-      {
-        id: 1,
-        kind: 'part' as const,
-        title: 'Part I',
-        word_count: 0,
-        block_count: 0,
-        can_merge_with_previous: false,
-        children: [
-          { id: 2, kind: 'front_matter' as const, title: 'Preface', word_count: 50, block_count: 2, can_merge_with_previous: false, children: [] },
-          { id: 3, kind: 'chapter' as const, title: '', display_title: 'Chapter 1', word_count: 100, block_count: 4, can_merge_with_previous: true, children: [] },
-        ],
-      },
-      {
-        id: 4,
-        kind: 'part' as const,
-        title: 'Part II',
-        word_count: 20,
-        block_count: 1,
-        can_merge_with_previous: false,
-        children: [
-          { id: 5, kind: 'chapter' as const, title: 'Chapter 2', word_count: 100, block_count: 4, can_merge_with_previous: false, children: [] },
-        ],
-      },
-    ];
-    expect(collectVolumeChapters(tree, [2, 3])).toEqual([
-      { id: 2, kind: 'front_matter', label: 'Preface' },
-      { id: 3, kind: 'chapter', label: 'Chapter 1' },
-    ]);
-    // Container with own intro blocks (id 4) is printable when assigned to the active volume.
-    expect(collectVolumeChapters(tree, [4, 5])).toEqual([
-      { id: 4, kind: 'part', label: 'Part II' },
-      { id: 5, kind: 'chapter', label: 'Chapter 2' },
-    ]);
+  it('page_number_start.node_id setter requires membership in core-supplied volumeChapters', () => {
+    const settings = makeTestVolumeSettings();
+    const volumeChapters = Array.from({ length: 250 }, (_, i) => ({
+      id: i + 1,
+      kind: 'chapter' as const,
+      label: `Chapter ${i + 1}`,
+    }));
+    const noopText = { draft: null, error: null, setDraft: () => {}, commit: async () => {}, cancel: () => {} };
+    const sections = buildBookOptionsSections({
+      bounds,
+      fontFamilies: ['Liberation Serif'],
+      ornaments: [],
+      initialsByLetter: {},
+      artworkDiagnostics: [],
+      defaultChapterLabel: { before: 'Chapter ', after: '' },
+      defaultTocTitle: 'Contents',
+      language: settings.language ?? null,
+      locale: 'en',
+      bookHasGroups: false,
+      volumeChapters,
+      maxTocLevel: 2,
+      customPageCount: 0,
+      labelTextField: noopText,
+      inkField: noopText,
+      sceneBreakField: noopText,
+      tocTitleField: noopText,
+      t: (k) => k,
+      tp: (k) => k,
+      onOpenAssets: () => {},
+      onOpenBookPages: () => {},
+    });
+    const values = {
+      ...settings.layout,
+      page_number_start: { mode: 'chapter' as const, node_id: 240 },
+      toc: settings.toc,
+    };
+    let checked = false;
+    walkSectionFields(sections, ({ field }) => {
+      if (field.id !== 'page_number_start.node_id') return;
+      expect(field.control).toBe('select');
+      if (field.control !== 'select') return;
+      checked = true;
+      expect(field.set!('', values)).toEqual({});
+      expect(field.set!('999', values)).toEqual({});
+      expect(field.set!('240', values)).toEqual({
+        page_number_start: { mode: 'chapter', node_id: 240 },
+      });
+      const opts = typeof field.options === 'function' ? field.options(values) : (field.options ?? []);
+      expect(opts).toHaveLength(250);
+      expect(opts[239]).toEqual({ value: '240', label: 'Chapter 240' });
+    });
+    expect(checked).toBe(true);
   });
 });

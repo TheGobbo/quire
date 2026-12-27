@@ -573,7 +573,7 @@ fn answer_request(
 
 /// Reads the whole body as one JSON value of `T`.
 fn parse_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Rejection> {
-    let value = crate::mcp::parse_json_value_strict(body)
+    let value = quire_core::json_strict::parse_json_value_strict(body)
         .map_err(|e| Rejection::invalid_input(&e.to_string()))?;
     serde_json::from_value(value).map_err(|e| Rejection::invalid_input(&e.to_string()))
 }
@@ -583,7 +583,7 @@ fn parse_command_args<A>(body: &[u8]) -> Result<A, Rejection>
 where
     A: serde::de::DeserializeOwned + schemars::JsonSchema + 'static,
 {
-    let value: serde_json::Value = crate::mcp::parse_json_value_strict(body)
+    let value: serde_json::Value = quire_core::json_strict::parse_json_value_strict(body)
         .map_err(|e| Rejection::from(&SessionError::InvalidInput(e.to_string())))?;
     parse_validated_json(&value).map_err(|structured| Rejection::structured(&structured))
 }
@@ -1376,7 +1376,7 @@ fn handle_mcp_post(ex: &mut Exchange<'_>, body: BoundedBody, skip_file_output: b
     let state = ex.state;
     // Parse the JSON-RPC body exactly once (rejecting duplicate keys identically to WASM direct
     // deserialization) and drop the raw byte buffer before tool dispatch.
-    let parsed_res = crate::mcp::parse_json_value_strict(&body);
+    let parsed_res = quire_core::json_strict::parse_json_value_strict(&body);
     drop(body);
     let opts = ResponseOptions {
         session_id: ex.session_id,

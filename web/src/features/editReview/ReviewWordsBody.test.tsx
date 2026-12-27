@@ -591,16 +591,24 @@ it('uses singular nouns in the Review Words summary when a single group or hit i
   expect(status.getAttribute('title')).toBe('2 words scanned');
 });
 
-it('keeps Allowed count and Restore working via a filtered read even if the initial unfiltered read failed', async () => {
+it('keeps confirmed Allowed total across filter clear, hides stale read error during healthy filtered reads, and restores cleanly', async () => {
   const { state, store, client } = await mount('The l0ve and etext.');
   await click(group('mixed_digit'));
   await click(byId('word-allow'));
   await scan();
-  expect(state().acceptedWords?.total).toBe(1);
+  await click(group('source_marker'));
+  await click(byId('word-allow'));
+  await scan();
+  expect(state().acceptedWords?.total).toBe(2);
   // Simulate an initially failed unfiltered read while filtered reads succeed.
   const baseList = client.listAcceptedWords;
+  let unfilteredCalls = 0;
+  let failUnfiltered = true;
   vi.spyOn(client, 'listAcceptedWords').mockImplementation(async (filter?: string) => {
-    if (!filter) throw new QuireError('Temporary failure', 'network_error');
+    if (!filter) {
+      unfilteredCalls += 1;
+      if (failUnfiltered) throw new QuireError('Temporary failure', 'network_error');
+    }
     return baseList(filter);
   });
   await act(async () => { store.setState({ acceptedWords: null }); });
@@ -608,10 +616,39 @@ it('keeps Allowed count and Restore working via a filtered read even if the init
   await click(byId('accepted-words'));
   await fill('word-filter', 'l0ve');
   await scan();
-  expect(byId('accepted-words').textContent).toBe('Allowed (1)');
+  expect(byId('accepted-words').textContent).toBe('Allowed (2)');
   expect(byId('word-allowed-list').textContent).toContain('l0ve');
-  await click(button('Restore'));
+  expect(document.body.textContent).not.toContain('Could not scan words');
+
+  // Clearing the filter keeps the revision-scoped confirmed total (2) and retries the unfiltered read.
+  const callsBeforeClear = unfilteredCalls;
+  await fill('word-filter', '');
   await scan();
-  expect(state().acceptedWords?.total).toBe(0);
+  expect(unfilteredCalls).toBeGreaterThan(callsBeforeClear);
+  expect(byId('accepted-words').textContent).toBe('Allowed (2)');
+
+  // Restore works directly from a filtered read even when the unfiltered read is still failing.
+  await fill('word-filter', 'l0ve');
+  await scan();
+  failUnfiltered = false;
+  const restoreBtn = button('Restore');
+  expect(restoreBtn.getAttribute('aria-label')).toBe('Restore “l0ve”');
+  await click(restoreBtn);
+  await scan();
+  expect(state().acceptedWords?.total).toBe(1);
+  expect(byId('accepted-words').textContent).toBe('Allowed (1)');
+  await click(byId('word-list-flagged'));
+  await scan();
   expect(group('mixed_digit')).toBeTruthy();
+});
+
+it('clamps oversized word filter pastes to core ContractBounds.edit.max_word_filter_chars', async () => {
+  const { state, client } = await mount('The l0ve and etext.');
+  const maxChars = state().volumeSettings!.bounds.edit.max_word_filter_chars;
+  const spy = vi.spyOn(client, 'listAcceptedWords');
+  await click(byId('accepted-words'));
+  await fill('word-filter', '漢'.repeat(175_000));
+  await scan();
+  expect(state().editTool.wordFilter.length).toBe(maxChars);
+  expect(spy).toHaveBeenCalledWith('漢'.repeat(maxChars));
 });

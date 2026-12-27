@@ -551,10 +551,29 @@ describe('BookOptionsPreview schematic diagram', () => {
     });
     expect(chVol2).toMatch(/data-testid="book-preview-folio-opener"[^>]*data-size-pt="11\.5"[^>]*><span>241<\/span>/);
 
-    // Body spread folios reflect page_number_size_pt independently from running_head_size_pt.
+    // Body spread folios reflect page_number_size_pt independently from running_head_size_pt,
+    // and every adjacent 0.5 pt step from min to max strictly increases rendered --x-fs and --x-lh.
     const bodySmall = render('body', { page_number_position: 'top_outer', page_number_size_pt: 6.5, running_head_size_pt: 12 });
     const bodyLarge = render('body', { page_number_position: 'top_outer', page_number_size_pt: 12, running_head_size_pt: 6.5 });
     expect(bodySmall).toContain('data-size-pt="6.5"');
     expect(bodyLarge).toContain('data-size-pt="12"');
+
+    let prevFs = 0;
+    let prevLh = 0;
+    for (
+      let pt = TEST_CONTRACT_BOUNDS.layout.page_number_size_pt.min;
+      pt <= TEST_CONTRACT_BOUNDS.layout.page_number_size_pt.max + 1e-6;
+      pt = Number((pt + 0.5).toFixed(1))
+    ) {
+      const html = render('body', { page_number_position: 'bottom_center', page_number_size_pt: pt });
+      const match = html.match(/--x-fs:([0-9.]+);--x-lh:([0-9.]+)[^>]*data-testid="book-preview-folio-verso"/);
+      expect(match, `expected folio font-size variables at ${pt} pt`).not.toBeNull();
+      const fs = Number(match![1]);
+      const lh = Number(match![2]);
+      expect(fs, `font size at ${pt} pt must exceed previous step`).toBeGreaterThan(prevFs);
+      expect(lh, `line height at ${pt} pt must exceed previous step`).toBeGreaterThan(prevLh);
+      prevFs = fs;
+      prevLh = lh;
+    }
   });
 });
