@@ -669,6 +669,15 @@ pub(super) fn collect_content_warnings(
                 scan.scan_str(sub, false);
             }
         }
+    } else {
+        let mut seen_parts = HashSet::new();
+        for node in nodes {
+            if let Some((anc_id, anc)) = text.running_head_part_title(layout, node)
+                && seen_parts.insert(anc_id)
+            {
+                scan.scan_str(anc, false);
+            }
+        }
     }
     for page in &layout.added_pages {
         if !page.enabled {
@@ -691,9 +700,11 @@ pub(super) fn collect_content_warnings(
     let mut skipped_cursive_drop_cap = false;
     for node in nodes {
         let display_title = text.title(node);
-        scan.scan_str(display_title, false);
-        if let Some(ref mut hg) = heading_glyphs {
-            hg.scan_str(fonts, display_title);
+        if openings.is_some() || !text.opens_divider(node) {
+            scan.scan_str(display_title, false);
+            if let Some(ref mut hg) = heading_glyphs {
+                hg.scan_str(fonts, display_title);
+            }
         }
         if let Some(label) = text.chapter_label(layout, node) {
             scan.scan_str(&label, false);

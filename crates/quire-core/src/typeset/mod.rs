@@ -821,6 +821,9 @@ pub(crate) struct CachedChapterPreviewDoc {
     pub(crate) slice_clipped_tail: bool,
     /// `true` when a block inside this slice was lossily truncated to stay within preview budgets.
     pub(crate) has_lossy_clip: bool,
+    /// `true` when `ExactProof` stopped before an oversized block without clipping it, so even
+    /// interactive callers must recompile before displaying the incomplete trailing page.
+    pub(crate) stopped_before_oversized: bool,
     pub(crate) stable_total_est: Option<usize>,
     pub(crate) total_chapter_pages: usize,
     pub(crate) document: PagedDocument,
@@ -867,7 +870,7 @@ impl CachedChapterPreviewDoc {
         let requested_end = page_offset.saturating_add(max_pages.clamp(1, 32));
         if !self.slice_clipped_tail {
             page_offset < slice_end
-        } else if slice_mode == PreviewSliceMode::ExactProof {
+        } else if slice_mode == PreviewSliceMode::ExactProof || self.stopped_before_oversized {
             requested_end < slice_end
         } else {
             requested_end <= slice_end
@@ -1048,7 +1051,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
     memory_profile: MemoryProfile,
     chapter_numbers: &ChapterNumbers,
     continued_containers: &BTreeSet<NodeId>,
-    asset_cache: Option<&mut PreparedAssetCache>,
+    mut asset_cache: Option<&mut PreparedAssetCache>,
     doc_cache: Option<&mut Option<CachedChapterPreviewDoc>>,
     state_version: u64,
     font_rev: u64,
@@ -1083,249 +1086,336 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
     let target_pages_clamped = max_pages.clamp(1, 32);
     let end_target = page_offset.saturating_add(target_pages_clamped);
     let est_full_pages = crate::structure::estimate_node_raw_pages(node, &preview_book.layout);
+    let chapter_nested_blocks: usize = node
+        .blocks
+        .iter()
+        .map(count_nested_blocks)
+        .fold(0usize, usize::saturating_add);
     let chapter_chars: usize = node.blocks.iter().map(block_text_bytes).sum();
     let chapter_table_cells: usize = node
         .blocks
         .iter()
         .map(crate::structure::count_block_table_cells)
         .fold(0usize, usize::saturating_add);
-    let exceeds_single_shot_budget = node.blocks.len() > MAX_PREVIEW_BLOCKS
+    let exceeds_single_shot_budget = chapter_nested_blocks > MAX_PREVIEW_BLOCKS
         || node.own_word_count() > MAX_PREVIEW_WORDS
         || chapter_chars > MAX_PREVIEW_CHARS
         || chapter_table_cells > MAX_PREVIEW_TABLE_CELLS
         || est_full_pages > MAX_PREVIEW_EST_PAGES;
-    let (
-        sliced_node_owned,
-        was_truncated,
-        slice_clipped_tail,
-        has_lossy_clip,
-        slice_start_idx,
-        approx_page_base,
-        stable_total_est,
-    ) = if exceeds_single_shot_budget {
-        let body_h_pt = ((preview_book.layout.trim_height_mm
-            - preview_book.layout.margin_top_mm
-            - preview_book.layout.margin_bottom_mm)
-            * (72.0 / 25.4))
-            .max(12.0);
-        let line_step = preview_book
-            .layout
-            .leading_pt
-            .max(preview_book.layout.font_size_pt)
-            .max(4.0);
-        let lines_per_page = (body_h_pt / line_step).max(1.0);
-        let exact_proof = slice_mode == PreviewSliceMode::ExactProof;
-        let (start_idx, page_base) = if exact_proof {
-            (0, 0)
-        } else {
-            compute_preview_slice_origin(
-                &node.blocks,
-                &preview_book.layout,
-                page_offset,
-                lines_per_page,
-            )
-        };
-        let window_pages = end_target.saturating_sub(page_base);
-        let window_line_budget = (window_pages as f64 + 6.0) * lines_per_page;
-        let window_char_budget = if exact_proof {
-            MAX_PREVIEW_CHARS
-        } else {
-            window_pages
-                .saturating_add(6)
-                .saturating_mul(4_000)
-                .clamp(16_000, MAX_PREVIEW_CHARS)
-        };
-
-        let mut kept_blocks = Vec::new();
-        let mut acc_lines = 0.0f64;
-        let mut acc_words = 0usize;
-        let mut acc_chars = 0usize;
-        let mut acc_table_cells = 0usize;
-        let mut clipped_block = false;
-        for blk in &node.blocks[start_idx..] {
-            let blk_chars = block_text_bytes(blk);
-            let blk_words = blk.word_count();
-            let blk_table_cells = crate::structure::count_block_table_cells(blk);
-            if !kept_blocks.is_empty()
-                && (kept_blocks.len() >= MAX_PREVIEW_BLOCKS
-                    || acc_words >= MAX_PREVIEW_WORDS
-                    || (kept_blocks.len() >= 12 && acc_lines >= window_line_budget))
-            {
-                break;
-            }
-            let exceeds_chars = acc_chars.saturating_add(blk_chars) > window_char_budget;
-            let exceeds_words = acc_words.saturating_add(blk_words) > MAX_PREVIEW_WORDS;
-            let exceeds_cells =
-                acc_table_cells.saturating_add(blk_table_cells) > MAX_PREVIEW_TABLE_CELLS;
-            if exceeds_chars || exceeds_words || exceeds_cells {
-                if !exact_proof {
-                    let mut rem_chars = window_char_budget.saturating_sub(acc_chars);
-                    let mut rem_words = MAX_PREVIEW_WORDS.saturating_sub(acc_words);
-                    let mut rem_cells = MAX_PREVIEW_TABLE_CELLS.saturating_sub(acc_table_cells);
-                    if kept_blocks.is_empty() {
-                        rem_chars = rem_chars.clamp(4_096, MAX_PREVIEW_CHARS);
-                        rem_words = rem_words.max(1);
-                    }
-                    if (kept_blocks.is_empty()
-                        || (acc_lines < window_line_budget && rem_chars >= 1_024))
-                        && rem_words > 0
-                        && let Some(truncated_blk) = truncate_block_for_preview(
-                            blk,
-                            &mut rem_chars,
-                            &mut rem_words,
-                            &mut rem_cells,
-                        )
-                    {
-                        kept_blocks.push(truncated_blk);
-                        clipped_block = true;
-                    }
-                }
-                break;
-            }
-            acc_lines += crate::structure::estimate_block_lines(blk, &preview_book.layout);
-            acc_words = acc_words.saturating_add(blk_words);
-            acc_chars = acc_chars.saturating_add(blk_chars);
-            acc_table_cells = acc_table_cells.saturating_add(blk_table_cells);
-            kept_blocks.push(blk.clone());
-        }
-        let clipped_tail = clipped_block || start_idx + kept_blocks.len() < node.blocks.len();
-        let lossy_clip =
-            clipped_block || (exact_proof && kept_blocks.is_empty() && !node.blocks.is_empty());
-        let truncated = start_idx > 0 || clipped_tail;
-        let stable_est = truncated.then(|| (est_full_pages.ceil() as usize).max(1));
-        (
-            Some(LiteraryNode {
-                id: node.id,
-                kind: node.kind,
-                title: node.title.clone(),
-                blocks: kept_blocks,
-                children: Vec::new(),
-            }),
-            truncated,
-            clipped_tail,
-            lossy_clip,
-            start_idx,
-            page_base,
-            stable_est,
-        )
-    } else {
-        (None, false, false, false, 0, 0, None)
-    };
-    let effective_node = sliced_node_owned.as_ref().unwrap_or(node);
-    // Remap `keep_with_next_blocks` and per-occurrence image caption overrides into the sliced
-    // preview window so a shifted window keeps the intended block sticky and captioned.
-    if was_truncated
-        && let Some(indices) = preview_book.layout.keep_with_next_blocks.get_mut(&node.id)
-    {
-        *indices =
-            remap_keep_with_next_indices(indices, slice_start_idx, effective_node.blocks.len());
-    }
-    let remapped_image_overrides = if was_truncated
-        && slice_start_idx > 0
-        && image_overrides
-            .values()
-            .any(|s| !s.occurrence_caption_overrides.is_empty())
-    {
-        let mut cloned = image_overrides.clone();
-        for spec in cloned.values_mut() {
-            if spec.occurrence_caption_overrides.is_empty() {
-                continue;
-            }
-            let mut next_map = BTreeMap::new();
-            for (key, val) in std::mem::take(&mut spec.occurrence_caption_overrides) {
-                if let Some((nid, mut path)) = ImageSpec::parse_occurrence_key(&key)
-                    && nid == node.id
-                {
-                    if let Some(first) = path.first_mut()
-                        && *first >= slice_start_idx
-                        && *first - slice_start_idx < effective_node.blocks.len()
-                    {
-                        *first -= slice_start_idx;
-                        next_map.insert(ImageSpec::occurrence_key_path(nid, &path), val);
-                    }
-                } else {
-                    next_map.insert(key, val);
-                }
-            }
-            spec.occurrence_caption_overrides = next_map;
-        }
-        Some(cloned)
-    } else {
-        None
-    };
-    let effective_image_overrides = remapped_image_overrides.as_ref().unwrap_or(image_overrides);
-
-    let needed = collect_needed_assets(effective_node, &preview_book.layout);
-    let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets_bytes(
-        &work.assets,
-        extra_assets,
-        effective_image_overrides,
-        &preview_book.layout,
-        Some(&needed),
-        asset_cache,
-        memory_profile != MemoryProfile::LowMemory,
-    );
-
+    let exact_proof = slice_mode == PreviewSliceMode::ExactProof;
+    let body_h_pt = ((preview_book.layout.trim_height_mm
+        - preview_book.layout.margin_top_mm
+        - preview_book.layout.margin_bottom_mm)
+        * (72.0 / 25.4))
+        .max(12.0);
+    let line_step = preview_book
+        .layout
+        .leading_pt
+        .max(preview_book.layout.font_size_pt)
+        .max(4.0);
+    let lines_per_page = (body_h_pt / line_step).max(1.0);
+    let orig_kwn = preview_book
+        .layout
+        .keep_with_next_blocks
+        .get(&node.id)
+        .cloned();
     let display_title =
         work.resolved_node_title(node.id, work.language_for(&book.layout), chapter_numbers);
     // Never spend preview pages on outer Volume/Part half-title dividers; preview the chapter itself.
     let zero_heading_tracking = volume_zero_heading_tracking(work, book)
         || display_title.chars().any(is_cursive_joining_char);
-    let source = generate_typst_source_with_page_offset(
-        work,
-        &preview_book,
-        &[effective_node],
-        &prepared_assets,
-        effective_image_overrides,
-        false,
-        Some(fonts),
-        &BTreeSet::new(),
-        zero_heading_tracking,
-        chapter_numbers,
+
+    let mut ignore_soft_line_budget = false;
+    let (
+        was_truncated,
+        slice_clipped_tail,
+        has_lossy_clip,
+        stopped_before_oversized,
+        slice_start_idx,
         approx_page_base,
-    );
-    let world = QuireWorld::new_with_bytes(library, source.markup, fonts, virtual_files);
-    let warned = typst::compile::<PagedDocument>(&world);
-    let mut structured_warnings = collect_content_warnings(
-        work,
-        &preview_book,
-        &[effective_node],
-        false,
-        fonts,
-        effective_image_overrides,
-        &prepared_assets,
-        &bad_assets,
-        &BTreeSet::new(),
-        chapter_numbers,
-    );
-    structured_warnings.extend(source.warnings);
-    if was_truncated {
-        if slice_start_idx == 0 {
-            structured_warnings.push(StructuredWarning::general(format!(
-                "chapter exceeded preview budget and was truncated to its opening {} blocks for fast preview",
-                effective_node.blocks.len()
-            )));
+        stable_total_est,
+        document,
+        world_source,
+        source_blocks,
+        structured_warnings,
+    ) = loop {
+        if let Some(ref orig) = orig_kwn {
+            preview_book
+                .layout
+                .keep_with_next_blocks
+                .insert(node.id, orig.clone());
+        }
+        let (
+            sliced_node_owned,
+            was_truncated,
+            slice_clipped_tail,
+            has_lossy_clip,
+            stopped_before_oversized,
+            stopped_at_soft_line_budget,
+            slice_start_idx,
+            approx_page_base,
+            stable_total_est,
+        ) = if exceeds_single_shot_budget {
+            let (start_idx, page_base) = if exact_proof {
+                (0, 0)
+            } else {
+                compute_preview_slice_origin(
+                    &node.blocks,
+                    &preview_book.layout,
+                    image_overrides,
+                    page_offset,
+                    lines_per_page,
+                )
+            };
+            let window_pages = end_target.saturating_sub(page_base);
+            let window_line_budget = (window_pages as f64 + 6.0) * lines_per_page;
+            let window_char_budget = if exact_proof {
+                MAX_PREVIEW_CHARS
+            } else {
+                window_pages
+                    .saturating_add(6)
+                    .saturating_mul(4_000)
+                    .clamp(16_000, MAX_PREVIEW_CHARS)
+            };
+
+            let mut kept_blocks = Vec::new();
+            let mut acc_blocks = 0usize;
+            let mut acc_lines = 0.0f64;
+            let mut acc_words = 0usize;
+            let mut acc_chars = 0usize;
+            let mut acc_table_cells = 0usize;
+            let mut clipped_block = false;
+            let mut stopped_oversized = false;
+            let mut stopped_soft_lines = false;
+            for blk in &node.blocks[start_idx..] {
+                let blk_blocks = count_nested_blocks(blk);
+                let blk_chars = block_text_bytes(blk);
+                let blk_words = blk.word_count();
+                let blk_table_cells = crate::structure::count_block_table_cells(blk);
+                if !kept_blocks.is_empty()
+                    && (acc_blocks >= MAX_PREVIEW_BLOCKS || acc_words >= MAX_PREVIEW_WORDS)
+                {
+                    break;
+                }
+                if !ignore_soft_line_budget
+                    && !kept_blocks.is_empty()
+                    && acc_blocks >= 12
+                    && acc_lines >= window_line_budget
+                {
+                    stopped_soft_lines = true;
+                    break;
+                }
+                let exceeds_blocks = acc_blocks.saturating_add(blk_blocks) > MAX_PREVIEW_BLOCKS;
+                let exceeds_chars = acc_chars.saturating_add(blk_chars) > window_char_budget;
+                let exceeds_words = acc_words.saturating_add(blk_words) > MAX_PREVIEW_WORDS;
+                let exceeds_cells =
+                    acc_table_cells.saturating_add(blk_table_cells) > MAX_PREVIEW_TABLE_CELLS;
+                if exceeds_blocks || exceeds_chars || exceeds_words || exceeds_cells {
+                    if exact_proof {
+                        stopped_oversized = true;
+                    } else {
+                        let mut budget = PreviewTruncateBudget {
+                            rem_bytes: window_char_budget.saturating_sub(acc_chars),
+                            rem_words: MAX_PREVIEW_WORDS.saturating_sub(acc_words),
+                            rem_cells: MAX_PREVIEW_TABLE_CELLS.saturating_sub(acc_table_cells),
+                            rem_blocks: MAX_PREVIEW_BLOCKS.saturating_sub(acc_blocks),
+                            hit_limit: false,
+                        };
+                        if kept_blocks.is_empty() {
+                            budget.rem_bytes = budget.rem_bytes.clamp(4_096, MAX_PREVIEW_CHARS);
+                            budget.rem_words = budget.rem_words.max(1);
+                            budget.rem_cells = budget.rem_cells.max(1);
+                            budget.rem_blocks = budget.rem_blocks.max(1);
+                        }
+                        if (kept_blocks.is_empty()
+                            || (acc_lines < window_line_budget && budget.rem_bytes >= 1_024))
+                            && budget.rem_words > 0
+                            && budget.rem_blocks > 0
+                            && let Some(truncated_blk) =
+                                truncate_block_for_preview(blk, &mut budget)
+                        {
+                            kept_blocks.push(truncated_blk);
+                            clipped_block = true;
+                        }
+                    }
+                    break;
+                }
+                acc_lines += effective_preview_block_lines(
+                    blk,
+                    &preview_book.layout,
+                    image_overrides,
+                    lines_per_page,
+                );
+                acc_blocks = acc_blocks.saturating_add(blk_blocks);
+                acc_words = acc_words.saturating_add(blk_words);
+                acc_chars = acc_chars.saturating_add(blk_chars);
+                acc_table_cells = acc_table_cells.saturating_add(blk_table_cells);
+                kept_blocks.push(blk.clone());
+            }
+            let clipped_tail = clipped_block || start_idx + kept_blocks.len() < node.blocks.len();
+            let lossy_clip = clipped_block || (kept_blocks.is_empty() && !node.blocks.is_empty());
+            let truncated = start_idx > 0 || clipped_tail;
+            let stable_est = truncated.then(|| (est_full_pages.ceil() as usize).max(1));
+            (
+                Some(LiteraryNode {
+                    id: node.id,
+                    kind: node.kind,
+                    title: node.title.clone(),
+                    blocks: kept_blocks,
+                    children: Vec::new(),
+                }),
+                truncated,
+                clipped_tail,
+                lossy_clip,
+                stopped_oversized,
+                stopped_soft_lines,
+                start_idx,
+                page_base,
+                stable_est,
+            )
         } else {
-            structured_warnings.push(StructuredWarning::general(format!(
-                "chapter exceeded preview budget and is showing a window of {} blocks starting at block {} (around page {})",
-                effective_node.blocks.len(),
-                slice_start_idx + 1,
-                approx_page_base + 1,
-            )));
+            (None, false, false, false, false, false, 0, 0, None)
+        };
+        let effective_node = sliced_node_owned.as_ref().unwrap_or(node);
+        // Remap `keep_with_next_blocks` and per-occurrence image caption overrides into the sliced
+        // preview window so a shifted window keeps the intended block sticky and captioned.
+        if was_truncated
+            && let Some(indices) = preview_book.layout.keep_with_next_blocks.get_mut(&node.id)
+        {
+            *indices =
+                remap_keep_with_next_indices(indices, slice_start_idx, effective_node.blocks.len());
         }
-    }
-    push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
-    let document = match warned.output {
-        Ok(doc) => doc,
-        Err(errs) => {
-            evict_typst_cache();
-            let joined = errs
-                .into_iter()
-                .map(|e| e.message.to_string())
-                .collect::<Vec<_>>()
-                .join("\n");
-            return Err(TypesetError::Compile(joined));
+        let remapped_image_overrides = if was_truncated
+            && slice_start_idx > 0
+            && image_overrides
+                .values()
+                .any(|s| !s.occurrence_caption_overrides.is_empty())
+        {
+            let mut cloned = image_overrides.clone();
+            for spec in cloned.values_mut() {
+                if spec.occurrence_caption_overrides.is_empty() {
+                    continue;
+                }
+                let mut next_map = BTreeMap::new();
+                for (key, val) in std::mem::take(&mut spec.occurrence_caption_overrides) {
+                    if let Some((nid, mut path)) = ImageSpec::parse_occurrence_key(&key)
+                        && nid == node.id
+                    {
+                        if let Some(first) = path.first_mut()
+                            && *first >= slice_start_idx
+                            && *first - slice_start_idx < effective_node.blocks.len()
+                        {
+                            *first -= slice_start_idx;
+                            next_map.insert(ImageSpec::occurrence_key_path(nid, &path), val);
+                        }
+                    } else {
+                        next_map.insert(key, val);
+                    }
+                }
+                spec.occurrence_caption_overrides = next_map;
+            }
+            Some(cloned)
+        } else {
+            None
+        };
+        let effective_image_overrides =
+            remapped_image_overrides.as_ref().unwrap_or(image_overrides);
+
+        let needed = collect_needed_assets(effective_node, &preview_book.layout);
+        let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets_bytes(
+            &work.assets,
+            extra_assets,
+            effective_image_overrides,
+            &preview_book.layout,
+            Some(&needed),
+            asset_cache.as_deref_mut(),
+            memory_profile != MemoryProfile::LowMemory,
+        );
+
+        let source = generate_typst_source_with_page_offset(
+            work,
+            &preview_book,
+            &[effective_node],
+            &prepared_assets,
+            effective_image_overrides,
+            false,
+            Some(fonts),
+            &BTreeSet::new(),
+            zero_heading_tracking,
+            chapter_numbers,
+            approx_page_base,
+        );
+        let world = QuireWorld::new_with_bytes(library, source.markup, fonts, virtual_files);
+        let warned = typst::compile::<PagedDocument>(&world);
+        let mut structured_warnings = collect_content_warnings(
+            work,
+            &preview_book,
+            &[effective_node],
+            false,
+            fonts,
+            effective_image_overrides,
+            &prepared_assets,
+            &bad_assets,
+            &BTreeSet::new(),
+            chapter_numbers,
+        );
+        structured_warnings.extend(source.warnings);
+        if was_truncated {
+            if slice_start_idx == 0 {
+                structured_warnings.push(StructuredWarning::general(format!(
+                    "chapter exceeded preview budget and was truncated to its opening {} blocks for fast preview",
+                    effective_node.blocks.len()
+                )));
+            } else {
+                structured_warnings.push(StructuredWarning::general(format!(
+                    "chapter exceeded preview budget and is showing a window of {} blocks starting at block {} (around page {})",
+                    effective_node.blocks.len(),
+                    slice_start_idx + 1,
+                    approx_page_base + 1,
+                )));
+            }
         }
+        push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
+        let document = match warned.output {
+            Ok(doc) => doc,
+            Err(errs) => {
+                evict_typst_cache();
+                let joined = errs
+                    .into_iter()
+                    .map(|e| e.message.to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Err(TypesetError::Compile(joined));
+            }
+        };
+
+        // If `ExactProof` stopped early solely on the soft line estimate before clearing the
+        // requested proof window, retry once up to the hard preview ceilings so overestimates
+        // (e.g., many compact images or short blocks) never cause cache-dependent proof failures.
+        if exact_proof
+            && !ignore_soft_line_budget
+            && stopped_at_soft_line_budget
+            && slice_clipped_tail
+            && document.pages().len() <= end_target
+        {
+            drop(document);
+            ignore_soft_line_budget = true;
+            continue;
+        }
+
+        break (
+            was_truncated,
+            slice_clipped_tail,
+            has_lossy_clip,
+            stopped_before_oversized,
+            slice_start_idx,
+            approx_page_base,
+            stable_total_est,
+            document,
+            world.source,
+            source.blocks,
+            structured_warnings,
+        );
     };
 
     let slice_pages = document.pages().len();
@@ -1339,9 +1429,8 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
     } else {
         approx_page_base.saturating_add(1)
     };
-    let can_cache = !(slice_mode == PreviewSliceMode::ExactProof
-        && effective_node.blocks.is_empty()
-        && !node.blocks.is_empty());
+    let can_cache =
+        !(exact_proof && (has_lossy_clip || (slice_clipped_tail && slice_pages <= end_target)));
     let cached_doc = CachedChapterPreviewDoc {
         state_version,
         font_rev,
@@ -1355,11 +1444,12 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
         was_truncated,
         slice_clipped_tail,
         has_lossy_clip,
+        stopped_before_oversized,
         stable_total_est,
         total_chapter_pages,
         document,
-        world_source: world.source,
-        source_blocks: source.blocks,
+        world_source,
+        source_blocks,
         base_warnings: structured_warnings,
         image_pages,
     };
@@ -2272,6 +2362,45 @@ fn block_text_bytes(block: &crate::model::Block) -> usize {
     }
 }
 
+/// Counts `block` plus nested `BlockQuote` children and `List` items so deeply or widely nested
+/// containers cannot bypass `MAX_PREVIEW_BLOCKS`.
+fn count_nested_blocks(block: &crate::model::Block) -> usize {
+    match block {
+        crate::model::Block::BlockQuote(children) => children
+            .iter()
+            .map(count_nested_blocks)
+            .fold(1usize, usize::saturating_add),
+        crate::model::Block::List { items, .. } => 1usize.saturating_add(items.len()),
+        _ => 1,
+    }
+}
+
+/// Estimates lines occupied by `block` for preview slicing, honoring `ImagePlacement::Hidden`
+/// (zero height) and `ImagePlacement::FullPagePlate` (one full page).
+fn effective_preview_block_lines(
+    block: &crate::model::Block,
+    layout: &LayoutSpec,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    lines_per_page: f64,
+) -> f64 {
+    match block {
+        crate::model::Block::Image { asset_id, .. } => {
+            match image_overrides.get(asset_id).map(|s| s.placement) {
+                Some(crate::model::ImagePlacement::Hidden) => 0.0,
+                Some(crate::model::ImagePlacement::FullPagePlate) => lines_per_page,
+                _ => crate::structure::estimate_block_lines(block, layout),
+            }
+        }
+        crate::model::Block::BlockQuote(children) => children
+            .iter()
+            .map(|child| {
+                effective_preview_block_lines(child, layout, image_overrides, lines_per_page)
+            })
+            .sum(),
+        _ => crate::structure::estimate_block_lines(block, layout),
+    }
+}
+
 /// Chooses `(slice_start_idx, approx_page_base)` for a bounded mid-chapter interactive preview.
 ///
 /// Guarantees:
@@ -2279,11 +2408,11 @@ fn block_text_bytes(block: &crate::model::Block) -> usize {
 ///   margins and `calc.even(here().page())`) matches the unsliced chapter.
 /// - `(approx_page_base == 0) == (slice_start_idx == 0)` so a shifted slice never advertises page 0.
 /// - When `slice_start_idx > 0`, `approx_page_base <= page_offset.saturating_sub(2)` and
-///   `skipped_lines / lines_per_page` is within `0.25` pages of `approx_page_base` (never admitting
-///   exact 0.5-page ties).
+///   `|skipped_lines / lines_per_page - approx_page_base| <= 0.25` (never admitting 0.5-page ties).
 fn compute_preview_slice_origin(
     blocks: &[crate::model::Block],
     layout: &LayoutSpec,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
     page_offset: usize,
     lines_per_page: f64,
 ) -> (usize, usize) {
@@ -2291,161 +2420,218 @@ fn compute_preview_slice_origin(
     if skip_pages_goal == 0 || blocks.len() <= 1 {
         return (0, 0);
     }
-    let skip_line_goal = skip_pages_goal as f64 * lines_per_page;
-    let mut start_idx = 0usize;
+    let max_skip_lines = (skip_pages_goal as f64 + 0.25) * lines_per_page;
     let mut skipped_lines = 0.0f64;
+    let mut best: Option<(usize, usize, f64)> = None;
     for (i, blk) in blocks.iter().enumerate() {
         if i + 1 == blocks.len() {
-            start_idx = i;
             break;
         }
-        let blk_lines = crate::structure::estimate_block_lines(blk, layout);
-        if skipped_lines + blk_lines > skip_line_goal {
-            start_idx = i;
+        skipped_lines +=
+            effective_preview_block_lines(blk, layout, image_overrides, lines_per_page);
+        if skipped_lines > max_skip_lines {
             break;
         }
-        skipped_lines += blk_lines;
-        start_idx = i + 1;
-    }
-
-    // Round up only when skipped lines are within 0.25 pages of an integer page boundary so an
-    // exact 0.5-page tie (e.g. 1.5 pages) never rounds up to 2.
-    let est_pages = |lines: f64| -> usize { ((lines / lines_per_page) + 0.25).floor() as usize };
-    let mut page_base = if start_idx == 0 {
-        0
-    } else {
-        est_pages(skipped_lines)
-    };
-    while start_idx > 0 && (page_base == 0 || !page_base.is_multiple_of(2)) {
-        let target_even = page_base & !1;
-        if target_even == 0 {
-            return (0, 0);
+        let ratio = skipped_lines / lines_per_page;
+        let nearest = ratio.round() as usize;
+        let err = (ratio - nearest as f64).abs();
+        if nearest > 0
+            && nearest.is_multiple_of(2)
+            && nearest <= skip_pages_goal
+            && err <= 0.25
+            && best.is_none_or(|(_, best_page, best_err)| {
+                nearest > best_page || (nearest == best_page && err < best_err)
+            })
+        {
+            best = Some((i + 1, nearest, err));
         }
-        let target_lines = target_even as f64 * lines_per_page;
-        while start_idx > 0 && skipped_lines > target_lines {
-            start_idx -= 1;
-            skipped_lines = (skipped_lines
-                - crate::structure::estimate_block_lines(&blocks[start_idx], layout))
-            .max(0.0);
-        }
-        page_base = if start_idx == 0 {
-            0
-        } else {
-            est_pages(skipped_lines)
-        };
     }
-    (start_idx, page_base)
+    best.map_or((0, 0), |(start_idx, page_base, _)| (start_idx, page_base))
 }
 
-fn truncate_str_by_budget(s: &str, rem_bytes: &mut usize, rem_words: &mut usize) -> String {
-    use crate::model::work::ScriptWordCounter;
-    if s.is_empty() || *rem_bytes == 0 {
+struct PreviewTruncateBudget {
+    rem_bytes: usize,
+    rem_words: usize,
+    rem_cells: usize,
+    rem_blocks: usize,
+    hit_limit: bool,
+}
+
+fn would_exceed_word_cap(
+    mut candidate: crate::model::work::ScriptWordCounter,
+    footnote_depth: usize,
+    max_words: usize,
+) -> bool {
+    for _ in 0..footnote_depth {
+        candidate.push("]");
+    }
+    candidate.finish() > max_words
+}
+
+fn truncate_str_bytes_only(s: &str, rem_bytes: &mut usize, hit_limit: &mut bool) -> String {
+    if s.is_empty() {
         return String::new();
     }
-    let mut counter = ScriptWordCounter::default();
     let mut end = 0usize;
-    let mut used_bytes = 0usize;
-    for (idx, ch) in s.char_indices() {
+    for ch in s.chars() {
         let ch_len = ch.len_utf8();
-        if used_bytes.saturating_add(ch_len) > *rem_bytes {
+        if end.saturating_add(ch_len) > *rem_bytes {
+            *hit_limit = true;
             break;
         }
-        let mut next = counter;
-        next.push(&s[idx..idx + ch_len]);
-        if next.finish() > *rem_words {
-            break;
-        }
-        counter = next;
-        used_bytes += ch_len;
-        end = idx + ch_len;
+        end += ch_len;
     }
-    let used_words = counter.finish();
-    *rem_bytes = rem_bytes.saturating_sub(used_bytes);
-    *rem_words = rem_words.saturating_sub(used_words);
+    *rem_bytes = rem_bytes.saturating_sub(end);
     s[..end].to_string()
 }
 
-fn truncate_inlines_for_preview(
+fn truncate_str_in_stream(
+    s: &str,
+    budget: &mut PreviewTruncateBudget,
+    counter: &mut crate::model::work::ScriptWordCounter,
+    footnote_depth: usize,
+    max_words: usize,
+) -> String {
+    if s.is_empty() {
+        return String::new();
+    }
+    let mut end = 0usize;
+    for (idx, ch) in s.char_indices() {
+        let ch_len = ch.len_utf8();
+        if end.saturating_add(ch_len) > budget.rem_bytes {
+            budget.hit_limit = true;
+            break;
+        }
+        let mut next = *counter;
+        next.push(&s[idx..idx + ch_len]);
+        if would_exceed_word_cap(next, footnote_depth, max_words) {
+            budget.hit_limit = true;
+            break;
+        }
+        *counter = next;
+        end += ch_len;
+    }
+    budget.rem_bytes = budget.rem_bytes.saturating_sub(end);
+    s[..end].to_string()
+}
+
+fn truncate_inlines_in_stream(
     inlines: &[crate::model::Inline],
-    rem_bytes: &mut usize,
-    rem_words: &mut usize,
+    budget: &mut PreviewTruncateBudget,
+    counter: &mut crate::model::work::ScriptWordCounter,
+    footnote_depth: usize,
+    max_words: usize,
 ) -> Vec<crate::model::Inline> {
     use crate::model::Inline;
     let mut out = Vec::new();
     for inline in inlines {
-        if *rem_bytes == 0 || *rem_words == 0 {
+        if budget.hit_limit {
             break;
         }
         match inline {
             Inline::Text(s) => {
-                let kept = truncate_str_by_budget(s, rem_bytes, rem_words);
-                let hit_limit = kept.len() < s.len();
-                if !kept.is_empty() {
+                let kept = truncate_str_in_stream(s, budget, counter, footnote_depth, max_words);
+                if !kept.is_empty() || (!budget.hit_limit && s.is_empty()) {
                     out.push(Inline::Text(kept));
-                }
-                if hit_limit {
-                    break;
                 }
             }
             Inline::Superscript(s) => {
-                let kept = truncate_str_by_budget(s, rem_bytes, rem_words);
-                let hit_limit = kept.len() < s.len();
-                if !kept.is_empty() {
+                let kept = truncate_str_in_stream(s, budget, counter, footnote_depth, max_words);
+                if !kept.is_empty() || (!budget.hit_limit && s.is_empty()) {
                     out.push(Inline::Superscript(kept));
-                }
-                if hit_limit {
-                    break;
                 }
             }
             Inline::Subscript(s) => {
-                let kept = truncate_str_by_budget(s, rem_bytes, rem_words);
-                let hit_limit = kept.len() < s.len();
-                if !kept.is_empty() {
+                let kept = truncate_str_in_stream(s, budget, counter, footnote_depth, max_words);
+                if !kept.is_empty() || (!budget.hit_limit && s.is_empty()) {
                     out.push(Inline::Subscript(kept));
-                }
-                if hit_limit {
-                    break;
                 }
             }
             Inline::Emphasis(children) => {
-                let kept = truncate_inlines_for_preview(children, rem_bytes, rem_words);
+                let kept = truncate_inlines_in_stream(
+                    children,
+                    budget,
+                    counter,
+                    footnote_depth,
+                    max_words,
+                );
                 if !kept.is_empty() {
                     out.push(Inline::Emphasis(kept));
                 }
             }
             Inline::Strong(children) => {
-                let kept = truncate_inlines_for_preview(children, rem_bytes, rem_words);
+                let kept = truncate_inlines_in_stream(
+                    children,
+                    budget,
+                    counter,
+                    footnote_depth,
+                    max_words,
+                );
                 if !kept.is_empty() {
                     out.push(Inline::Strong(kept));
                 }
             }
             Inline::Footnote(children) => {
-                if *rem_words < 2 || *rem_bytes < 3 {
+                if children.is_empty() {
+                    continue;
+                }
+                let saved_counter = *counter;
+                let mut open_counter = *counter;
+                open_counter.push(" [");
+                if would_exceed_word_cap(open_counter, footnote_depth + 1, max_words) {
+                    budget.hit_limit = true;
                     break;
                 }
-                *rem_bytes = rem_bytes.saturating_sub(3);
-                *rem_words = rem_words.saturating_sub(1);
-                let kept = truncate_inlines_for_preview(children, rem_bytes, rem_words);
-                if !kept.is_empty() {
+                *counter = open_counter;
+                let kept = truncate_inlines_in_stream(
+                    children,
+                    budget,
+                    counter,
+                    footnote_depth + 1,
+                    max_words,
+                );
+                if kept.is_empty() {
+                    *counter = saved_counter;
+                    if budget.hit_limit {
+                        break;
+                    }
+                } else {
+                    counter.push("]");
                     out.push(Inline::Footnote(kept));
                 }
             }
             Inline::Ruby { base, annotation } => {
-                let base_words = crate::model::work::count_script_words(base);
                 let needed_bytes = base.len().saturating_add(annotation.len());
-                if needed_bytes <= *rem_bytes && base_words <= *rem_words {
-                    *rem_bytes -= needed_bytes;
-                    *rem_words -= base_words;
-                    out.push(Inline::Ruby {
-                        base: base.clone(),
-                        annotation: annotation.clone(),
-                    });
-                } else {
+                if needed_bytes > budget.rem_bytes {
+                    budget.hit_limit = true;
                     break;
                 }
+                let mut next = *counter;
+                next.push(base);
+                if would_exceed_word_cap(next, footnote_depth, max_words) {
+                    budget.hit_limit = true;
+                    break;
+                }
+                budget.rem_bytes -= needed_bytes;
+                *counter = next;
+                out.push(Inline::Ruby {
+                    base: base.clone(),
+                    annotation: annotation.clone(),
+                });
             }
             Inline::LineBreak => {
-                *rem_bytes = rem_bytes.saturating_sub(1);
+                if budget.rem_bytes == 0 {
+                    budget.hit_limit = true;
+                    break;
+                }
+                let mut next = *counter;
+                next.push(" ");
+                if would_exceed_word_cap(next, footnote_depth, max_words) {
+                    budget.hit_limit = true;
+                    break;
+                }
+                budget.rem_bytes -= 1;
+                *counter = next;
                 out.push(Inline::LineBreak);
             }
         }
@@ -2453,71 +2639,121 @@ fn truncate_inlines_for_preview(
     out
 }
 
-/// Recursively truncates an oversized block for interactive preview while preserving structured
-/// semantics (quotes, lists, tables, hidden/visible images, inline styles) and enforcing Quire's
-/// canonical script-aware word and table-cell ceilings. Never synthesizes `[Image: ...]` text.
+fn truncate_inlines_for_preview(
+    inlines: &[crate::model::Inline],
+    budget: &mut PreviewTruncateBudget,
+) -> Vec<crate::model::Inline> {
+    let max_words = budget.rem_words;
+    let mut counter = crate::model::work::ScriptWordCounter::default();
+    let kept = truncate_inlines_in_stream(inlines, budget, &mut counter, 0, max_words);
+    let used_words = counter.finish();
+    debug_assert!(used_words <= max_words);
+    budget.rem_words = budget.rem_words.saturating_sub(used_words);
+    kept
+}
+
+/// Recursively truncates an oversized block to a strict prefix for interactive preview while
+/// preserving structured semantics (quotes, lists, tables, hidden/visible images, inline styles)
+/// and enforcing Quire's canonical byte, nested-block, script-word, and rectangular table-cell
+/// ceilings. Never synthesizes `[Image: ...]` text and never splices later siblings after hitting
+/// a limit.
 fn truncate_block_for_preview(
     block: &crate::model::Block,
-    rem_bytes: &mut usize,
-    rem_words: &mut usize,
-    rem_cells: &mut usize,
+    budget: &mut PreviewTruncateBudget,
 ) -> Option<crate::model::Block> {
     use crate::model::Block;
+    if budget.hit_limit || budget.rem_blocks == 0 {
+        budget.hit_limit = true;
+        return None;
+    }
     match block {
         Block::Paragraph { content, align } => {
-            let kept = truncate_inlines_for_preview(content, rem_bytes, rem_words);
-            (!kept.is_empty()).then_some(Block::Paragraph {
-                content: kept,
-                align: *align,
-            })
+            let kept = truncate_inlines_for_preview(content, budget);
+            if !kept.is_empty() || (!budget.hit_limit && content.is_empty()) {
+                budget.rem_blocks -= 1;
+                Some(Block::Paragraph {
+                    content: kept,
+                    align: *align,
+                })
+            } else {
+                None
+            }
         }
         Block::Heading {
             level,
             content,
             align,
         } => {
-            let kept = truncate_inlines_for_preview(content, rem_bytes, rem_words);
-            (!kept.is_empty()).then_some(Block::Heading {
-                level: *level,
-                content: kept,
-                align: *align,
-            })
+            let kept = truncate_inlines_for_preview(content, budget);
+            if !kept.is_empty() || (!budget.hit_limit && content.is_empty()) {
+                budget.rem_blocks -= 1;
+                Some(Block::Heading {
+                    level: *level,
+                    content: kept,
+                    align: *align,
+                })
+            } else {
+                None
+            }
         }
         Block::Preformatted { content, language } => {
-            let kept = truncate_inlines_for_preview(content, rem_bytes, rem_words);
-            (!kept.is_empty()).then_some(Block::Preformatted {
-                content: kept,
-                language: language.clone(),
-            })
+            let kept = truncate_inlines_for_preview(content, budget);
+            if !kept.is_empty() || (!budget.hit_limit && content.is_empty()) {
+                budget.rem_blocks -= 1;
+                Some(Block::Preformatted {
+                    content: kept,
+                    language: language.clone(),
+                })
+            } else {
+                None
+            }
         }
-        Block::SceneBreak => Some(Block::SceneBreak),
+        Block::SceneBreak => {
+            budget.rem_blocks -= 1;
+            Some(Block::SceneBreak)
+        }
         Block::Image {
             asset_id,
             alt,
             caption,
         } => {
-            let kept_caption = caption
-                .as_deref()
-                .map(|cap| truncate_str_by_budget(cap, rem_bytes, rem_words));
+            budget.rem_blocks -= 1;
+            let kept_caption = caption.as_deref().map(|cap| {
+                let max_words = budget.rem_words;
+                let mut counter = crate::model::work::ScriptWordCounter::default();
+                let s = truncate_str_in_stream(cap, budget, &mut counter, 0, max_words);
+                budget.rem_words = budget.rem_words.saturating_sub(counter.finish());
+                s
+            });
+            let kept_alt =
+                truncate_str_bytes_only(alt, &mut budget.rem_bytes, &mut budget.hit_limit);
             Some(Block::Image {
                 asset_id: asset_id.clone(),
-                alt: alt.clone(),
+                alt: kept_alt,
                 caption: kept_caption.filter(|c| !c.is_empty()),
             })
         }
         Block::BlockQuote(children) => {
+            budget.rem_blocks -= 1;
             let mut kept = Vec::new();
             for child in children {
-                if *rem_bytes == 0 || *rem_words == 0 {
+                if budget.hit_limit || budget.rem_blocks == 0 {
+                    budget.hit_limit = true;
                     break;
                 }
-                if let Some(sub) =
-                    truncate_block_for_preview(child, rem_bytes, rem_words, rem_cells)
-                {
+                if let Some(sub) = truncate_block_for_preview(child, budget) {
                     kept.push(sub);
                 }
+                if budget.hit_limit {
+                    break;
+                }
             }
-            (!kept.is_empty()).then_some(Block::BlockQuote(kept))
+            if kept.is_empty() {
+                budget.rem_blocks += 1;
+                None
+            } else {
+                Some(Block::BlockQuote(kept))
+            }
         }
         Block::List {
             ordered,
@@ -2525,47 +2761,86 @@ fn truncate_block_for_preview(
             start,
             list_style,
         } => {
+            budget.rem_blocks -= 1;
             let mut kept = Vec::new();
             for item in items {
-                if *rem_bytes == 0 || *rem_words == 0 {
+                if budget.hit_limit || budget.rem_blocks == 0 {
+                    budget.hit_limit = true;
                     break;
                 }
-                let sub = truncate_inlines_for_preview(item, rem_bytes, rem_words);
-                if !sub.is_empty() {
+                let sub = truncate_inlines_for_preview(item, budget);
+                if !sub.is_empty() || (!budget.hit_limit && item.is_empty()) {
+                    budget.rem_blocks -= 1;
                     kept.push(sub);
                 }
-            }
-            (!kept.is_empty()).then_some(Block::List {
-                ordered: *ordered,
-                items: kept,
-                start: *start,
-                list_style: *list_style,
-            })
-        }
-        Block::Table { headers, rows } => {
-            if headers.len() > *rem_cells {
-                return None;
-            }
-            *rem_cells -= headers.len();
-            let kept_headers: Vec<Vec<crate::model::Inline>> = headers
-                .iter()
-                .map(|cell| truncate_inlines_for_preview(cell, rem_bytes, rem_words))
-                .collect();
-            let mut kept_rows = Vec::new();
-            for row in rows {
-                if row.len() > *rem_cells || *rem_bytes == 0 || *rem_words == 0 {
+                if budget.hit_limit {
                     break;
                 }
-                *rem_cells -= row.len();
-                kept_rows.push(
-                    row.iter()
-                        .map(|cell| truncate_inlines_for_preview(cell, rem_bytes, rem_words))
-                        .collect(),
-                );
+            }
+            if kept.is_empty() {
+                budget.rem_blocks += 1;
+                None
+            } else {
+                Some(Block::List {
+                    ordered: *ordered,
+                    items: kept,
+                    start: *start,
+                    list_style: *list_style,
+                })
+            }
+        }
+        Block::Table { headers, rows } => {
+            if headers.len() > budget.rem_cells {
+                budget.hit_limit = true;
+                return None;
+            }
+            let mut kept_headers = Vec::new();
+            for cell in headers {
+                if budget.hit_limit {
+                    break;
+                }
+                let kept_cell = truncate_inlines_for_preview(cell, budget);
+                if !kept_cell.is_empty() || (!budget.hit_limit && cell.is_empty()) {
+                    kept_headers.push(kept_cell);
+                }
+            }
+            let has_header = !kept_headers.is_empty();
+            let mut max_cols = kept_headers.len();
+            let mut kept_rows = Vec::new();
+            for row in rows {
+                if budget.hit_limit {
+                    break;
+                }
+                let next_rows = kept_rows.len().saturating_add(1);
+                let next_row_count = next_rows.saturating_add(usize::from(has_header));
+                let next_max_cols = max_cols.max(row.len());
+                if next_row_count.saturating_mul(next_max_cols) > budget.rem_cells {
+                    budget.hit_limit = true;
+                    break;
+                }
+                let mut kept_row = Vec::with_capacity(row.len());
+                for cell in row {
+                    if budget.hit_limit {
+                        break;
+                    }
+                    let kept_cell = truncate_inlines_for_preview(cell, budget);
+                    if !kept_cell.is_empty() || (!budget.hit_limit && cell.is_empty()) {
+                        kept_row.push(kept_cell);
+                    }
+                }
+                if !kept_row.is_empty() || (!budget.hit_limit && row.is_empty()) {
+                    max_cols = max_cols.max(kept_row.len());
+                    kept_rows.push(kept_row);
+                }
             }
             if kept_headers.is_empty() && kept_rows.is_empty() {
                 None
             } else {
+                let used_rows = kept_rows.len().saturating_add(usize::from(has_header));
+                let used_cells = used_rows.saturating_mul(max_cols);
+                debug_assert!(used_cells <= budget.rem_cells);
+                budget.rem_cells = budget.rem_cells.saturating_sub(used_cells);
+                budget.rem_blocks -= 1;
                 Some(Block::Table {
                     headers: kept_headers,
                     rows: kept_rows,
@@ -4728,10 +5003,40 @@ mod tests {
             })
             .collect();
 
-        for blocks in [&short_blocks, &multi_page_blocks, &mixed_blocks] {
-            for offset in 0..=15 {
-                let (start_idx, page_base) =
-                    compute_preview_slice_origin(blocks, &layout, offset, lines_per_page);
+        let plate_heavy: Vec<Block> = (0..30)
+            .map(|i| Block::Image {
+                asset_id: AssetId(format!("p{i}")),
+                alt: String::new(),
+                caption: None,
+            })
+            .collect();
+        let empty_overrides = BTreeMap::new();
+        let mut hidden_overrides = BTreeMap::new();
+        for i in 0..16 {
+            hidden_overrides.insert(
+                AssetId(format!("p{i}")),
+                ImageSpec {
+                    placement: crate::model::ImagePlacement::Hidden,
+                    ..ImageSpec::default()
+                },
+            );
+        }
+
+        for (blocks, overrides) in [
+            (&short_blocks, &empty_overrides),
+            (&multi_page_blocks, &empty_overrides),
+            (&mixed_blocks, &empty_overrides),
+            (&plate_heavy, &empty_overrides),
+            (&plate_heavy, &hidden_overrides),
+        ] {
+            for offset in 0..=20 {
+                let (start_idx, page_base) = compute_preview_slice_origin(
+                    blocks,
+                    &layout,
+                    overrides,
+                    offset,
+                    lines_per_page,
+                );
                 assert!(
                     page_base.is_multiple_of(2),
                     "offset={offset}: page_base={page_base} must be even"
@@ -4749,16 +5054,14 @@ mod tests {
                     );
                     let skipped: f64 = blocks[..start_idx]
                         .iter()
-                        .map(|b| crate::structure::estimate_block_lines(b, &layout))
+                        .map(|b| {
+                            effective_preview_block_lines(b, &layout, overrides, lines_per_page)
+                        })
                         .sum();
-                    assert_eq!(
-                        ((skipped / lines_per_page) + 0.25).floor() as usize,
-                        page_base,
-                        "offset={offset}: skipped_lines={skipped} drifted from page_base={page_base}"
-                    );
+                    let ratio = skipped / lines_per_page;
                     assert!(
-                        ((skipped / lines_per_page) - page_base as f64).abs() <= 0.25 + 1e-6,
-                        "offset={offset}: strict <0.5 page tie bound violated ({skipped}/{lines_per_page} vs {page_base})"
+                        (ratio - page_base as f64).abs() <= 0.25 + 1e-6,
+                        "offset={offset}: strict <=0.25 page drift bound violated (ratio={ratio} vs page_base={page_base})"
                     );
                 }
             }
@@ -4766,66 +5069,232 @@ mod tests {
     }
 
     #[test]
-    fn preview_block_truncation_preserves_structure_and_enforces_canonical_cjk_word_ceiling() {
+    fn preview_block_truncation_enforces_all_ceilings_and_prefix_invariant() {
+        let new_budget = |rem_bytes, rem_words, rem_cells, rem_blocks| PreviewTruncateBudget {
+            rem_bytes,
+            rem_words,
+            rem_cells,
+            rem_blocks,
+            hit_limit: false,
+        };
+
+        // 1. CJK canonical word ceiling.
         let cjk_block = Block::paragraph(vec![Inline::Text("漢".repeat(60_000))]);
-        let mut rem_bytes = 151_995;
-        let mut rem_words = MAX_PREVIEW_WORDS - 1;
-        let mut rem_cells = MAX_PREVIEW_TABLE_CELLS;
-        let clipped =
-            truncate_block_for_preview(&cjk_block, &mut rem_bytes, &mut rem_words, &mut rem_cells)
-                .expect("clipped CJK paragraph");
+        let mut budget = new_budget(
+            151_995,
+            MAX_PREVIEW_WORDS - 1,
+            MAX_PREVIEW_TABLE_CELLS,
+            MAX_PREVIEW_BLOCKS,
+        );
+        let clipped = truncate_block_for_preview(&cjk_block, &mut budget).expect("clipped CJK");
+        assert!(clipped.word_count() < MAX_PREVIEW_WORDS);
+        assert!(block_text_bytes(&clipped) <= 151_995);
+
+        // 2. Spaced Footnotes cannot exceed MAX_PREVIEW_WORDS via wrapper tokens (" [" + "]").
+        let footnote_para = Block::paragraph(
+            (0..15_000)
+                .map(|_| Inline::Footnote(vec![Inline::Text(" a ".into())]))
+                .collect(),
+        );
+        let mut fn_budget = new_budget(
+            MAX_PREVIEW_CHARS,
+            MAX_PREVIEW_WORDS,
+            MAX_PREVIEW_TABLE_CELLS,
+            MAX_PREVIEW_BLOCKS,
+        );
+        let clipped_fn =
+            truncate_block_for_preview(&footnote_para, &mut fn_budget).expect("clipped footnotes");
         assert!(
-            clipped.word_count() < MAX_PREVIEW_WORDS,
-            "1 + {} must stay <= MAX_PREVIEW_WORDS ({MAX_PREVIEW_WORDS})",
-            clipped.word_count()
+            clipped_fn.word_count() <= MAX_PREVIEW_WORDS,
+            "footnote truncation must obey MAX_PREVIEW_WORDS, got {}",
+            clipped_fn.word_count()
         );
 
-        let quote = Block::BlockQuote(vec![
+        // 3. Oversized alt text on an image is byte-capped without synthesizing "[Image: ...]".
+        let big_alt = Block::Image {
+            asset_id: AssetId("a".into()),
+            alt: "X".repeat(300_000),
+            caption: Some("Caption".into()),
+        };
+        let mut alt_budget = new_budget(4_096, 500, 100, 10);
+        let clipped_alt = truncate_block_for_preview(&big_alt, &mut alt_budget).expect("image");
+        assert!(block_text_bytes(&clipped_alt) <= 4_096);
+        assert!(alt_budget.hit_limit);
+        match &clipped_alt {
+            Block::Image { alt, caption, .. } => {
+                assert_eq!(caption.as_deref(), Some("Caption"));
+                assert!(alt.len() <= 4_096 - "Caption".len());
+            }
+            other => panic!("expected Image, got {other:?}"),
+        }
+
+        // 4. Nested BlockQuote / List floods obey MAX_PREVIEW_BLOCKS.
+        let nested_flood = Block::BlockQuote(vec![Block::SceneBreak; 5_000]);
+        let mut flood_budget = new_budget(50_000, 5_000, 100, MAX_PREVIEW_BLOCKS);
+        let clipped_flood =
+            truncate_block_for_preview(&nested_flood, &mut flood_budget).expect("clipped quote");
+        assert!(count_nested_blocks(&clipped_flood) <= MAX_PREVIEW_BLOCKS);
+
+        let list_flood = Block::List {
+            ordered: false,
+            items: (0..5_000).map(|_| vec![Inline::Text("x".into())]).collect(),
+            start: None,
+            list_style: None,
+        };
+        let mut list_budget = new_budget(50_000, 5_000, 100, MAX_PREVIEW_BLOCKS);
+        let clipped_list =
+            truncate_block_for_preview(&list_flood, &mut list_budget).expect("clipped list");
+        assert!(count_nested_blocks(&clipped_list) <= MAX_PREVIEW_BLOCKS);
+
+        // 5. Strict prefix preservation: oversized Ruby inside BlockQuote must NOT splice a
+        //    subsequent Image into child index 0, and oversized CJK Emphasis must NOT splice "x".
+        let ruby_quote = Block::BlockQuote(vec![
+            Block::paragraph(vec![Inline::Ruby {
+                base: "漢字".into(),
+                annotation: "かんじ".into(),
+            }]),
             Block::Image {
-                asset_id: AssetId("a".into()),
-                alt: "PRIVATE".into(),
+                asset_id: AssetId("fig".into()),
+                alt: "Fig".into(),
                 caption: None,
             },
-            Block::paragraph(vec![Inline::Text("word ".repeat(6_000))]),
         ]);
-        let mut rem_b = 20_000;
-        let mut rem_w = 5_000;
-        let mut rem_c = 100;
-        let clipped_quote = truncate_block_for_preview(&quote, &mut rem_b, &mut rem_w, &mut rem_c)
-            .expect("clipped quote");
-        match &clipped_quote {
-            Block::BlockQuote(children) => {
-                assert!(matches!(
-                    &children[0],
-                    Block::Image { asset_id, alt, .. } if asset_id.0 == "a" && alt == "PRIVATE"
-                ));
-                assert!(matches!(&children[1], Block::Paragraph { .. }));
-            }
-            other => panic!("expected preserved BlockQuote, got {other:?}"),
-        }
-        assert!(clipped_quote.word_count() <= 5_000);
+        let mut ruby_budget = new_budget(4, 100, 100, 100);
+        assert!(
+            truncate_block_for_preview(&ruby_quote, &mut ruby_budget).is_none(),
+            "oversized Ruby must halt before splicing trailing Image into index 0"
+        );
+        assert!(ruby_budget.hit_limit);
 
-        let table = Block::Table {
-            headers: vec![
-                vec![Inline::Text("Col A".into())],
-                vec![Inline::Text("Col B".into())],
-            ],
-            rows: (0..100)
-                .map(|i| {
-                    vec![
-                        vec![Inline::Text(format!("R{i}"))],
-                        vec![Inline::Text("V".into())],
-                    ]
-                })
-                .collect(),
+        let cjk_emphasis = Block::paragraph(vec![
+            Inline::Emphasis(vec![Inline::Text("漢".into())]),
+            Inline::Text("x".into()),
+        ]);
+        let mut cjk_em_budget = new_budget(1, 100, 100, 100);
+        assert!(
+            truncate_block_for_preview(&cjk_emphasis, &mut cjk_em_budget).is_none(),
+            "1-byte remaining budget must not skip CJK Emphasis and splice trailing ASCII 'x'"
+        );
+
+        // 6. Ragged table respects rendered rectangular footprint (`row_count * max_cols`).
+        let mut ragged_rows = vec![vec![vec![Inline::Text("c".into())]; 64]];
+        ragged_rows.extend((0..2_000).map(|_| vec![vec![Inline::Text("v".into())]]));
+        let ragged = Block::Table {
+            headers: Vec::new(),
+            rows: ragged_rows,
         };
-        let mut rem_tb = 50_000;
-        let mut rem_tw = 10_000;
-        let mut rem_tc = 10;
-        let clipped_table =
-            truncate_block_for_preview(&table, &mut rem_tb, &mut rem_tw, &mut rem_tc)
-                .expect("clipped table");
-        assert!(matches!(clipped_table, Block::Table { .. }));
-        assert!(crate::structure::count_block_table_cells(&clipped_table) <= 10);
+        let mut ragged_budget = new_budget(
+            MAX_PREVIEW_CHARS,
+            MAX_PREVIEW_WORDS,
+            MAX_PREVIEW_TABLE_CELLS,
+            MAX_PREVIEW_BLOCKS,
+        );
+        let clipped_ragged =
+            truncate_block_for_preview(&ragged, &mut ragged_budget).expect("clipped ragged table");
+        assert!(
+            crate::structure::count_block_table_cells(&clipped_ragged) <= MAX_PREVIEW_TABLE_CELLS
+        );
+
+        // 7. Randomized property test across nested blocks and inlines proving all 4 ceilings
+        //    hold simultaneously for arbitrary structures and tight budgets.
+        let mut rng = crate::testkit::SeededRng::new(0x5072_6576_6965_7754);
+        fn gen_inlines(rng: &mut crate::testkit::SeededRng, depth: usize) -> Vec<Inline> {
+            let count = (rng.next_u64() % 5) as usize;
+            let mut out = Vec::with_capacity(count);
+            for _ in 0..count {
+                let kind = rng.next_u64() % if depth >= 2 { 5 } else { 8 };
+                let item = match kind {
+                    0 => Inline::Text(match rng.next_u64() % 5 {
+                        0 => "word ".into(),
+                        1 => "漢字".into(),
+                        2 => " ".into(),
+                        3 => "a".repeat(1 + (rng.next_u64() % 8) as usize),
+                        _ => String::new(),
+                    }),
+                    1 => Inline::Superscript("1".into()),
+                    2 => Inline::Subscript("2".into()),
+                    3 => Inline::Ruby {
+                        base: "漢".into(),
+                        annotation: "かん".into(),
+                    },
+                    4 => Inline::LineBreak,
+                    5 => Inline::Emphasis(gen_inlines(rng, depth + 1)),
+                    6 => Inline::Strong(gen_inlines(rng, depth + 1)),
+                    _ => Inline::Footnote(gen_inlines(rng, depth + 1)),
+                };
+                out.push(item);
+            }
+            out
+        }
+        fn gen_block(rng: &mut crate::testkit::SeededRng, depth: usize) -> Block {
+            let kind = rng.next_u64() % if depth >= 2 { 5 } else { 7 };
+            match kind {
+                0 => Block::paragraph(gen_inlines(rng, 0)),
+                1 => Block::heading(2, gen_inlines(rng, 0)),
+                2 => Block::SceneBreak,
+                3 => Block::Image {
+                    asset_id: AssetId("img".into()),
+                    alt: "alt ".repeat((rng.next_u64() % 6) as usize),
+                    caption: (rng.next_u64().is_multiple_of(2))
+                        .then(|| "cap word ".repeat((rng.next_u64() % 4) as usize)),
+                },
+                4 => Block::Table {
+                    headers: (0..(rng.next_u64() % 4))
+                        .map(|_| gen_inlines(rng, 1))
+                        .collect(),
+                    rows: (0..(rng.next_u64() % 6))
+                        .map(|_| {
+                            (0..(1 + rng.next_u64() % 5))
+                                .map(|_| gen_inlines(rng, 1))
+                                .collect()
+                        })
+                        .collect(),
+                },
+                5 => Block::List {
+                    ordered: rng.next_u64().is_multiple_of(2),
+                    items: (0..(rng.next_u64() % 6))
+                        .map(|_| gen_inlines(rng, 0))
+                        .collect(),
+                    start: None,
+                    list_style: None,
+                },
+                _ => Block::BlockQuote(
+                    (0..(rng.next_u64() % 5))
+                        .map(|_| gen_block(rng, depth + 1))
+                        .collect(),
+                ),
+            }
+        }
+
+        for _ in 0..2_000 {
+            let blk = gen_block(&mut rng, 0);
+            let max_bytes = (rng.next_u64() % 40) as usize;
+            let max_words = (rng.next_u64() % 12) as usize;
+            let max_cells = (rng.next_u64() % 16) as usize;
+            let max_blocks = (rng.next_u64() % 8) as usize;
+            let mut b = new_budget(max_bytes, max_words, max_cells, max_blocks);
+            if let Some(out) = truncate_block_for_preview(&blk, &mut b) {
+                assert!(
+                    block_text_bytes(&out) <= max_bytes,
+                    "bytes {} > {max_bytes} for {out:?}",
+                    block_text_bytes(&out)
+                );
+                assert!(
+                    out.word_count() <= max_words,
+                    "words {} > {max_words} for {out:?}",
+                    out.word_count()
+                );
+                assert!(
+                    crate::structure::count_block_table_cells(&out) <= max_cells,
+                    "cells {} > {max_cells} for {out:?}",
+                    crate::structure::count_block_table_cells(&out)
+                );
+                assert!(
+                    count_nested_blocks(&out) <= max_blocks,
+                    "blocks {} > {max_blocks} for {out:?}",
+                    count_nested_blocks(&out)
+                );
+            }
+        }
     }
 }

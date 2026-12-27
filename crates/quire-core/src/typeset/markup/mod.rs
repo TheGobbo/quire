@@ -468,11 +468,34 @@ pub(crate) fn generate_typst_source_with_page_offset(
     let resolved_titles: HashMap<NodeId, String> = if emit_dividers || nodes.len() > 1 {
         work.resolved_titles_for(&book.layout, chapter_numbers)
     } else if let Some(single) = nodes.first() {
-        let mut map = HashMap::with_capacity(1);
+        fn find_ancestors(nodes: &[LiteraryNode], target: NodeId, out: &mut Vec<NodeId>) -> bool {
+            for n in nodes {
+                if n.id == target {
+                    return true;
+                }
+                if !n.children.is_empty() {
+                    out.push(n.id);
+                    if find_ancestors(&n.children, target, out) {
+                        return true;
+                    }
+                    out.pop();
+                }
+            }
+            false
+        }
+        let mut anc_ids = Vec::new();
+        find_ancestors(&work.tree, single.id, &mut anc_ids);
+        let mut map = HashMap::with_capacity(1 + anc_ids.len().min(2));
         map.insert(
             single.id,
             work.resolved_node_title(single.id, lang, chapter_numbers),
         );
+        for anc_id in anc_ids.into_iter().take(2) {
+            map.insert(
+                anc_id,
+                work.resolved_node_title(anc_id, lang, chapter_numbers),
+            );
+        }
         map
     } else {
         HashMap::new()
@@ -516,38 +539,6 @@ pub(crate) fn generate_typst_source_with_page_offset(
         resolve_page_number_anchor(l.page_number_start, nodes.iter().map(|n| (n.id, n.kind)))
     };
     let has_num_start_anchor = matches!(anchor, ResolvedPageNumberAnchor::AtNode(_));
-    let mut single_preview_ancestors: Vec<(NodeId, String)> = Vec::new();
-    let mut single_preview_is_part_intro = false;
-    if !emit_dividers && let Some(single) = nodes.first() {
-        fn find_ancestors(nodes: &[LiteraryNode], target: NodeId, out: &mut Vec<NodeId>) -> bool {
-            for n in nodes {
-                if n.id == target {
-                    return true;
-                }
-                if !n.children.is_empty() {
-                    out.push(n.id);
-                    if find_ancestors(&n.children, target, out) {
-                        return true;
-                    }
-                    out.pop();
-                }
-            }
-            false
-        }
-        let mut anc_ids = Vec::new();
-        if find_ancestors(&work.tree, single.id, &mut anc_ids) {
-            let depth = anc_ids.len().min(2);
-            for anc_id in anc_ids.into_iter().take(2) {
-                single_preview_ancestors.push((
-                    anc_id,
-                    work.resolved_node_title(anc_id, lang, chapter_numbers),
-                ));
-            }
-            if let Some(orig) = work.find_node(single.id) {
-                single_preview_is_part_intro = crate::structure::opens_own_divider(orig, depth);
-            }
-        }
-    }
     let first_folio = usize::from(l.page_number_first)
         .clamp(PAGE_NUMBER_FIRST_MIN, PAGE_NUMBER_FIRST_MAX)
         .saturating_add(slice_page_base);
@@ -555,20 +546,10 @@ pub(crate) fn generate_typst_source_with_page_offset(
     let continuation_recto_title = if is_continuation_slice {
         nodes.first().map(|single| {
             let ch_title = text.title(single);
-            match l.running_head_recto {
-                RunningHeadRecto::PartAndChapter => {
-                    let part_title = text
-                        .dividers(single.id)
-                        .last()
-                        .map(|&(_, t)| t)
-                        .or_else(|| single_preview_ancestors.last().map(|(_, t)| t.as_str()));
-                    if let Some(part_title) = part_title {
-                        format!("{part_title} · {ch_title}")
-                    } else {
-                        ch_title.to_string()
-                    }
-                }
-                _ => ch_title.to_string(),
+            if let Some((_, part_title)) = text.running_head_part_title(l, single) {
+                format!("{part_title} · {ch_title}")
+            } else {
+                ch_title.to_string()
             }
         })
     } else {
@@ -1148,47 +1129,43 @@ pub(crate) fn generate_typst_source_with_page_offset(
         // an invisible outline entry so the TOC keeps its Volume > Chapter nesting. The entry
         // goes onto the next page this loop opens, so its TOC page number is not the TOC's own.
         let mut continued_headings = String::new();
-        for (lvl_idx, (anc_id, title)) in ancestors.iter().enumerate().skip(common) {
-            if !printed_dividers.contains(anc_id) {
-                let _ = writeln!(
-                    continued_headings,
-                    "#place(hide[#heading(level: {}, outlined: true)[{}] <quire-part-heading-hidden>])",
+        if emit_dividers {
+            for (lvl_idx, (anc_id, title)) in ancestors.iter().enumerate().skip(common) {
+                if !printed_dividers.contains(anc_id) {
+                    let _ = writeln!(
+                        continued_headings,
+                        "#place(hide[#heading(level: {}, outlined: true)[{}] <quire-part-heading-hidden>])",
+                        lvl_idx + 1,
+                        escape_typst_markup(title),
+                    );
+                    continue;
+                }
+                emit_divider_page(
+                    &mut out,
+                    *anc_id,
+                    title,
                     lvl_idx + 1,
-                    escape_typst_markup(title),
+                    emitted_any_body,
+                    l,
+                    prepared_assets,
+                    &std::mem::take(&mut continued_headings),
                 );
-                continue;
+                emitted_any_body = true;
+                prev_ended_with_plate = false;
+                just_emitted_divider = true;
+                emit_added_at(
+                    &mut out,
+                    AddedPagePosition::AfterDivider { node_id: *anc_id },
+                    &mut emitted_any_body,
+                );
             }
-            emit_divider_page(
-                &mut out,
-                *anc_id,
-                title,
-                lvl_idx + 1,
-                emitted_any_body,
-                l,
-                prepared_assets,
-                &std::mem::take(&mut continued_headings),
-            );
-            emitted_any_body = true;
-            prev_ended_with_plate = false;
-            just_emitted_divider = true;
-            emit_added_at(
-                &mut out,
-                AddedPagePosition::AfterDivider { node_id: *anc_id },
-                &mut emitted_any_body,
-            );
         }
         let node_chapter_level = if emit_dividers {
             (ancestors.len() + 1).min(3)
         } else {
             1
         };
-        let part = ancestors.last().map(|&(_, title)| title).or_else(|| {
-            (!emit_dividers && idx == 0)
-                .then(|| single_preview_ancestors.last().map(|(_, t)| t.as_str()))
-                .flatten()
-        });
-        let is_part_intro =
-            is_self_container || (!emit_dividers && idx == 0 && single_preview_is_part_intro);
+        let part = ancestors.last().map(|&(_, title)| title);
         let mut prelude = continued_headings;
         if tracks_parts && marked_part != Some(part) {
             let value = part.map_or_else(
@@ -1198,7 +1175,7 @@ pub(crate) fn generate_typst_source_with_page_offset(
             let _ = writeln!(prelude, "#metadata({value}) <{PART_TITLE_LABEL}>");
             marked_part = Some(part);
         }
-        if is_part_intro {
+        if is_self_container {
             prelude.push_str("#metadata(true) <quire-part-intro-start>\n");
         }
         active_ancestors = ancestors;
@@ -1227,7 +1204,7 @@ pub(crate) fn generate_typst_source_with_page_offset(
             emitted_any_body,
             idx > 0 && !just_emitted_divider,
             prev_ended_with_plate,
-            is_part_intro,
+            is_self_container,
             is_slice_continuation,
             starts_numbering_at,
             l,
@@ -1238,7 +1215,7 @@ pub(crate) fn generate_typst_source_with_page_offset(
             opener,
             label.as_deref(),
         );
-        if is_part_intro {
+        if is_self_container {
             out.push_str("#metadata(true) <quire-part-intro-end>\n");
         }
         emitted_any_body = true;

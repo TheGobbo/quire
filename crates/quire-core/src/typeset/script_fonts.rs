@@ -649,7 +649,8 @@ pub(crate) struct FontScanText<'a> {
     titles: &'a HashMap<NodeId, String>,
     image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
     artwork: SceneArtwork<'a>,
-    ancestors: Option<HashMap<NodeId, Vec<(NodeId, &'a str)>>>,
+    emit_dividers: bool,
+    ancestors: HashMap<NodeId, Vec<(NodeId, &'a str)>>,
     numbers: &'a ChapterNumbers,
 }
 
@@ -667,7 +668,8 @@ impl<'a> FontScanText<'a> {
             titles,
             image_overrides,
             artwork,
-            ancestors: dividers.then(|| work.resolved_ancestor_containers_map(titles)),
+            emit_dividers: dividers,
+            ancestors: work.resolved_ancestor_containers_map(titles),
             numbers,
         }
     }
@@ -702,8 +704,7 @@ impl<'a> FontScanText<'a> {
     // introduction opens that divider instead of a numbered chapter.
     pub(super) fn dividers(&self, id: NodeId) -> &[(NodeId, &'a str)] {
         self.ancestors
-            .as_ref()
-            .and_then(|map| map.get(&id))
+            .get(&id)
             .map_or(&[], |path| &path[..path.len().min(2)])
     }
 
@@ -713,12 +714,30 @@ impl<'a> FontScanText<'a> {
         nodes: &[&LiteraryNode],
         continued_containers: &BTreeSet<NodeId>,
     ) -> Option<VolumeOpenings> {
-        let ancestors = self.ancestors.as_ref()?;
-        Some(volume_openings(nodes, ancestors, continued_containers))
+        self.emit_dividers
+            .then(|| volume_openings(nodes, &self.ancestors, continued_containers))
     }
 
     pub(super) fn opens_divider(&self, node: &LiteraryNode) -> bool {
-        self.ancestors.is_some() && opens_own_divider(node, self.dividers(node.id).len())
+        let orig = self.work.find_node(node.id).unwrap_or(node);
+        opens_own_divider(orig, self.dividers(node.id).len())
+    }
+
+    /// The innermost ancestor Part title printed on a chapter's recto running head under
+    /// `PartAndChapter`, or `None` when running heads are off, the mode does not include parts,
+    /// or `node` is itself a Part introduction (which suppresses chapter running heads).
+    pub(super) fn running_head_part_title(
+        &self,
+        layout: &LayoutSpec,
+        node: &LiteraryNode,
+    ) -> Option<(NodeId, &'a str)> {
+        if !layout.running_headers
+            || layout.running_head_recto != crate::model::RunningHeadRecto::PartAndChapter
+            || self.opens_divider(node)
+        {
+            return None;
+        }
+        self.dividers(node.id).last().copied()
     }
 
     pub(super) fn chapter_label(&self, layout: &LayoutSpec, node: &LiteraryNode) -> Option<String> {
@@ -992,12 +1011,20 @@ fn scan_volume_fallbacks(
     let mut seen_dividers = HashSet::new();
     let mut uses_scene_break = false;
     for node in nodes {
-        for (anc_id, title) in text.dividers(node.id) {
-            if seen_dividers.insert(*anc_id) {
-                scan_str(title);
+        if text.emit_dividers {
+            for (anc_id, title) in text.dividers(node.id) {
+                if seen_dividers.insert(*anc_id) {
+                    scan_str(title);
+                }
             }
+        } else if let Some((anc_id, title)) = text.running_head_part_title(&book.layout, node)
+            && seen_dividers.insert(anc_id)
+        {
+            scan_str(title);
         }
-        scan_str(text.title(node));
+        if text.emit_dividers || !text.opens_divider(node) {
+            scan_str(text.title(node));
+        }
         if let Some(label) = text.chapter_label(&book.layout, node) {
             scan_str(&label);
         }

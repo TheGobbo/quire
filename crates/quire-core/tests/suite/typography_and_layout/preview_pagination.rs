@@ -2094,4 +2094,188 @@ fn test_print_exact_proof_preserves_plates_hidden_images_oversized_blocks_and_sh
         .export_test_print_pdf(1, Some(NodeId(1)), 120, false)
         .expect_err("unrenderable page inside clipped single block must return InvalidInput");
     assert!(matches!(err, SessionError::InvalidInput(_)));
+
+    // 7. Hidden images before a plate must not cause cold ExactProof to stop early on soft line
+    // estimates or diverge from a warmed cache.
+    let mut hidden_plate_work = Work::default();
+    hidden_plate_work.metadata.title = "Hidden Before Plate".into();
+    hidden_plate_work
+        .assets
+        .insert("hid", "image/png", common::make_png(120, 180));
+    hidden_plate_work
+        .assets
+        .insert("plt", "image/png", common::make_png(120, 180));
+    let mut hp_blocks: Vec<Block> = (0..16)
+        .map(|_| Block::Image {
+            asset_id: AssetId("hid".into()),
+            alt: "Hidden".into(),
+            caption: None,
+        })
+        .collect();
+    hp_blocks.push(Block::Image {
+        asset_id: AssetId("plt".into()),
+        alt: "Plate".into(),
+        caption: None,
+    });
+    hp_blocks.extend((0..500).map(|i| {
+        Block::paragraph(vec![Inline::Text(format!(
+            "Following paragraph {i} with steady print prose."
+        ))])
+    }));
+    hidden_plate_work.tree = vec![LiteraryNode {
+        id: NodeId(1),
+        title: "Chapter 1".into(),
+        kind: NodeKind::Chapter,
+        blocks: hp_blocks,
+        children: Vec::new(),
+    }];
+    let mut hp_project = Project::from_work(hidden_plate_work);
+    hp_project.volumes[0].layout.include_title_page = false;
+    hp_project.volumes[0].layout.include_end_page = false;
+    hp_project.image_overrides.insert(
+        AssetId("hid".into()),
+        ImageSpec {
+            placement: ImagePlacement::Hidden,
+            ..ImageSpec::default()
+        },
+    );
+    hp_project.image_overrides.insert(
+        AssetId("plt".into()),
+        ImageSpec {
+            placement: ImagePlacement::FullPagePlate,
+            ..ImageSpec::default()
+        },
+    );
+    let hp_archive = quire_core::archive::export_project_archive(&hp_project).unwrap();
+    let mut hp_cold = quire_core::session::QuireSession::new();
+    hp_cold.load_project_archive(&hp_archive).unwrap();
+    hp_cold.add_shared_fonts(&fonts);
+    let cold_hp_p2 = hp_cold
+        .export_test_print_pdf(1, Some(NodeId(1)), 2, false)
+        .expect("cold ExactProof page 2 after 16 hidden images must succeed");
+    let _warm = hp_cold
+        .preview_chapter_window(1, Some(NodeId(1)), 6, 0, false, PreviewFormat::Svg)
+        .expect("warm interactive preview");
+    let warm_hp_p2 = hp_cold
+        .export_test_print_pdf(1, Some(NodeId(1)), 2, false)
+        .expect("warm ExactProof page 2 must also succeed");
+    assert_eq!(
+        lopdf::Document::load_mem(&cold_hp_p2)
+            .unwrap()
+            .get_pages()
+            .len(),
+        1
+    );
+    assert_eq!(
+        lopdf::Document::load_mem(&warm_hp_p2)
+            .unwrap()
+            .get_pages()
+            .len(),
+        1
+    );
+
+    // 8. Failed ExactProof stopped before an oversized block must not poison Interactive cache,
+    // and an ExactProof doc that succeeded on page 1 must not hide an oversized block on page 2.
+    let mut iso_work = Work::default();
+    iso_work.metadata.title = "Proof Cache Isolation".into();
+    iso_work.tree = vec![LiteraryNode {
+        id: NodeId(1),
+        title: "Chapter 1".into(),
+        kind: NodeKind::Chapter,
+        blocks: vec![
+            Block::paragraph(vec![Inline::Text("Opening lead paragraph.".into())]),
+            Block::paragraph(vec![Inline::Text(format!(
+                "OVERSIZED_STORY_START {}",
+                "chronicle ".repeat(30_000)
+            ))]),
+        ],
+        children: Vec::new(),
+    }];
+    let mut iso_project = Project::from_work(iso_work);
+    iso_project.volumes[0].layout.include_title_page = false;
+    iso_project.volumes[0].layout.include_end_page = false;
+    let iso_archive = quire_core::archive::export_project_archive(&iso_project).unwrap();
+    let mut iso_session = quire_core::session::QuireSession::new();
+    iso_session.load_project_archive(&iso_archive).unwrap();
+    iso_session.add_shared_fonts(&fonts);
+    assert!(
+        iso_session
+            .export_test_print_pdf(1, Some(NodeId(1)), 1, false)
+            .is_err(),
+        "ExactProof page 1 must reject when oversized block 1 starts on page 1"
+    );
+    let interactive_p1 = iso_session
+        .preview_chapter_window(1, Some(NodeId(1)), 1, 0, false, PreviewFormat::Pdf)
+        .expect("Interactive page 1 after failed ExactProof must show clipped block 1");
+    if let Some(txt) = common::pdftotext(interactive_p1.pdf_bytes.as_ref().unwrap(), &["-layout"]) {
+        assert!(
+            txt.contains("OVERSIZED_STORY_START"),
+            "Interactive page 1 must not reuse incomplete ExactProof doc hiding block 1: {txt:?}"
+        );
+    }
+
+    // 8b. ExactProof succeeding on page 1 before an oversized block on page 2 must still let
+    // Interactive page 2 recompile and show that block's opening text.
+    let mut iso2_blocks: Vec<Block> = (0..18)
+        .map(|i| {
+            Block::paragraph(vec![Inline::Text(format!(
+                "Prefix paragraph {i} with steady lines filling more than a single page cleanly. "
+            ).repeat(3))])
+        })
+        .collect();
+    iso2_blocks.push(Block::paragraph(vec![Inline::Text(format!(
+        "OVERSIZED_PAGE2_START {}",
+        "chronicle ".repeat(30_000)
+    ))]));
+    let mut iso2_work = Work::default();
+    iso2_work.metadata.title = "Proof Cache Page 2 Isolation".into();
+    iso2_work.tree = vec![LiteraryNode {
+        id: NodeId(1),
+        title: "Chapter 1".into(),
+        kind: NodeKind::Chapter,
+        blocks: iso2_blocks,
+        children: Vec::new(),
+    }];
+    let mut iso2_project = Project::from_work(iso2_work);
+    iso2_project.volumes[0].layout.include_title_page = false;
+    iso2_project.volumes[0].layout.include_end_page = false;
+    let iso2_archive = quire_core::archive::export_project_archive(&iso2_project).unwrap();
+    let mut iso2_session = quire_core::session::QuireSession::new();
+    iso2_session.load_project_archive(&iso2_archive).unwrap();
+    iso2_session.add_shared_fonts(&fonts);
+    let _p1_ok = iso2_session
+        .export_test_print_pdf(1, Some(NodeId(1)), 1, false)
+        .expect("ExactProof page 1 before oversized block on page 2 must succeed");
+    let interactive_p2 = iso2_session
+        .preview_chapter_window(1, Some(NodeId(1)), 2, 1, false, PreviewFormat::Pdf)
+        .expect("Interactive page 2..3 must bypass stopped_before_oversized cache");
+    if let Some(txt) = common::pdftotext(interactive_p2.pdf_bytes.as_ref().unwrap(), &["-layout"]) {
+        assert!(
+            txt.contains("OVERSIZED_PAGE2_START"),
+            "Interactive page 2..3 must show clipped opening of oversized block: {txt:?}"
+        );
+    }
+
+    // 9. Ragged 64-column x 2001-row table counts rendered rectangular cells (128,064 > 4,000).
+    let mut ragged_rows = vec![vec![vec![Inline::Text("Wide".into())]; 64]];
+    ragged_rows.extend((0..2_000).map(|_| vec![vec![Inline::Text("x".into())]]));
+    let mut ragged_work = Work::default();
+    ragged_work.metadata.title = "Ragged Table".into();
+    ragged_work.tree = vec![LiteraryNode {
+        id: NodeId(1),
+        title: "Chapter 1".into(),
+        kind: NodeKind::Chapter,
+        blocks: vec![Block::Table {
+            headers: Vec::new(),
+            rows: ragged_rows,
+        }],
+        children: Vec::new(),
+    }];
+    let ragged_project = Project::from_work(ragged_work);
+    let (total_cells, max_table_cells) = quire_core::structure::count_volume_table_cells(
+        ragged_project.work().unwrap(),
+        &ragged_project.volumes[0],
+    );
+    assert_eq!(total_cells, 2_001 * 64);
+    assert_eq!(max_table_cells, 2_001 * 64);
 }

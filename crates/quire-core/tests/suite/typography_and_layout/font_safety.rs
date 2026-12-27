@@ -1443,24 +1443,37 @@ fn font_attribution_includes_a_font_only_a_part_title_needs() {
     ));
 }
 
-/// A chapter with sub-chapters opens a divider page in the printed book, where it has no label. Its
-/// preview prints the label, so the label's font belongs in the crash record.
+/// A chapter with sub-chapters at depth < 2 opens a divider page and suppresses its chapter
+/// heading/label in both the printed book and single-chapter preview. A leaf chapter or a
+/// container nested past the two divider levels keeps its chapter label, so its preview crash
+/// record must attribute the label's font.
 #[test]
-fn preview_font_attribution_includes_the_label_of_a_chapter_with_subchapters() {
+fn preview_font_attribution_matches_chapter_label_suppression_across_container_depths() {
     use quire_core::model::{ChapterLabelMode, NodeId};
 
-    let inner = text_chapter(2, "Plain English.", Vec::new());
-    let outer = text_chapter(1, "Plain English.", vec![inner]);
-    let (session, thai_digest) = session_with_thai_fallback(vec![outer], |layout| {
+    let leaf_deep = text_chapter(4, "Plain English.", Vec::new());
+    let deep_container = text_chapter(3, "Plain English.", vec![leaf_deep]);
+    let mid_container = text_chapter(2, "Plain English.", vec![deep_container]);
+    let outer_container = text_chapter(1, "Plain English.", vec![mid_container]);
+    let (session, thai_digest) = session_with_thai_fallback(vec![outer_container], |layout| {
         layout.chapter_label_mode = ChapterLabelMode::LabeledNumber;
         layout.chapter_label_text = Some("ก".into());
     });
 
+    // Depths 0 and 1 open their own divider pages and suppress chapter headings/labels.
     for id in [1, 2] {
         let refs = session.preview_active_font_refs(1, Some(NodeId(id)));
         assert!(
+            !refs.iter().any(|font| font.digest == thai_digest),
+            "divider-opening chapter {id} suppresses its label and must not attribute Thai: {refs:?}"
+        );
+    }
+    // Depth 2 container (beyond 2 divider levels) and depth 3 leaf both print the chapter label.
+    for id in [3, 4] {
+        let refs = session.preview_active_font_refs(1, Some(NodeId(id)));
+        assert!(
             refs.iter().any(|font| font.digest == thai_digest),
-            "chapter {id}: {refs:?}"
+            "labeled chapter {id} must attribute Thai label font: {refs:?}"
         );
     }
 }
@@ -1634,5 +1647,93 @@ fn fallback_font_attribution_discovers_late_scripts_past_many_uncovered_blocks_a
     assert!(
         elapsed.as_secs_f64() < 1.0,
         "3,000-chapter fallback attribution scan took too long: {elapsed:?}"
+    );
+}
+
+#[test]
+fn single_chapter_preview_attributes_part_running_head_font_and_skips_suppressed_part_intro_title()
+{
+    use quire_core::archive::export_project_archive;
+    use quire_core::model::{
+        AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, RunningHeadRecto, Work,
+        WorkMetadata,
+    };
+    use quire_core::session::QuireSession;
+    use quire_core::typeset::{PreviewFormat, font_bytes_digest};
+
+    let base = common::load_test_font_bytes().expect("bundled Liberation Serif");
+    let thai_custom =
+        rename_liberation_family_16(&with_thai_sample_cmap(&base), "CustomThaiPart01");
+    let thai_digest = font_bytes_digest(&thai_custom);
+
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Part Head Preview".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(10),
+            kind: NodeKind::Part,
+            title: "Part ก".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(
+                "Latin-only part introduction prose.".into(),
+            )])],
+            children: vec![LiteraryNode {
+                id: NodeId(11),
+                kind: NodeKind::Chapter,
+                title: "Harbour".into(),
+                blocks: (0..40)
+                    .map(|i| {
+                        Block::paragraph(vec![Inline::Text(format!(
+                            "Harbour paragraph {i} with Latin text spanning multiple pages for running heads."
+                        ))])
+                    })
+                    .collect(),
+                children: Vec::new(),
+            }],
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let mut project = Project::from_work(work);
+    {
+        let l = &mut project.volumes[0].layout;
+        l.include_title_page = false;
+        l.include_end_page = false;
+        l.running_headers = true;
+        l.running_head_recto = RunningHeadRecto::PartAndChapter;
+    }
+    let archive = export_project_archive(&project).unwrap();
+
+    let mut session = QuireSession::new();
+    session.add_font_bytes(base);
+    assert!(session.add_user_font_bytes("CustomThaiPart01.ttf", thai_custom) > 0);
+    session.load_project_archive(&archive).unwrap();
+
+    // 1. Single-chapter preview under PartAndChapter must attribute the Thai Part running-head
+    //    fallback font AND compile cleanly without missing-glyph warnings.
+    let chapter_refs = session.preview_active_font_refs(1, Some(NodeId(11)));
+    assert!(
+        chapter_refs.iter().any(|r| r.digest == thai_digest),
+        "PartAndChapter single-chapter preview must attribute ancestor Part fallback font: {chapter_refs:?}"
+    );
+    let preview = session
+        .preview_chapter_window(1, Some(NodeId(11)), 2, 0, false, PreviewFormat::Pdf)
+        .expect("chapter preview compiles with Part Thai fallback");
+    assert!(
+        !preview
+            .structured_warnings
+            .iter()
+            .any(|w| w.code == quire_core::diagnostics::WarningCode::MissingGlyphs),
+        "ancestor Part Thai title must not emit missing-glyph warnings: {:?}",
+        preview.structured_warnings
+    );
+
+    // 2. Single-chapter preview of the Part intro suppresses its heading and running head, so it
+    //    must NOT attribute the Thai font when its body blocks are Latin-only.
+    let intro_refs = session.preview_active_font_refs(1, Some(NodeId(10)));
+    assert!(
+        !intro_refs.iter().any(|r| r.digest == thai_digest),
+        "Part intro single-chapter preview suppresses its title and must not attribute Thai font: {intro_refs:?}"
     );
 }

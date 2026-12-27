@@ -1179,8 +1179,9 @@ impl BodyMetrics {
     }
 }
 
-/// Counts total table cells (`headers.len() + sum(row.len())`) in `block`, recursing into
-/// `Block::BlockQuote`.
+/// Counts rendered rectangular table cells (`row_count * max_cols`, saturating) in `block`,
+/// recursing into `Block::BlockQuote`. Matches Typst's rectangular table layout even when the
+/// importer keeps ragged rows unpadded.
 pub(crate) fn count_block_table_cells(block: &Block) -> usize {
     count_block_table_cells_and_max(block).0
 }
@@ -1188,12 +1189,14 @@ pub(crate) fn count_block_table_cells(block: &Block) -> usize {
 fn count_block_table_cells_and_max(block: &Block) -> (usize, usize) {
     match block {
         Block::Table { headers, rows } => {
-            let hdr_cells = headers.len();
-            let row_cells = rows
+            let row_count = rows.len().saturating_add(usize::from(!headers.is_empty()));
+            let max_cols = rows
                 .iter()
                 .map(Vec::len)
-                .fold(0usize, usize::saturating_add);
-            let total = hdr_cells.saturating_add(row_cells);
+                .max()
+                .unwrap_or(0)
+                .max(headers.len());
+            let total = row_count.saturating_mul(max_cols);
             (total, total)
         }
         Block::BlockQuote(inner) => inner

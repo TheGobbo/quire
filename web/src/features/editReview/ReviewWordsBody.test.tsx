@@ -750,17 +750,19 @@ it('clears stale filtered Allowed errors across Rescan, clear-and-reenter, and t
 });
 
 it('does not trigger a redundant filtered retry when an initial unfiltered Allowed read finishes at the same revision', async () => {
-  const { client, store } = await mount('The l0ve and etext.');
+  const { client, store, state } = await mount('The l0ve and etext.');
   await click(byId('word-allow'));
   await scan();
-  // Clear cached acceptedWords so switching to Allowed kicks off an unfiltered read we can hold.
-  await act(async () => { store.setState({ acceptedWords: null }); });
 
   const baseList = client.listAcceptedWords.bind(client);
   let releaseUnfiltered: () => void = () => {};
+  let unfilteredCalls = 0;
   let filteredCalls = 0;
+  // Install the interception BEFORE clearing cached acceptedWords so the immediate refresh effect
+  // is deterministically captured and held open while the filtered query fails.
   vi.spyOn(client, 'listAcceptedWords').mockImplementation(async (filter?: string) => {
     if (!filter) {
+      unfilteredCalls += 1;
       await new Promise<void>((resolve) => { releaseUnfiltered = resolve; });
       return baseList();
     }
@@ -768,16 +770,23 @@ it('does not trigger a redundant filtered retry when an initial unfiltered Allow
     throw new QuireError('Filtered read failed', 'network_error');
   });
 
+  await act(async () => { store.setState({ acceptedWords: null }); });
+  await act(async () => { await Promise.resolve(); });
+  expect(unfilteredCalls).toBe(1);
+  expect(state().acceptedWords).toBeNull();
+
   await click(byId('accepted-words'));
   await fill('word-filter', 'l0ve');
   await scan();
   expect(filteredCalls).toBe(1);
   expect(document.body.textContent).toContain('could not be updated');
+  expect(state().acceptedWords).toBeNull();
 
-  // Resolving the pending unfiltered read at the same revision must NOT launch a second
-  // filtered read without changing request identity.
+  // Resolving the held unfiltered read at the same revision updates acceptedWords without
+  // launching a redundant filtered read against the unchanged request key.
   releaseUnfiltered();
   await scan();
+  expect(state().acceptedWords?.total).toBe(1);
   expect(filteredCalls).toBe(1);
   expect(byId('accepted-words').textContent).toBe('Allowed (1)');
 });
