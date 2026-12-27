@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AcceptedWordsReport, ReplaceReport } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QButton, QInput, QPendingSpinner } from '@/ui';
-import { ChevronDown, ChevronRight } from '@/ui/icons';
+import { QButton, QInput, QPendingSpinner, QSegmentedControl } from '@/ui';
 import { QFieldNote } from '@/ui/options/QOptionsFieldNote';
 import {
   ProofingDraftsNote, ProofingReviewFrame, ProofingReviewList, type ProofingReviewBodyProps,
@@ -29,10 +28,11 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   const { scan, group, position, rows, report, invalid, pending, loadMore, select } =
     useWordGroups(dictionary.dictionaryId, dictionary.reading, pass, applying);
   const list = useReviewList(null);
-  useRevealHit(list, group ? rows.indexOf(group) : -1);
-  const [open, setOpen] = useState(false);
+  const [listView, setListView] = useState<'flagged' | 'allowed'>('flagged');
+  useRevealHit(list, listView === 'flagged' && group ? rows.indexOf(group) : -1);
   const [failedRead, setFailedRead] = useState(false);
   const acceptedWords = accepted && accepted.state_version === version ? accepted : null;
+  const prevAllowedTotal = useRef<number | null>(null);
   useEffect(() => {
     let current = true;
     if (!acceptedWords) void refreshAccepted().then((ok) => {
@@ -40,6 +40,19 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
     }).catch(() => { if (current) setFailedRead(true); });
     return () => { current = false; };
   }, [acceptedWords, refreshAccepted, version, projectGen, pass]);
+  useEffect(() => {
+    if (!acceptedWords) return;
+    if (listView === 'allowed' && prevAllowedTotal.current !== null && prevAllowedTotal.current > 0 && acceptedWords.total === 0) {
+      setListView('flagged');
+    }
+    prevAllowedTotal.current = acceptedWords.total;
+  }, [acceptedWords, listView]);
+
+  const filteredAllowed = useMemo(() => {
+    const words = acceptedWords?.words ?? [];
+    const query = wordFilter.trim().toLocaleLowerCase();
+    return query ? words.filter((word) => word.toLocaleLowerCase().includes(query)) : words;
+  }, [acceptedWords, wordFilter]);
 
   const writing = useRef(false);
   async function write(action: () => Promise<AcceptedWordsReport | ReplaceReport | null>) {
@@ -63,15 +76,23 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
     }
   }
 
+  const restoreAllowed = async (word: string) => {
+    if (!acceptedWords) return;
+    await write(() => store.getState().removeAcceptedWords([word], acceptedWords.state_version));
+  };
+
   const key = group && wordGroupKey(group);
   const [custom, setCustom] = useState<{ key: string; value: string }>();
   const empty = !scan ? t('edit.tip.pickChapterFirst') : invalid ? t('words.scanError')
     : report && !report.has_more ? t('words.empty') : <QPendingSpinner pending variant="inline" label={t('common.loading')} />;
+  const allowedCount = acceptedWords?.total ?? 0;
+  const allowedEmpty = !acceptedWords
+    ? failedRead ? t('words.scanError') : <QPendingSpinner pending variant="inline" label={t('common.loading')} />
+    : allowedCount > 0 && wordFilter.trim() ? t('words.allowedNoMatch') : t('words.allowedEmpty');
   return (
     <ProofingReviewFrame
       slots={slots}
       tool={tool}
-      intro={<p className={styles.intro}>{t('words.expectation')}</p>}
       scopeNote={<ProofingDraftsNote dialog={dialog} />}
       rules={<WordReviewRules dictionary={dictionary} slots={slots} />}
       rulesSummary={dictionary.summary}
@@ -89,64 +110,84 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
           setCustom={(value) => setCustom({ key, value })} />
       ) : <div className={styles.empty}>{empty}</div>}
     >
-      <div className={styles.filters}>
-        <QInput type="search" ariaLabel={t('words.filter')} placeholder={t('words.filter')} testId="word-filter"
-          value={wordFilter} onChange={(wordFilter) => patch({ wordFilter, wordGroupIndex: 0 })} />
-        {report && (
-          <div className={styles.note} role="status">
-            {t('words.summary', {
-              scanned: formatNumber(report.total_words_scanned, 0), groups: formatNumber(report.total_groups, 0),
-              hits: formatNumber(report.total_occurrences, 0),
-            })}
-            {report.skipped_code_blocks > 0 && ' · ' + tp('words.code', report.skipped_code_blocks)}
-          </div>
-        )}
-        <div className={styles.row}>
-          {acceptedWords && (
-            <QButton size="xs" variant="ghost" ariaExpanded={open} title={t('words.allowedTip')}
-              icon={open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              onClick={() => setOpen(!open)} testId="accepted-words">
-              {t('words.accepted', { count: formatNumber(acceptedWords.total, 0) })}
-            </QButton>
-          )}
-          {wordSkips.length > 0 && (
+      <div className={styles.listToolbar}>
+        <div className={styles.listBar}>
+          <QSegmentedControl
+            value={listView}
+            onChange={setListView}
+            ariaLabel={t('words.listViewAria')}
+            options={[
+              { value: 'flagged', label: t('words.tabFlagged'), testId: 'word-list-flagged' },
+              {
+                value: 'allowed',
+                label: t('words.accepted', { count: formatNumber(allowedCount, 0) }),
+                title: t('words.allowedTip'),
+                testId: 'accepted-words',
+              },
+            ]}
+          />
+          {listView === 'flagged' && wordSkips.length > 0 && (
             <QButton size="xs" variant="ghost" title={t('words.resetTip')} testId="word-show-hidden"
               onClick={() => patch({ wordSkips: [] })}>
               {t('words.reset', { count: formatNumber(wordSkips.length, 0) })}
             </QButton>
           )}
         </div>
-        {open && acceptedWords && acceptedWords.total > 0 && (
-          <div className={styles.allowed}>
-            {acceptedWords.words.map((word) => (
-              <div key={word} className={styles.row}>
-                <bdi>{word}</bdi>
-                <QButton size="xs" variant="secondary" disabled={applying} title={t('words.restoreTip')}
-                  onClick={() => write(() => store.getState().removeAcceptedWords([word], acceptedWords.state_version))}>
-                  {t('edit.restore')}
-                </QButton>
-              </div>
-            ))}
+        <QInput type="search" ariaLabel={t('words.filter')} placeholder={t('words.filter')} testId="word-filter"
+          value={wordFilter} onChange={(wordFilter) => patch({ wordFilter, wordGroupIndex: 0 })} />
+        {listView === 'flagged' && report && (
+          <div className={styles.note} role="status" title={t('words.scannedTip', { scanned: formatNumber(report.total_words_scanned, 0) })}>
+            {t('words.summary', {
+              groups: formatNumber(report.total_groups, 0),
+              hits: formatNumber(report.total_occurrences, 0),
+            })}
+            {report.skipped_code_blocks > 0 && ' · ' + tp('words.code', report.skipped_code_blocks)}
           </div>
         )}
         <QFieldNote className={styles.error} text={failedRead && !acceptedWords ? t('words.scanError') : null} />
       </div>
-      <ProofingReviewList
-        listRef={list.listRef}
-        rows={rows}
-        rowHeight={40}
-        role="list"
-        ariaLabel={t('words.title')}
-        testId="word-groups"
-        itemKey={wordGroupKey}
-        empty={empty}
-        renderRow={(row) => (
-          <WordReviewRow group={row} selected={row === group} onSelect={() => { select(row); list.arrive(); }} />
-        )}
-      />
-      {report?.has_more && (
-        <QButton size="xs" variant="ghost" busy={pending} onClick={loadMore} title={t('words.moreTip')}
-          testId="word-load-more">{t('words.more')}</QButton>
+      {listView === 'flagged' ? (
+        <>
+          <ProofingReviewList
+            key="flagged"
+            listRef={list.listRef}
+            rows={rows}
+            rowHeight={40}
+            role="list"
+            ariaLabel={t('words.title')}
+            testId="word-groups"
+            itemKey={wordGroupKey}
+            empty={empty}
+            renderRow={(row) => (
+              <WordReviewRow group={row} selected={row === group} onSelect={() => { select(row); list.arrive(); }} />
+            )}
+          />
+          {report?.has_more && (
+            <QButton size="xs" variant="ghost" busy={pending} onClick={loadMore} title={t('words.moreTip')}
+              testId="word-load-more">{t('words.more')}</QButton>
+          )}
+        </>
+      ) : (
+        <ProofingReviewList
+          key="allowed"
+          listRef={list.listRef}
+          rows={filteredAllowed}
+          rowHeight={40}
+          role="list"
+          ariaLabel={t('words.accepted', { count: formatNumber(allowedCount, 0) })}
+          testId="word-allowed-list"
+          itemKey={(word) => word}
+          empty={allowedEmpty}
+          renderRow={(word) => (
+            <div className={styles.allowedRow}>
+              <bdi className={styles.allowedWord}>{word}</bdi>
+              <QButton size="xs" variant="secondary" disabled={applying} title={t('words.restoreTip')}
+                onClick={() => void restoreAllowed(word)}>
+                {t('edit.restore')}
+              </QButton>
+            </div>
+          )}
+        />
       )}
     </ProofingReviewFrame>
   );

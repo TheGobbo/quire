@@ -697,4 +697,57 @@ test.describe('Book Options chapter craft', () => {
     await openOptionsSection(page, 'heads');
     await expect(resetBtn).toBeEnabled();
   });
+
+  test('page numbering controls drive the body preview, dim when hidden, and reset cleanly', async ({ page }) => {
+    await openHeads(page);
+    const id = (name: string) => page.getByTestId(name);
+    const folios = page.locator('[data-testid="book-options-preview"] [data-part="pageNumbers"]');
+    const heads = page.getByTestId('book-preview-running-header-right');
+
+    // Defaults: folios visible at bottom center; Start numbering at First page; First number 1; Size 8.5 pt.
+    await expect(folios).toHaveCount(2);
+    await expect(folios.first()).toContainText('4');
+    await expect(folios.last()).toContainText('5');
+    await expect(id('input-page-number-first')).toHaveValue('1');
+    await expect(id('input-page-number-size')).toHaveValue('8.5');
+    await expect(id('select-page-number-chapter')).toHaveCount(0);
+
+    // Custom first number and size update the live folio preview.
+    await setNumber(page, 'input-page-number-first', '240');
+    await expect(folios.first()).toContainText('243');
+    await expect(folios.last()).toContainText('244');
+    await setNumber(page, 'input-page-number-size', '11');
+    await expect(id('input-page-number-size')).toHaveValue('11');
+
+    // Start numbering at Specific chapter reveals the chapter picker and keeps it enabled.
+    await id('select-page-number-start').click();
+    await page.getByRole('option', { name: 'Specific chapter', exact: true }).click();
+    await expect(id('select-page-number-chapter')).toBeVisible();
+    await expect(id('select-page-number-chapter')).toBeEnabled();
+    await id('select-page-number-chapter').click();
+    await page.getByRole('option').nth(1).click();
+
+    // Hiding page numbers omits folios, keeps running heads, and dims the numbering sub-group with a reason.
+    await id('select-page-number-position').click();
+    await page.getByRole('option', { name: 'None', exact: true }).click();
+    await expect(folios).toHaveCount(0);
+    await expect(heads).toBeVisible();
+    await expect(id('book-opt-reason-page-numbers')).toBeVisible();
+    await expect(id('select-page-number-start')).toBeDisabled();
+    await expect(id('input-page-number-first')).toBeDisabled();
+    await expect(id('input-page-number-size')).toBeDisabled();
+    await expectAuditClean(page);
+
+    // Reset restores page numbering defaults in this section.
+    const resetBtn = id('book-options-reset');
+    await expect(resetBtn).toBeEnabled();
+    await resetBtn.click();
+    await expect(resetBtn).toBeDisabled();
+    await expect(folios).toHaveCount(2);
+    await expect(id('select-page-number-position')).toContainText('Bottom center');
+    await expect(id('input-page-number-first')).toHaveValue('1');
+    await expect(id('input-page-number-size')).toHaveValue('8.5');
+    await expect(id('book-opt-reason-page-numbers')).toHaveCount(0);
+    await expectAuditClean(page);
+  });
 });

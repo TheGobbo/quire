@@ -101,7 +101,8 @@ for (const locale of ['en', 'de', 'fr']) {
         }
         await hits();
         await id('word-group-source_marker').click();
-        await expect(id('word-replace-one')).toBeDisabled();
+        await expect(id('word-replace-one')).toHaveCount(0);
+        await expect(id('word-open-find-replace')).toBeEnabled();
         await expect(id('proof-open-text')).toBeEnabled();
         await inspect(page, 'inspect-' + suffix);
         await hits();
@@ -204,8 +205,9 @@ test('unsafe matches keep Find and Text available and recover the same filtered 
   await expect(id('word-selected')).toHaveText('etext');
   await expect(id('review-words-dialog')).toContainText('Check each occurrence');
   await expect(id('review-words-dialog').locator('mark')).toHaveText('etext');
-  await expect(id('word-replace-one')).toBeDisabled();
+  await expect(id('word-replace-one')).toHaveCount(0);
   await expect(id('word-replace-all')).toHaveCount(0);
+  await expect(id('word-open-find-replace')).toBeEnabled();
   await id('word-custom-replace').fill('text');
   await id('proof-next').press('ArrowRight');
   await expect(id('proof-position')).toHaveText('2 / 2');
@@ -263,12 +265,12 @@ test('a custom dictionary survives reload, accepted words travel with the book, 
     await spelling.click();
     await expect(id('word-selected')).toHaveText('Quireling');
     await id('word-allow').click();
-    await expect(id('accepted-words')).toHaveText('Allowed in book (1)');
+    await expect(id('accepted-words')).toHaveText('Allowed (1)');
     await expect(spelling).toBeHidden();
     await id('accepted-words').press('Control+z');
     await expect(spelling).toBeVisible();
     await id('accepted-words').press('Control+y');
-    await expect(id('accepted-words')).toHaveText('Allowed in book (1)');
+    await expect(id('accepted-words')).toHaveText('Allowed (1)');
     await id('btn-edit-review-close').click();
     const download = page.waitForEvent('download');
     await (await chooseExport(page, 'quire')).click();
@@ -290,16 +292,11 @@ test('a custom dictionary survives reload, accepted words travel with the book, 
     const typo = unknown('wrod');
     await typo.click();
     await expect(id('word-selected')).toHaveText('wrod');
-    await id('word-suggestion').filter({ hasText: 'word' }).click();
+    await expect(id('word-open-find-replace')).toHaveCount(0);
+    await expect(id('word-suggestion').filter({ hasText: /^word$/ })).toBeVisible();
+    await id('word-suggestion').filter({ hasText: /^word$/ }).click();
     await expect(id('word-custom-replace')).toHaveValue('word');
     await expect(id('word-replace-all')).toHaveText('Replace all (2)');
-    await id('word-open-find-replace').click();
-    await expect(id('input-find-text')).toHaveValue('wrod');
-    await expect(id('input-replace-text')).toHaveValue('word');
-    await expect(id('find-whole-word')).toHaveAttribute('aria-pressed', 'true');
-    await id('btn-back-to-review-words').click();
-    await expect(id('word-selected')).toHaveText('wrod');
-    await expect(id('word-custom-replace')).toHaveValue('word');
     await id('word-replace-all').click();
     await expect(typo).toBeHidden();
     await expect(id('word-selected')).toBeVisible();

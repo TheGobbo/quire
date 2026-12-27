@@ -86,6 +86,7 @@ export function WordReviewRules({ dictionary, slots }: {
           onChange={(value) => toggle('include_unknown_words', value)} />
       </div>
       {!dictionaryId && <p className={styles.note}>{t('words.needDictionary')}</p>}
+      <p className={styles.note}>{t('words.expectation')}</p>
     </div>
   );
 }

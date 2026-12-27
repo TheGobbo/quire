@@ -103,31 +103,41 @@ export function WordReviewPreview({
               disabled={applying} onClick={hide}>{t('words.hide')}</QButton>
           </div>
         </div>
-        <div className={styles.row}>
-          {suggestions.map((suggestion) => (
-            <QButton key={suggestion} size="xs" variant="secondary" testId="word-suggestion" tipAbove disabled={applying}
-              title={t(direct ? 'words.suggestionTip' : 'words.useInFindTip', { word: suggestion })}
-              active={suggestion === replacement} pressed={suggestion === replacement}
-              onClick={() => preview(suggestion)}>→ <bdi>{suggestion}</bdi></QButton>
-          ))}
+        <div className={styles.replaceRow}>
           <QInput className={styles.custom} ariaLabel={t('words.custom')} placeholder={t('words.custom')}
             value={replacement} onChange={preview} testId="word-custom-replace" disabled={applying} />
-          <QButton variant="primary" size="xs" testId="word-replace-one" tipAbove title={t(direct ? 'words.oneTip' : 'words.inspect')}
-            disabled={applying || !changingOne || change_ordinal == null} onClick={() => replace(false)}>
-            {t('words.replaceOne')}
-          </QButton>
-          {direct && total > 1 && (
-            <QButton variant="secondary" size="xs" testId="word-replace-all" tipAbove title={t('words.allTip')}
-              disabled={applying || !changing} onClick={() => replace(true)}>
-              {t('words.replaceAll', { count: formatNumber(total, 0) })}
+          {direct ? (
+            <>
+              <QButton variant="primary" size="xs" testId="word-replace-one" tipAbove title={t('words.oneTip')}
+                disabled={applying || !changingOne || change_ordinal == null} onClick={() => replace(false)}>
+                {t('words.replaceOne')}
+              </QButton>
+              {total > 1 && (
+                <QButton variant="secondary" size="xs" testId="word-replace-all" tipAbove title={t('words.allTip')}
+                  disabled={applying || !changing} onClick={() => replace(true)}>
+                  {t('words.replaceAll', { count: formatNumber(total, 0) })}
+                </QButton>
+              )}
+            </>
+          ) : (
+            <QButton variant="primary" size="xs" testId="word-open-find-replace" tipAbove disabled={applying}
+              title={t('words.fixTip')} onClick={() => dialog.requestGuard(() =>
+                store.getState().fixReviewWord(word, replacement || suggestions[0] || '', false))}>
+              {t('words.fix')}
             </QButton>
           )}
-          <QButton variant="ghost" size="xs" testId="word-open-find-replace" tipAbove disabled={applying}
-            title={t('words.fixTip')} onClick={() => dialog.requestGuard(() =>
-              store.getState().fixReviewWord(word, replacement || suggestions[0] || '', direct))}>
-            {t('words.fix')}
-          </QButton>
         </div>
+        {suggestions.length > 0 && (
+          <div className={styles.suggestions} role="group" aria-label={t('words.suggestions')}>
+            <span className={styles.suggestionsLabel}>{t('words.suggestions')}</span>
+            {suggestions.map((suggestion) => (
+              <QButton key={suggestion} size="xs" variant="secondary" testId="word-suggestion" tipAbove disabled={applying}
+                title={t(direct ? 'words.suggestionTip' : 'words.useInFindTip', { word: suggestion })}
+                active={suggestion === replacement} pressed={suggestion === replacement}
+                onClick={() => preview(suggestion)}><bdi>{suggestion}</bdi></QButton>
+            ))}
+          </div>
+        )}
         {!direct && (
           <>
             <p className={styles.note}>{t('words.inspect')}</p>

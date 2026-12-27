@@ -1,4 +1,3 @@
-.intro,
 .note,
 .error,
 .empty {
@@ -6,10 +5,6 @@
   font-size: var(--q-text-sm);
   line-height: var(--q-leading-sm);
   color: var(--q-ink-secondary);
-}
-
-.intro {
-  padding: var(--q-space-2) var(--q-space-3) 0;
 }
 
 .note {
@@ -27,9 +22,8 @@
 }
 
 .rules,
-.filters,
-.actions,
-.allowed {
+.listToolbar,
+.actions {
   display: flex;
   flex-direction: column;
   gap: var(--q-space-2);
@@ -51,7 +45,10 @@
 }
 
 .row,
-.decisions {
+.replaceRow,
+.suggestions,
+.decisions,
+.listBar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -59,27 +56,46 @@
   overflow-wrap: anywhere;
 }
 
-.filters,
-.actions,
-.allowed {
+.listToolbar {
+  flex: none;
+  background: var(--q-bg-surface);
+}
+
+.listBar {
+  justify-content: space-between;
+}
+
+.suggestionsLabel {
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}
+
+.actions {
+  flex: none;
+  max-height: 55%;
   overflow: auto;
   overscroll-behavior: contain;
 }
 
-.filters {
-  flex: none;
-  gap: var(--q-space-1);
-  max-height: 45%;
-}
-
-.allowed {
-  padding: 0;
-  border: none;
-  max-height: 18cqh;
-}
-
-.allowed > .row {
+.allowedRow {
+  width: 100%;
+  height: 40px;
+  display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: var(--q-space-2);
+  padding-inline: var(--q-space-3);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
+}
+
+.allowedWord {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
+  color: var(--q-ink-primary);
 }
 
 .group {
@@ -135,11 +151,6 @@
   font-size: var(--q-text-sm);
 }
 
-.actions {
-  flex: none;
-  max-height: 55%;
-}
-
 .actions strong {
   font-size: var(--q-text-xl);
 }
@@ -150,6 +161,7 @@
 
 .custom {
   flex: 1 1 11rem;
+  min-width: 0;
 }
 
 .actions [data-q-slot='button'] {

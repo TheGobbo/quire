@@ -108,9 +108,13 @@ async function mount(source = 'The etext has l0ve and a para- graph. Another l0v
   return { state, store, scans, client, run, release, onClose, text, reopen };
 }
 
-it('explains the limits, defers group details and only checks spelling after a requested download', async () => {
+it('explains the limits inside Rules, defers group details and only checks spelling after a requested download', async () => {
   const { scans, state } = await mount();
-  expect(document.body.textContent).toContain('“form” instead of “from”');
+  const rules = document.querySelector<HTMLElement>('[data-q-slot="word-rules"]')!;
+  expect(rules.textContent).toContain('“form” instead of “from”');
+  await click(byId('btn-edit-open-rules'));
+  expect(document.body.textContent).not.toContain('“form” instead of “from”');
+  await click(byId('btn-edit-open-rules'));
   expect(group('mixed_digit').textContent).toContain('l0ve');
   expect(group('broken_hyphen').textContent).toContain('→ paragraph');
   expect(group('source_marker').textContent).toContain('etext');
@@ -148,8 +152,11 @@ it('allowing and restoring each update the book and create reversible history en
   expect(state().hasUnsavedChanges).toBe(true);
   expect(state().structure?.undo_depth).toBe(depth + 1);
   expect(group('mixed_digit')).toBeNull();
-  expect(byId('accepted-words').textContent).toBe('Allowed in book (1)');
+  expect(byId('accepted-words').textContent).toBe('Allowed (1)');
   await click(byId('accepted-words'));
+  await fill('word-filter', 'zzz');
+  expect(document.body.textContent).toContain('No allowed words match this filter.');
+  await fill('word-filter', '');
   await click(button('Restore'));
   await scan();
   expect(state().structure?.undo_depth).toBe(depth + 2);
@@ -168,6 +175,8 @@ it('previews an automatic join on paper and replaces it in place before advancin
   const { state, text } = await mount();
   await click(group('broken_hyphen'));
   expect(byId('proof-skip')).toBeNull();
+  expect(byId('word-open-find-replace')).toBeNull();
+  expect(byId('word-suggestion').textContent).toBe('paragraph');
   expect(input('word-custom-replace').value).toBe('paragraph');
   expect(current()?.textContent).toBe('para- graph');
   expect(disabled('word-replace-one')).toBe(false);
@@ -246,7 +255,7 @@ it('keeps a non-replaceable spelling inspectable and returns from literal Find w
   expect(byId('proofing-paper').textContent).toContain('Another etext.');
   await click(byId('proof-next'));
   await fill('word-custom-replace', 'text');
-  expect(disabled('word-replace-one')).toBe(true);
+  expect(byId('word-replace-one')).toBeNull();
   expect(byId('word-replace-all')).toBeNull();
   expect(byId('text-result-view')).toBeNull();
   expect(byId('review-words-dialog').querySelector('mark')?.textContent).toBe('etext');
@@ -293,8 +302,10 @@ it('keeps review settings across Find and closing and resets them with the next 
   await scan();
   await click(byId('proof-next'));
   await fill('word-custom-replace', 'love');
-  await click(byId('word-open-find-replace'));
-  expect(state().editTool).toMatchObject({ wholeWord: true, findQuery: 'l0ve', replaceText: 'love', returnToWords: true });
+  await act(async () => {
+    input('word-filter').dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }));
+  });
+  expect(state().activeModal).toMatchObject({ kind: 'proofing', tool: 'find' });
   await click(byId('btn-edit-review-close'));
   expect(state().editTool.returnToWords).toBe(false);
   await reopen();
