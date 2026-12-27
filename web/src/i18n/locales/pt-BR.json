@@ -335,7 +335,7 @@
   "dict.readError": "Não foi possível ler os dicionários instalados.",
   "dict.writeError": "Não foi possível atualizar o dicionário. Confira os arquivos e o espaço disponível.",
   "dict.checksumError": "O arquivo baixado não passou na verificação. Nenhum dicionário foi instalado.",
-  "toast.action.accept_words": "Aceitar no livro",
+  "toast.action.accept_words": "Permitir no livro",
   "toast.action.remove_accepted_words": "Restaurar palavras",
   "edit.skip": "Ignorar",
   "edit.restore": "Restaurar",

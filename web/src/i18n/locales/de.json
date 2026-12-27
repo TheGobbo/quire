@@ -335,7 +335,7 @@
   "dict.readError": "Die installierten Wörterbücher konnten nicht gelesen werden.",
   "dict.writeError": "Das Wörterbuch konnte nicht aktualisiert werden. Prüfe die Dateien und den freien Speicherplatz.",
   "dict.checksumError": "Die Prüfung des Downloads ist fehlgeschlagen. Es wurde kein Wörterbuch installiert.",
-  "toast.action.accept_words": "Im Buch akzeptieren",
+  "toast.action.accept_words": "Im Buch erlauben",
   "toast.action.remove_accepted_words": "Wörter wieder prüfen",
   "edit.skip": "Überspringen",
   "edit.restore": "Wiederherstellen",

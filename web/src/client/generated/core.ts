@@ -2674,7 +2674,7 @@ export type WordReviewReport = { state_version: number, book_language?: string |
 
 export type WordOccurrenceItem = { node_id: NodeId, chapter_title: string, block_index?: number | null, change_ordinal?: number | null, before: string, matched: string, after: string, };
 
-export type WordOccurrencesReport = { state_version: number, key: string, word: string, reason: WordReviewReason, suggestions: Array<string>, whole_word_replaceable: boolean, acceptable: boolean, total: number, offset: number, limit: number, has_more: boolean, items: Array<WordOccurrenceItem>, };
+export type WordOccurrencesReport = { state_version: number, key: string, word: string, reason: WordReviewReason, suggestions: Array<string>, whole_word_replaceable: boolean, has_shared_caption: boolean, acceptable: boolean, total: number, offset: number, limit: number, has_more: boolean, items: Array<WordOccurrenceItem>, };
 
 export type ListWordOccurrencesArgs = { scope_node_ids?: Array<NodeId>, key: string, reason: WordReviewReason, include_artifacts?: boolean, include_source_markers?: boolean, include_unknown_words?: boolean, offset?: number, limit?: number, };
 

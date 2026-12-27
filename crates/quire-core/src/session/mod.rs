@@ -447,9 +447,7 @@ impl Drop for QuireSession {
         self.nudge_cache = None;
         self.chapter_preview_cache = None;
         self.leaf_estimate_cache = None;
-        if let Ok(mut cache) = self.word_review_cache.lock() {
-            cache.clear_all();
-        }
+        self.lock_word_review_cache().clear_all();
         if had_state {
             evict_typst_cache();
         }
@@ -507,6 +505,19 @@ impl QuireSession {
     pub fn with_archive_total_limit(mut self, limit_bytes: usize) -> Self {
         self.archive_total_limit_bytes = limit_bytes;
         self
+    }
+
+    pub(crate) fn lock_word_review_cache(
+        &self,
+    ) -> std::sync::MutexGuard<'_, crate::spell::review::WordReviewCache> {
+        match self.word_review_cache.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                let mut guard = poisoned.into_inner();
+                guard.clear_all();
+                guard
+            }
+        }
     }
 
     pub fn state_version(&self) -> u64 {
@@ -845,9 +856,7 @@ impl QuireSession {
         if let Ok(mut guard) = self.archive_font_bytes_cache.lock() {
             *guard = None;
         }
-        if let Ok(mut guard) = self.word_review_cache.lock() {
-            guard.clear_all();
-        }
+        self.lock_word_review_cache().clear_all();
         self.bump_work_gen();
         self.staged_asset_batch = None;
         self.staged_replace = None;
@@ -1579,9 +1588,7 @@ impl QuireSession {
         if let Ok(mut guard) = self.archive_font_bytes_cache.lock() {
             *guard = None;
         }
-        if let Ok(mut guard) = self.word_review_cache.lock() {
-            guard.clear_snapshot();
-        }
+        self.lock_word_review_cache().clear_snapshot();
         self.bump_work_gen();
         self.staged_asset_batch = None;
         self.staged_replace = None;

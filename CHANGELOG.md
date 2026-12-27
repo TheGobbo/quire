@@ -9,13 +9,16 @@ notes.
 ## Unreleased
 
 - **Review Words proofing and optional Hunspell dictionaries.** Added **Review Words** under
-  `Manuscript -> Proofing` (and as an optional link in Print Check) to catch scanning errors
-  (`l0ve`, `para- graph`), ebook markers (`etext`, `pgdp`, URLs), and words missing from an
-  optional Hunspell dictionary before committing ink and paper. Includes upfront scope guidance,
-  grouped occurrence counts with clickable Find & Replace handoff, undoable book-specific
-  **Accept in book** spellings saved in `.quire` archives, six on-demand starter dictionary packs
-  (`en-US`, `en-GB`, `pt-BR`, `es`, `fr`, `de-DE`) verified by SHA-256, and custom `.aff`+`.dic`
-  or `.oxt`/`.zip` uploads under `Library -> Dictionaries` (supporting UTF-8 and legacy encodings).
+  `Manuscript -> Proofing` (and as an optional link in Print Check) on the shared Proofing
+  workbench to catch scanning errors (`l0ve`, `para- graph`), ebook markers (`etext`, `pgdp`,
+  URLs), and words missing from an optional Hunspell dictionary before committing ink and paper.
+  Includes upfront scope guidance, grouped occurrence counts with live `Now | After` chapter paper
+  previews, inline **Replace this** and **Replace all** fixes (including broken hyphens),
+  **Find & Replace...** handoff with a return link, undoable book-specific **Allow in book**
+  spellings saved in `.quire` archives, session-cached scanning for large books, six on-demand
+  starter dictionary packs (`en-US`, `en-GB`, `pt-BR`, `es`, `fr`, `de-DE`) verified by SHA-256,
+  and custom `.aff`+`.dic` or `.oxt`/`.zip` uploads under `Library -> Dictionaries` (supporting
+  UTF-8 and legacy encodings).
 - **Complete `Ctrl+K` Command Palette indexing.** Every Book Options control (including book
   language, hyphenation, typography, chapter headings, running headers, drop caps, page numbers,
   and ornaments) plus **Review Words** and **Dictionaries** is now searchable from `Ctrl+K`.

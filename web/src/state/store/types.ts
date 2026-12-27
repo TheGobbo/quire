@@ -744,6 +744,7 @@ export interface StudioActions {
   installDictionaryPair: (input: Parameters<QuireClient['installDictionaryPair']>[0]) => Promise<{ dictionary: DictionaryInfo } | null>;
   removeDictionary: (id: string) => Promise<{ removed: boolean; id: string } | null>;
   refreshAcceptedWords: () => Promise<boolean>;
+  reconcileWordReviewVersion: (observedVersion: number) => Promise<void>;
   acceptWords: (words: string[], version: number) => Promise<AcceptedWordsReport | null>;
   removeAcceptedWords: (words: string[], version: number) => Promise<AcceptedWordsReport | null>;
   setProofingTool: (tool: ProofingTool | null) => void;

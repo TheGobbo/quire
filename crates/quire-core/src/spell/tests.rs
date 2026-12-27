@@ -2141,4 +2141,105 @@ fn broken_hyphen_inline_ordinals_footnote_reading_order_and_cache_parity() {
             .unwrap()
             .groups
     );
+
+    // 9. No-op `clear_active_dictionary()` when no dictionary is active must preserve the cached
+    //    snapshot (matching Local Native repeated scan-only requests).
+    let mut noop_clear = session_with_work(sample_work(vec![("Ch 1", vec![para("A l0ve typo.")])]));
+    let _ = noop_clear
+        .review_words(&WordReviewOptions {
+            include_unknown_words: false,
+            defer_group_details: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(noop_clear.lock_word_review_cache().has_snapshot());
+    noop_clear.clear_active_dictionary();
+    assert!(
+        noop_clear.lock_word_review_cache().has_snapshot(),
+        "no-op clear_active_dictionary must not evict cached scan-only snapshot"
+    );
+
+    // 10. Encounter-order-independent `BrokenHyphen` suggestion matches `word` casing (so an early
+    //     ALL-CAPS heading `PARA- GRAPH` never overrides lowercase `paragraph` for lowercase body hits),
+    //     and a footnote after trailing whitespace (`para- [fn]graph`) never fabricates a BrokenHyphen.
+    let casing_work = sample_work(vec![(
+        "Ch 1",
+        vec![
+            para("PARA- GRAPH starts here."),
+            para("Then para- graph and para- graph follow."),
+            Block::Paragraph {
+                content: vec![
+                    Inline::Text("para- ".into()),
+                    Inline::Footnote(vec![Inline::Text("note".into())]),
+                    Inline::Text("graph".into()),
+                ],
+                align: None,
+            },
+        ],
+    )]);
+    let casing_session = session_with_work(casing_work);
+    let casing_rep = casing_session
+        .review_words(&WordReviewOptions::default())
+        .unwrap();
+    let bh_casing = casing_rep
+        .groups
+        .iter()
+        .find(|g| g.reason == WordReviewReason::BrokenHyphen)
+        .expect("broken hyphen");
+    assert_eq!(bh_casing.word, "para- graph");
+    assert_eq!(bh_casing.suggestions, vec!["paragraph"]);
+    assert_eq!(
+        bh_casing.count, 3,
+        "footnote after trailing whitespace must not bridge into a fourth BrokenHyphen"
+    );
+
+    // 11. `has_shared_caption` is true when a group touches a shared `caption_override` and false
+    //     for ordinary prose-only groups.
+    let mut shared_cap_work = sample_work(vec![
+        (
+            "Ch 1",
+            vec![Block::Image {
+                asset_id: AssetId("fig_shared".into()),
+                alt: String::new(),
+                caption: None,
+            }],
+        ),
+        (
+            "Ch 2",
+            vec![Block::BlockQuote(vec![
+                Block::Image {
+                    asset_id: AssetId("fig_shared".into()),
+                    alt: String::new(),
+                    caption: None,
+                },
+                para("A l0ve story and a 1t prose hit."),
+            ])],
+        ),
+    ]);
+    shared_cap_work.assets.items.insert(
+        AssetId("fig_shared".into()),
+        crate::model::Asset::new("image/png", vec![1, 2]),
+    );
+    let mut shared_cap_session = session_with_work(shared_cap_work);
+    shared_cap_session
+        .project_mut_preserving_work()
+        .unwrap()
+        .image_overrides
+        .insert(
+            AssetId("fig_shared".into()),
+            ImageSpec {
+                caption_override: Some("The l0ve caption".into()),
+                ..Default::default()
+            },
+        );
+    let occ_shared = shared_cap_session
+        .list_word_occurrences(None, "l0ve", WordReviewReason::MixedDigit, scan_opts, 0, 25)
+        .unwrap();
+    assert!(occ_shared.whole_word_replaceable);
+    assert!(occ_shared.has_shared_caption);
+    let occ_plain = shared_cap_session
+        .list_word_occurrences(None, "1t", WordReviewReason::MixedDigit, scan_opts, 0, 25)
+        .unwrap();
+    assert!(occ_plain.whole_word_replaceable);
+    assert!(!occ_plain.has_shared_caption);
 }

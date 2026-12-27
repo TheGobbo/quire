@@ -37,7 +37,8 @@ export function WordReviewRules({ dictionary, slots }: {
   const {
     installed, language, dictionaryId, starter, checks, reading, pending, download, failure, readError, offline,
   } = dictionary;
-  const choose = (wordDictionaryId: string) => store.getState().patchEditTool({ wordDictionaryId });
+  const choose = (wordDictionaryId: string) =>
+    store.getState().patchEditTool({ wordDictionaryId, wordGroupIndex: 0 });
   const options = () => dialog.requestCloseAnd(() => {
     const s = store.getState();
     s.setRibbonTab('design');
@@ -47,7 +48,7 @@ export function WordReviewRules({ dictionary, slots }: {
   const manage = () => dialog.requestCloseAnd(() =>
     store.getState().setAssetsOpen(true, { initialTab: 'dictionaries', returnToProofing: true }));
   const toggle = (key: keyof typeof checks, value: boolean) =>
-    store.getState().patchEditTool({ wordChecks: { ...checks, [key]: value } });
+    store.getState().patchEditTool({ wordChecks: { ...checks, [key]: value }, wordGroupIndex: 0 });
   return (
     <div className={styles.rules} data-q-slot="word-rules">
       <div className={styles.row}>

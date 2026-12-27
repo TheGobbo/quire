@@ -45,13 +45,26 @@ export function createWordReviewSlice(
     }
   }
 
+  async function reconcileWordReviewVersion(observedVersion: number) {
+    const { client, projectGen, structure } = get();
+    const known = structure?.state_version;
+    if (!client || known === undefined || observedVersion <= known || !current(client, projectGen)) return;
+    await h.reconcileUnconfirmedWrite(client, projectGen, known, undefined, 'review');
+  }
+
   async function refreshAcceptedWords() {
     const { client, projectGen, capabilities } = get();
     if (!client || !capabilities.can_edit_text || !current(client, projectGen)) return false;
     const seq = ++acceptedSeq;
     const live = () => current(client, projectGen) && seq === acceptedSeq;
     const acceptedWords = await retryRead(() => client.listAcceptedWords(), live);
-    if (!live() || get().structure?.state_version !== acceptedWords.state_version) return false;
+    if (!live()) return false;
+    const known = get().structure?.state_version;
+    if (known !== undefined && acceptedWords.state_version > known) {
+      await reconcileWordReviewVersion(acceptedWords.state_version);
+      return false;
+    }
+    if (get().structure?.state_version !== acceptedWords.state_version) return false;
     set({ acceptedWords });
     return true;
   }
@@ -80,6 +93,7 @@ export function createWordReviewSlice(
     removeDictionary: (id: string) =>
       libraryWrite((client) => client.removeDictionary(id), (result) => result.id),
     refreshAcceptedWords,
+    reconcileWordReviewVersion,
     acceptWords: (words: string[], version: number) => changeAcceptedWords('acceptWords', words, version),
     removeAcceptedWords: (words: string[], version: number) => changeAcceptedWords('removeAcceptedWords', words, version),
   };

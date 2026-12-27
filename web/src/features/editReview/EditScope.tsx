@@ -63,7 +63,13 @@ export function EditScope() {
         },
       ]}
       onChange={(scope) =>
-        patchEditTool({ scope, skippedKeys: [], skipsResetChapter: null, currentOccurrenceKey: null })
+        patchEditTool({
+          scope,
+          skippedKeys: [],
+          skipsResetChapter: null,
+          currentOccurrenceKey: null,
+          wordGroupIndex: 0,
+        })
       }
     />
   );

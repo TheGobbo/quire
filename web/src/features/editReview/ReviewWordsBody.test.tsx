@@ -105,7 +105,7 @@ async function mount(source = 'The etext has l0ve and a para- graph. Another l0v
     await act(async () => state().setProofingTool('words'));
     await scan();
   };
-  return { state, store, scans, client, release, onClose, text, reopen };
+  return { state, store, scans, client, run, release, onClose, text, reopen };
 }
 
 it('explains the limits, defers group details and only checks spelling after a requested download', async () => {
@@ -498,4 +498,62 @@ it('keeps a refused fix ready for correction without advancing or retrying the w
   expect(await text()).toEqual(['l0ve and l0ve.']);
   expect(input('word-custom-replace').value).toBe('love');
   expect(state().editTool.wordOccurrenceIndex).toBe(1);
+});
+
+it('disables Replace this when the active occurrence already matches the replacement verbatim', async () => {
+  await mount('L0ve is here. More l0ve.');
+  await fill('word-custom-replace', 'L0ve');
+  expect(disabled('word-replace-one')).toBe(true);
+  expect(disabled('word-replace-all')).toBe(false);
+  await click(byId('proof-next'));
+  expect(disabled('word-replace-one')).toBe(false);
+});
+
+it('lists unlisted occurrences and previews After diffs when mixed casing switches to search coordinates', async () => {
+  await mount('L0ve.\n\n' + Array<string>(420).fill('l0ve').join(' ') + '.');
+  await fill('word-custom-replace', 'L0ve');
+  expect(byId('proof-position').textContent).toBe('1 / 421');
+  await click(byId('proof-prev'));
+  expect(byId('proof-position').textContent).toBe('421 / 421');
+  expect(current()?.getAttribute('data-ed-mark-key')).toBe('1:1:419');
+  expect(current()?.textContent).toBe('L0ve');
+});
+
+it('reconciles an out-of-band state_version advance on rescan instead of deadlocking on scanError', async () => {
+  const { run, state } = await mount('The l0ve and etext.');
+  const initialVersion = state().structure!.state_version;
+  // Simulate an external edit (such as MCP) advancing the session revision directly.
+  run({ accept_words: { words: ['etext'], expected_state_version: initialVersion } });
+  await click(byId('btn-words-rescan'));
+  await scan();
+  expect(state().structure!.state_version).toBeGreaterThan(initialVersion);
+  expect(group('source_marker')).toBeNull();
+  expect(group('mixed_digit')).toBeTruthy();
+});
+
+it('resets wordGroupIndex when changing scope or check toggles', async () => {
+  const { state } = await mount('The etext has l0ve and para- graph.');
+  await act(async () => { state().patchEditTool({ wordGroupIndex: 120 }); });
+  await click(byId('find-scope-current'));
+  expect(state().editTool.wordGroupIndex).toBe(0);
+  await act(async () => { state().patchEditTool({ wordGroupIndex: 95 }); });
+  await click(button('Scanning errors') ?? document.querySelector<HTMLElement>('input[type="checkbox"]')!);
+  expect(state().editTool.wordGroupIndex).toBe(0);
+});
+
+it('keeps full review scope when previewing a group that touches a shared image caption', async () => {
+  const { client } = await mount('A l0ve story.');
+  const baseOcc = client.listWordOccurrences;
+  vi.spyOn(client, 'listWordOccurrences').mockImplementation(async (...args) => ({
+    ...(await baseOcc(...args)),
+    has_shared_caption: true,
+  }));
+  const replaceSpy = vi.spyOn(client, 'replaceText');
+  await click(byId('btn-words-rescan'));
+  await scan();
+  expect(replaceSpy).toHaveBeenCalledWith(expect.objectContaining({
+    dryRun: true,
+    scopeNodeIds: undefined,
+    ownOnly: false,
+  }));
 });

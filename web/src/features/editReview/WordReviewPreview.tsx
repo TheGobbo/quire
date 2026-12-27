@@ -42,9 +42,16 @@ export function WordReviewPreview({
   const direct = !!page?.whole_word_replaceable && !invalid;
   const replacement = custom ?? (direct ? page?.suggestions[0] ?? '' : '');
   const changing = direct && replacement.length > 0 && replacement !== page?.word;
+  const changingOne = changing && !!item && item.matched !== replacement;
   const key = item && (direct ? wordHitKey(item) : wordGroupKey(group) + ':' + position);
   const { marks, samples } = useWordMarks(
-    direct ? item?.node_id : undefined, key, version, page?.word ?? '', changing ? replacement : undefined,
+    direct ? item?.node_id : undefined,
+    key,
+    version,
+    page?.word ?? '',
+    changing ? replacement : undefined,
+    scan.scope_node_ids,
+    !!page?.has_shared_caption,
   );
 
   if (invalid) return <QFieldNote className={styles.error} text={t('words.scanError')} />;
@@ -69,7 +76,7 @@ export function WordReviewPreview({
     setView('after');
   };
   const replace = (all: boolean) => {
-    if (!changing || (!all && change_ordinal == null)) return;
+    if ((!all && !changingOne) || (all && !changing) || (!all && change_ordinal == null)) return;
     const only = !all && change_ordinal != null ? [{ node_id, block_index, ordinal: change_ordinal }] : undefined;
     return write(() => store.getState().replaceText({
       ...wordMatchOptions, dryRun: false, scopeNodeIds: scan.scope_node_ids, find: word, replace: replacement,
@@ -106,7 +113,7 @@ export function WordReviewPreview({
           <QInput className={styles.custom} ariaLabel={t('words.custom')} placeholder={t('words.custom')}
             value={replacement} onChange={preview} testId="word-custom-replace" disabled={applying} />
           <QButton variant="primary" size="xs" testId="word-replace-one" tipAbove title={t(direct ? 'words.oneTip' : 'words.inspect')}
-            disabled={applying || !changing || change_ordinal == null} onClick={() => replace(false)}>
+            disabled={applying || !changingOne || change_ordinal == null} onClick={() => replace(false)}>
             {t('words.replaceOne')}
           </QButton>
           {direct && total > 1 && (

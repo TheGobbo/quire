@@ -188,7 +188,8 @@ pub struct WordOccurrenceItem {
 }
 
 /// Paginated occurrences of one grouped word or artifact, together with its representative
-/// spelling, suggestions, and whole-word replaceability.
+/// spelling, suggestions, whole-word replaceability, and whether any hit touches a shared
+/// `caption_override` (requiring full scope during chapter preview dry-runs).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct WordOccurrencesReport {
@@ -198,6 +199,7 @@ pub struct WordOccurrencesReport {
     pub reason: WordReviewReason,
     pub suggestions: Vec<String>,
     pub whole_word_replaceable: bool,
+    pub has_shared_caption: bool,
     pub acceptable: bool,
     pub total: usize,
     pub offset: usize,
@@ -353,6 +355,28 @@ fn check_with_dictionary_memo(
         memo.insert(token_nfc.to_string(), ok);
     }
     ok
+}
+
+fn broken_hyphen_suggestion(
+    left_word: &str,
+    right_word: &str,
+    dict: Option<&LoadedDictionary>,
+    dict_memo: &mut HashMap<String, bool>,
+) -> Option<String> {
+    let joined = format!("{left_word}{right_word}");
+    match dict {
+        Some(d) => {
+            let joined_nfc = cow_nfc(&joined);
+            if check_with_dictionary_memo(d, &joined_nfc, dict_memo) {
+                Some(joined)
+            } else {
+                let hyphenated = format!("{left_word}-{right_word}");
+                let hyph_nfc = cow_nfc(&hyphenated);
+                check_with_dictionary_memo(d, &hyph_nfc, dict_memo).then_some(hyphenated)
+            }
+        }
+        None => Some(joined),
+    }
 }
 
 fn is_url_token(slice: &str) -> bool {
@@ -536,8 +560,9 @@ fn extract_prose_ordered(
                     *order_cursor += 1;
                 }
                 Inline::Footnote(note_inlines) => {
-                    // Separate surrounding text without introducing a false `- ` broken-hyphen match.
-                    if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                    // Always separate surrounding text (even after whitespace) so no broken-hyphen
+                    // pattern or adjacent tokens can bridge a footnote boundary.
+                    if !out.is_empty() {
                         out.push('\u{200B}');
                     }
                     let note_idx = footnotes.len();
@@ -951,19 +976,7 @@ fn scan_segment(
                 broken_masks.push((start, end));
                 continue;
             }
-            let joined = format!("{left_word}{right_word}");
-            let auto_suggestion = if let Some(d) = dict {
-                let joined_nfc = cow_nfc(&joined);
-                if check_with_dictionary_memo(d, &joined_nfc, dict_memo) {
-                    Some(joined)
-                } else {
-                    let hyphenated = format!("{left_word}-{right_word}");
-                    let hyph_nfc = cow_nfc(&hyphenated);
-                    check_with_dictionary_memo(d, &hyph_nfc, dict_memo).then_some(hyphenated)
-                }
-            } else {
-                Some(joined)
-            };
+            let auto_suggestion = broken_hyphen_suggestion(left_word, right_word, dict, dict_memo);
             let suspicious = match dict {
                 None => true,
                 Some(d) => {
@@ -1331,8 +1344,19 @@ impl WordReviewCache {
         self.snapshot = None;
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_snapshot(&self) -> bool {
+        self.snapshot.is_some()
+    }
+
     pub(crate) fn on_dictionary_changed(&mut self, next_sha256: Option<&str>) {
-        self.snapshot = None;
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.key.dict_sha256.as_deref() != next_sha256)
+        {
+            self.snapshot = None;
+        }
         if self.dict_memo_sha256.as_deref() != next_sha256 {
             self.dict_memo_sha256 = next_sha256.map(str::to_string);
             self.dict_memo.clear();
@@ -1937,6 +1961,15 @@ fn build_word_review_snapshot(
         .map(|mut acc| {
             normalize_group_hit_order(&mut acc.hits);
             let word = acc.pick_display_word();
+            let auto_suggestion = if acc.reason == WordReviewReason::BrokenHyphen {
+                word.split_once("- ")
+                    .and_then(|(left, right)| {
+                        broken_hyphen_suggestion(left, right, dict, dict_memo)
+                    })
+                    .or(acc.auto_suggestion)
+            } else {
+                acc.auto_suggestion
+            };
             let acceptable = normalize_accepted_word(&word).is_ok();
             CachedGroup {
                 key: acc.key,
@@ -1946,7 +1979,7 @@ fn build_word_review_snapshot(
                 all_capitalized: acc.all_capitalized,
                 variants: acc.variants,
                 hits: acc.hits,
-                auto_suggestion: acc.auto_suggestion,
+                auto_suggestion,
                 all_hits_editor_clean: acc.all_hits_editor_clean,
                 shared_caption_assets: acc.shared_caption_assets,
                 acceptable,
@@ -2354,6 +2387,7 @@ pub(crate) fn list_word_occurrences_cached(
             reason,
             suggestions: Vec::new(),
             whole_word_replaceable: false,
+            has_shared_caption: false,
             acceptable,
             total: 0,
             offset,
@@ -2432,6 +2466,7 @@ pub(crate) fn list_word_occurrences_cached(
         reason,
         suggestions: detail.suggestions,
         whole_word_replaceable: detail.whole_word_replaceable,
+        has_shared_caption: !group.shared_caption_assets.is_empty(),
         acceptable: group.acceptable,
         total,
         offset,

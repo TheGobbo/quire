@@ -42,6 +42,9 @@ export function useWordGroups(dictionaryId: string | null, reading: boolean, pas
       const page = await query.client.reviewWords({
         ...query.scan, filter: query.filter, offset, limit, defer_group_details: true,
       }, query.dictionaryId);
+      if (page.state_version > query.version) {
+        void store.getState().reconcileWordReviewVersion(page.state_version);
+      }
       return { query, page, items: [...previous, ...page.groups] };
     },
   });
@@ -108,6 +111,7 @@ export type WordScan = SegmentScanOptions & { scope_node_ids?: number[] };
 export function useWordOccurrences(
   scan: WordScan, dictionaryId: string | null, group: WordReviewGroup, version: number, index: number,
 ) {
+  const store = useStudioStoreApi();
   const { client, projectGen } = useStudioShallow((s) => ({ client: s.client, projectGen: s.projectGen }));
   const query = useMemo(() => ({ client, scan, dictionaryId, group, version }), [client, scan, dictionaryId, group, version]);
   const offset = Math.floor(index / HIT_PAGE) * HIT_PAGE;
@@ -118,6 +122,9 @@ export function useWordOccurrences(
       const page = await client.listWordOccurrences({
         ...scan, key: group.key, reason: group.reason, offset: start, limit: HIT_PAGE,
       }, dictionaryId);
+      if (page.state_version > version) {
+        void store.getState().reconcileWordReviewVersion(page.state_version);
+      }
       return { query, page };
     },
   });

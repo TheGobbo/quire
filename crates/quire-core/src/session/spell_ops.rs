@@ -27,18 +27,16 @@ impl QuireSession {
     /// Installs a parsed Hunspell dictionary as the active dictionary cached on this session.
     /// At most one parsed dictionary stays resident in session memory (`L8`).
     pub fn set_active_dictionary(&mut self, dict: LoadedDictionary) {
-        if let Ok(mut cache) = self.word_review_cache.lock() {
-            cache.on_dictionary_changed(Some(&dict.info.sha256));
-        }
+        self.lock_word_review_cache()
+            .on_dictionary_changed(Some(&dict.info.sha256));
         self.active_dictionary = Some(dict);
     }
 
     /// Drops the cached active Hunspell dictionary from session memory.
     pub fn clear_active_dictionary(&mut self) {
-        if let Ok(mut cache) = self.word_review_cache.lock() {
-            cache.on_dictionary_changed(None);
+        if self.active_dictionary.take().is_some() {
+            self.lock_word_review_cache().on_dictionary_changed(None);
         }
-        self.active_dictionary = None;
     }
 
     /// Returns metadata for the currently loaded dictionary, if any.
@@ -67,10 +65,7 @@ impl QuireSession {
         for v in &project.volumes {
             printed_node_ids.extend(v.node_ids.iter().copied());
         }
-        let mut cache = self
-            .word_review_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.lock_word_review_cache();
         review_words_cached(
             work,
             &project.image_overrides,
@@ -106,10 +101,7 @@ impl QuireSession {
         for v in &project.volumes {
             printed_node_ids.extend(v.node_ids.iter().copied());
         }
-        let mut cache = self
-            .word_review_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.lock_word_review_cache();
         list_word_occurrences_cached(
             work,
             &project.image_overrides,
@@ -231,12 +223,11 @@ impl QuireSession {
             self.project_mut_preserving_work()?.accepted_words = next;
             self.finish_edit(edit, Ok(()))?;
             self.bump_state_version();
-            if let Ok(mut cache) = self.word_review_cache.lock() {
-                if add {
-                    cache.on_words_accepted(prev_version, self.state_version, &added_keys);
-                } else {
-                    cache.clear_snapshot();
-                }
+            let mut cache = self.lock_word_review_cache();
+            if add {
+                cache.on_words_accepted(prev_version, self.state_version, &added_keys);
+            } else {
+                cache.clear_snapshot();
             }
         }
         self.list_accepted_words()
