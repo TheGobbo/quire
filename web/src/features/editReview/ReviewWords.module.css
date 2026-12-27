@@ -241,7 +241,6 @@
 }
 
 .context mark {
-  color: var(--q-ink-primary);
-  background: var(--q-accent-strong-subtle);
-  border-block-end: var(--q-border-w) solid var(--q-accent);
+  color: var(--q-proof-active-ink);
+  background: var(--q-proof-active-bg);
 }

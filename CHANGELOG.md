@@ -18,8 +18,10 @@ notes.
   line at the start or end of a code block, the preview now shows the same trimming as Apply.
 - **Review Words.** Check for scanning errors (`l0ve`, `para- graph`), ebook markers and
   unfamiliar spellings from Manuscript or Print Check. Type a correction or choose a
-  suggestion to preview it. Replace one occurrence, or check the scope and count before
-  confirming **Replace all**. Use **Find & Replace** for matches that need a closer look.
+  suggestion to preview it. Replace one occurrence or confirm **Replace all** after
+  checking the scope and count. Extra matches in excluded chapters, code or longer
+  words stay unchanged. You can still inspect a highlighted spelling in **Find & Replace**
+  when it needs a manual check. Change the book language in the dictionary panel.
   **Allow in book** saves a spelling in the `.quire` file. Replacements and allowances
   support Undo. **Hide for now** leaves the book unchanged. Undo brings back the hidden
   word at the same occurrence.

@@ -89,6 +89,11 @@ for (const { code: locale } of SUPPORTED_LOCALES) {
         }
         await hits();
         await id('word-group-source_marker').click();
+        await expect(current).toHaveText('etext');
+        await expect(id('word-replace-one')).toBeDisabled();
+        await expect(id('word-replace-menu')).toHaveCount(0);
+        await id('proof-next').click();
+        await expect(current).toHaveText('e\u00adtext');
         await expect(id('word-replace-one')).toHaveCount(0);
         await expect(id('word-open-find-replace')).toBeEnabled();
         await expect(id('proof-open-text')).toBeEnabled();
@@ -296,6 +301,46 @@ test('a session hide survives unguarded dismissal and can be reversed', async ({
   await expect(row).toBeVisible();
 });
 
+test('Review Words replaces only the reviewed hits when the editor sees more matches', async ({ page }) => {
+  await catalog(page);
+  await openStudio(page, viewports[0]);
+  const id = (name: string) => page.getByTestId(name);
+  const source = 'pgdp-based pgdp pgdp’s PGDP.';
+  await id('input-import-file').setInputFiles({
+    name: 'scope.md', mimeType: 'text/markdown', buffer: Buffer.from('# Proofs\n\n' + source + '\n\nOther l0ve.'),
+  });
+  await expect(id('project-title')).toHaveText('scope');
+  await dismissVisibleNotices(page);
+  await openTab(page, 'manuscript');
+  await id('ribbon-review-words').click();
+  const group = id('word-group-source_marker');
+  await group.click();
+  const paper = id('proofing-paper');
+  const current = paper.locator('mark[aria-current=true]');
+  await expect(paper.locator('mark')).toHaveText(['pgdp', 'PGDP']);
+  await paper.locator('mark').last().click();
+  await expect(id('proof-position')).toHaveText('2 / 2');
+  await expect(current).toHaveText('PGDP');
+  await id('word-custom-replace').fill('proof');
+  await expect(current).toHaveText('proof');
+  await id('word-replace-one').click();
+  await expect(paper).toContainText('pgdp-based pgdp pgdp’s proof.');
+  await page.keyboard.press('Control+z');
+  await expect(paper).toContainText(source);
+  await group.click();
+  await id('word-custom-replace').fill('proof');
+  await id('word-replace-menu').click();
+  await id('word-replace-all').click();
+  await expect(id('word-confirm-all')).toHaveText('Apply 2 changes');
+  await expect(id('word-replace-confirm')).toContainText('2 more matches outside this review');
+  await id('word-confirm-all').click();
+  await expect(group).toBeHidden();
+  await expect(paper).toContainText('pgdp-based proof pgdp’s proof.');
+  await page.keyboard.press('Control+z');
+  await expect(group).toBeVisible();
+  await expect(paper).toContainText(source);
+});
+
 test('unsafe matches keep Find and Text available and recover the same filtered occurrence on reopen', async ({ page }) => {
   const requests = await openWords(page);
   const id = (name: string) => page.getByTestId(name);
@@ -303,16 +348,19 @@ test('unsafe matches keep Find and Text available and recover the same filtered 
   await id('word-filter').fill('etext');
   await id('word-group-source_marker').click();
   await expect(id('word-selected')).toHaveText('etext');
-  await expect(id('review-words-dialog')).toContainText('Check each occurrence');
-  await expect(id('review-words-dialog').locator('mark')).toHaveText('etext');
-  await expect(id('word-replace-one')).toHaveCount(0);
-  await expect(id('word-replace-all')).toHaveCount(0);
-  await expect(id('word-open-find-replace')).toBeEnabled();
-  await id('word-custom-replace').fill('text');
+  const mark = id('proofing-paper').locator('mark[aria-current=true]');
+  await expect(mark).toHaveText('etext');
+  await expect(id('word-replace-one')).toBeDisabled();
+  await expect(id('word-replace-menu')).toHaveCount(0);
   await id('proof-next').press('ArrowRight');
   await expect(id('proof-position')).toHaveText('2 / 2');
+  await expect(mark).toHaveText('e\u00adtext');
+  await expect(id('review-words-dialog').locator('mark')).toHaveCount(1);
+  await expect(id('word-replace-one')).toHaveCount(0);
+  await expect(id('word-open-find-replace')).toBeEnabled();
+  await id('word-custom-replace').fill('text');
   await id('word-open-find-replace').click();
-  await expect(id('input-find-text')).toHaveValue('etext');
+  await expect(id('input-find-text')).toHaveValue('e\u00adtext');
   await expect(id('input-replace-text')).toHaveValue('text');
   await id('btn-edit-open-rules').click();
   await expect(id('find-whole-word')).toHaveAttribute('aria-pressed', 'false');

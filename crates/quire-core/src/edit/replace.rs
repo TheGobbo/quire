@@ -451,6 +451,8 @@ struct Ordinals<'a> {
     node_id: NodeId,
     block_index: Option<usize>,
     next: usize,
+    /// Runs read in this block, including empty cells and hidden captions.
+    runs: usize,
     /// The matches the edit takes.
     selected: usize,
 }
@@ -505,6 +507,7 @@ impl<'a> Request<'a> {
             node_id,
             block_index,
             next: 0,
+            runs: 0,
             selected: 0,
         }
     }
@@ -579,7 +582,7 @@ pub(crate) fn replace_text_with_budget(
     let request = Request::new(work, scope, find, Some(replace), opts)?;
     let mut captions = request.captions(work, image_overrides);
     let handled_overrides = captions.seen.clone();
-    let (mut report, mut growth) = survey(work, image_overrides, &request, &mut captions)?;
+    let (mut report, mut growth) = survey(work, image_overrides, &request, &mut captions, None)?;
     if !dry_run && let Some(node) = report.emptied_titles.first() {
         return Err(format!("replacement would leave title on node {} empty", node.0).into());
     }
@@ -607,9 +610,36 @@ pub(crate) fn search_text(
     find: &str,
     opts: &ReplaceOptions,
 ) -> Result<ReplaceReport, EditError> {
+    search_with_locations(work, image_overrides, scope, find, opts, None)
+}
+
+/// A range in the source, independent of which word or search produced it. A block's runs
+/// are its paragraphs, list items, cells and captions in reading order. Scope 0 is the run
+/// itself, then its notes in depth-first order. Byte offsets are relative to that scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SourceSpan {
+    pub node_id: NodeId,
+    pub block_index: Option<usize>,
+    pub run: usize,
+    pub scope: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+type MatchVisitor<'a> = &'a mut dyn FnMut(SourceSpan, ChangeOccurrence);
+
+/// Reports every match to the caller before sample pagination or snippet clipping.
+pub(crate) fn search_with_locations(
+    work: &Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    scope: Option<&[NodeId]>,
+    find: &str,
+    opts: &ReplaceOptions,
+    visit: Option<MatchVisitor<'_>>,
+) -> Result<ReplaceReport, EditError> {
     let request = Request::new(work, scope, find, None, opts)?;
     let mut captions = request.captions(work, image_overrides);
-    let (report, _) = survey(work, image_overrides, &request, &mut captions)?;
+    let (report, _) = survey(work, image_overrides, &request, &mut captions, visit)?;
     Ok(report)
 }
 
@@ -620,11 +650,13 @@ fn survey(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     request: &Request,
     captions: &mut CaptionScope,
+    visit: Option<MatchVisitor<'_>>,
 ) -> Result<(ReplaceReport, EditGrowth), EditError> {
     let window = request.opts.samples;
     let mut handled_overrides = captions.seen.clone();
     let mut survey = Survey {
         request,
+        visit,
         image_overrides,
         captions,
         handled: Vec::new(),
@@ -675,8 +707,9 @@ fn survey(
     Ok((report, growth))
 }
 
-struct Survey<'a> {
+struct Survey<'a, 'v> {
     request: &'a Request<'a>,
+    visit: Option<MatchVisitor<'v>>,
     image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
     captions: &'a mut CaptionScope,
     /// The shared captions it has read. Each belongs to the item that shows it first.
@@ -712,7 +745,29 @@ struct Picked<'a> {
     handled: usize,
 }
 
-impl<'a> Survey<'a> {
+impl<'a> Survey<'a, '_> {
+    fn locations(&mut self, item: &Ordinals, matches: &RunMatches) {
+        let Some(visit) = &mut self.visit else { return };
+        let (node_id, block_index) = (item.node_id, item.block_index);
+        for (ordinal, scope, bytes) in matches.locations() {
+            visit(
+                SourceSpan {
+                    node_id,
+                    block_index,
+                    run: item.runs,
+                    scope,
+                    start: bytes.start,
+                    end: bytes.end,
+                },
+                ChangeOccurrence {
+                    node_id,
+                    block_index,
+                    ordinal,
+                },
+            );
+        }
+    }
+
     /// Goes through `nodes` and everything below them, and gives the number of changes there.
     fn nodes(&mut self, nodes: &'a [LiteraryNode]) -> Result<usize, EditError> {
         let mut total = 0;
@@ -849,7 +904,11 @@ impl<'a> Survey<'a> {
             }
             Block::Image {
                 asset_id, caption, ..
-            } => self.caption(asset_id, caption.as_deref(), path, ordinals),
+            } => {
+                let count = self.caption(asset_id, caption.as_deref(), path, ordinals)?;
+                ordinals.runs += 1;
+                Ok(count)
+            }
             Block::SceneBreak => Ok(0),
         }
     }
@@ -868,7 +927,12 @@ impl<'a> Survey<'a> {
         let mut changes = 0;
         let (mut settled, mut delta) = (0i64, 0i64);
         for run in runs.clone() {
-            let Some(matches) = RunMatches::find(run, finder, || ordinals.next()) else {
+            let matches = RunMatches::find(run, finder, || ordinals.next());
+            if let Some(matches) = &matches {
+                self.locations(ordinals, matches);
+            }
+            ordinals.runs += 1;
+            let Some(matches) = matches else {
                 continue;
             };
             if !finder.is_search() {
@@ -945,7 +1009,7 @@ impl<'a> Survey<'a> {
     /// Counts the changes in a title or caption and gives the text they leave, or `None` when it
     /// stays as it is.
     fn text(
-        &self,
+        &mut self,
         text: &str,
         ordinals: &mut Ordinals,
     ) -> Result<(usize, Option<String>), EditError> {
@@ -954,6 +1018,7 @@ impl<'a> Survey<'a> {
         let Some(matches) = RunMatches::find_in_text(&source, finder, || ordinals.next()) else {
             return Ok((0, None));
         };
+        self.locations(ordinals, &matches);
         // Longer markup than this is more characters than the text has, five bytes being the most
         // that one takes, and more than any title or caption may have.
         matches.check_size(finder, false, 0, 5 * text.chars().count() as i64)?;

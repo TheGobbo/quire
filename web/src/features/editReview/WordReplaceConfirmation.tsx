@@ -49,6 +49,9 @@ export function WordReplaceConfirmation({ options, total, onCancel, onApply }: {
       )}
       {valid && !report.replacements && <QFieldNote text={t('edit.noChanges')} />}
       <p>{t('common.colonPair', { a: t('edit.scope'), b: scopeName })}</p>
+      {valid && !!options.skip?.length && (
+        <QFieldNote text={tp('words.outsideReview', options.skip.length)} />
+      )}
       {error || (data && !valid) ? <QFieldNote className={styles.error} text={t('words.scanError')} />
         : <QPendingSpinner pending={!data} variant="inline" label={t('common.loading')} />}
     </QDialog>

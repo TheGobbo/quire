@@ -191,6 +191,9 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   hand. The split that follows a contents list already avoids this.
 - **Replace by number without a version.** `replace_text` with `only` or `skip` should require
   `expected_state_version`, or an agent can replace the wrong match.
+- **Review Words at compact widths.** At 1024 × 768 in German, the word beside the replacement
+  field can shrink to `e…` for `etext` when Find & Replace is shown. The list and passage still
+  show it in full. Let the actions wrap before a short word is truncated.
 - **A search that only counts.** In a book with more than 100,000 chapters the counts can fill the whole
   report, so the core says how many titles and blocks match (`samples_total`) and lists none of them. Ribbon
   Find takes that for a failed read and shows nothing (`readChapterMatches` in `editReviewModel.ts`). Show the

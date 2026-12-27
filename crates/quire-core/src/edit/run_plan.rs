@@ -221,6 +221,13 @@ impl<'a> RunMatches<'a> {
         (!matches.is_empty()).then_some(Self { scopes, matches })
     }
 
+    /// Ordinal and source bytes within the host prose (scope 0) or one of its notes.
+    pub(super) fn locations(&self) -> impl Iterator<Item = (usize, usize, Range<usize>)> {
+        self.matches
+            .iter()
+            .map(|m| (m.ordinal, m.scope, m.hit.byte_start..m.hit.byte_end))
+    }
+
     /// Refuses matches that alone become more markup than a block may hold and than it holds now,
     /// before any of that is built. Runs of the block that are done take `settled` bytes, and
     /// `present` is what the whole block takes before the edit. The edited run takes no less than

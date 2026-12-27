@@ -519,6 +519,12 @@ pub const MAX_WORD_REVIEW_GROUPS_PAGE: usize = 200;
 /// Maximum occurrence snippets returned in one paginated word-occurrences response.
 pub const MAX_WORD_OCCURRENCES_PAGE: usize = 100;
 
+/// Additional search matches that can be excluded from a single Review Words edit. The
+/// 1,432-chapter corpus novel needed two for a 100-hit group. At most 2,048 addresses
+/// (under 96 JSON bytes each) leave room for scope and text in a 512 KiB native request.
+/// Beyond this the verified individual edits remain available.
+pub const MAX_REVIEW_REPLACEMENT_SKIPS: usize = 2_048;
+
 /// Truncates `title` to `MAX_TITLE_CHARS` characters, ending in `…`.
 ///
 /// Returns the truncated title and the original character count, or `None` when the title

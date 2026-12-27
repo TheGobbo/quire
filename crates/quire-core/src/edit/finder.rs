@@ -10,7 +10,7 @@ use crate::pattern;
 
 /// Stands in the text of a run where a note hangs. No match takes it in, and `.` stops at it as at
 /// the end of a line.
-pub(super) const NOTE_MARK: char = pattern::LINE_END as char;
+pub(crate) const NOTE_MARK: char = pattern::LINE_END as char;
 
 /// One compiled search. Literal text and patterns differ only here: ordinals, marks, selection and
 /// size limits read the same hits.

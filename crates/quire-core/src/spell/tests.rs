@@ -2280,4 +2280,26 @@ fn broken_hyphen_inline_ordinals_footnote_reading_order_and_cache_parity() {
         .unwrap();
     assert!(occ_plain.whole_word_replaceable);
     assert!(!occ_plain.has_shared_caption);
+
+    // The caption is shared with an excluded chapter. The adjacent prose still has a
+    // verified address, even when the editor counts the earlier placement instead.
+    shared_cap_session
+        .execute(CoreCommand::SetNodesExcluded(
+            crate::command::SetNodesExcludedArgs {
+                node_ids: vec![NodeId(1)],
+                excluded: true,
+                expected_state_version: None,
+            },
+        ))
+        .unwrap();
+    let mixed = shared_cap_session
+        .list_word_occurrences(None, "l0ve", WordReviewReason::MixedDigit, scan_opts, 0, 25)
+        .unwrap();
+    assert!(!mixed.whole_word_replaceable);
+    assert!(mixed.replacement_skip.is_empty());
+    assert_eq!(mixed.items[0].change_ordinal, None);
+    assert_eq!(mixed.items[0].inspect_ordinal, Some(0));
+    assert_eq!(mixed.items[1].change_ordinal, Some(0));
 }
+
+mod targets;

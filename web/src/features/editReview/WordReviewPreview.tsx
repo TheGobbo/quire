@@ -43,30 +43,26 @@ export function WordReviewPreview({
   const item = page?.items[position - page.offset];
   const applying = slots.applying || paging;
   const [view, setView] = useState<'now' | 'after'>('now');
-  const direct = !!page?.whole_word_replaceable && !invalid;
+  const direct = !!page && item?.change_ordinal != null && !invalid;
+  const bulk = direct && (page.whole_word_replaceable || !!page.replacement_skip?.length);
   const [confirm, setConfirm] = useState<ReplaceTextOptions | null>(null);
   // The search spelling can be identical to the draft while individual hits differ in case.
   const drafted = direct && replacement.trim().length > 0;
-  const changingOne = drafted && !!item && item.matched !== replacement;
-  const changing = drafted && page.items.some((hit) => hit.matched !== replacement);
+  const changingOne = drafted && item.matched !== replacement;
+  const changing = changingOne || (drafted && bulk && page.items.some((hit) => hit.matched !== replacement));
   // Another occurrence page may contain different casing. The full-scope dry run decides.
-  const canCheckAll = changing || (drafted && page.total > page.items.length);
-  const key = item && (direct ? wordHitKey(item) : wordGroupKey(group) + ':' + position);
+  const canCheckAll = bulk && (changing || (drafted && page.total > page.items.length));
+  const markKey = item && wordHitKey(item);
   const { marks, samples } = useWordMarks(
-    direct ? item?.node_id : undefined,
-    key,
-    version,
-    page?.word ?? '',
-    changing ? replacement : undefined,
-    scan.scope_node_ids,
-    !!page?.has_shared_caption,
+    page, invalid ? undefined : item, markKey, version, changing ? replacement : undefined, scan.scope_node_ids,
   );
 
   if (invalid) return <QFieldNote className={styles.error} text={t('words.scanError')} />;
-  if (!page || !item || !key) return (
+  if (!page || !item) return (
     <div className={styles.empty}><QPendingSpinner pending variant="inline" label={t('common.loading')} /></div>
   );
   const { word, total, suggestions } = page;
+  const key = markKey ?? wordGroupKey(group) + ':' + position;
   const { node_id, block_index, change_ordinal } = item;
   const pick = (next: number) => {
     if (applying) return;
@@ -75,6 +71,12 @@ export function WordReviewPreview({
     list.arrive();
   };
   const pickMark = (target: string) => {
+    if (!direct) return;
+    if (!page.whole_word_replaceable) {
+      const slot = page.items.findIndex((hit) => hit.change_ordinal != null && wordHitKey(hit) === target);
+      if (slot >= 0) pick(page.offset + slot);
+      return;
+    }
     const here = samples && matchPosition(samples, key);
     const there = samples && matchPosition(samples, target);
     if (here && there) pick(index + there - here);
@@ -84,14 +86,14 @@ export function WordReviewPreview({
     setView('after');
   };
   const replace = (all: boolean) => {
-    if (all ? !canCheckAll : !changingOne || change_ordinal == null) return;
+    if (change_ordinal == null || !(all ? canCheckAll : changingOne)) return;
     const options = {
       ...wordMatchOptions, dryRun: false, scopeNodeIds: scan.scope_node_ids, find: word, replace: replacement,
       expectedStateVersion: version,
     };
     if (all) {
-      setConfirm(options);
-    } else if (change_ordinal != null) {
+      setConfirm({ ...options, skip: page.replacement_skip });
+    } else {
       const only = [{ node_id, block_index, ordinal: change_ordinal }];
       void write(() => store.getState().replaceText({ ...options, only }));
     }
@@ -111,10 +113,10 @@ export function WordReviewPreview({
         {direct ? (
           <div className={styles.splitButton}>
             <QButton variant="primary" size="sm" testId="word-replace-one" tipAbove title={t('words.oneTip')}
-              disabled={applying || !changingOne || change_ordinal == null} onClick={() => replace(false)}>
+              disabled={applying || !changingOne} onClick={() => replace(false)}>
               {t('words.replaceOne')}
             </QButton>
-            {total > 1 && (
+            {total > 1 && bulk && (
               <QMenu variant="primary" size="sm" icon={<ChevronDown size={14} />} testId="word-replace-menu"
                 ariaLabel={allLabel} title={t('words.allTip')} disabled={applying || !canCheckAll}
                 items={[{ value: 'all', label: allLabel, testId: 'word-replace-all' }]}
@@ -124,7 +126,7 @@ export function WordReviewPreview({
         ) : (
           <QButton variant="primary" size="sm" testId="word-open-find-replace" tipAbove disabled={applying}
             title={t('words.fixTip')} onClick={() => dialog.requestGuard(() =>
-              store.getState().fixReviewWord(word, replacement, false))}>
+              store.getState().fixReviewWord(item.inspect_ordinal != null ? item.matched : word, replacement, false))}>
             {t('words.fix')}
           </QButton>
         )}
@@ -137,11 +139,10 @@ export function WordReviewPreview({
             disabled={applying} onClick={onHide}>{t('words.hide')}</QButton>
         </div>
       </div>
-      {!direct && (
-        <>
-          <p className={styles.note}>{t('words.inspect')}</p>
-          <p dir="auto" className={styles.context}>{item.before}<mark>{item.matched}</mark>{item.after}</p>
-        </>
+      {!direct && <p className={styles.note}>{t('words.inspect')}</p>}
+      {direct && total > 1 && !bulk && <p className={styles.note}>{t('words.singleOnly')}</p>}
+      {!markKey && (
+        <p dir="auto" className={styles.context}>{item.before}<mark>{item.matched}</mark>{item.after}</p>
       )}
     </div>
   );

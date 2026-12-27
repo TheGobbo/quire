@@ -13,7 +13,8 @@ export function wordGroupKey(group: WordReviewGroup) {
 }
 
 export function wordHitKey(item: WordOccurrenceItem) {
-  return occurrenceKey(item.node_id, item.block_index, item.change_ordinal ?? 0);
+  const ordinal = item.change_ordinal ?? item.inspect_ordinal;
+  return ordinal == null ? undefined : occurrenceKey(item.node_id, item.block_index, ordinal);
 }
 
 export function useWordGroups(dictionaryId: string | null, reading: boolean, pass: number, applying: boolean) {

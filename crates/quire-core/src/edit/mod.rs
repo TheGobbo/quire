@@ -82,6 +82,7 @@ impl From<PatternError> for EditError {
 pub use crate::model::normalize_inlines;
 pub use crate::structure::SplitChapterUnavailableReason;
 pub(crate) use capacity::EditBudget;
+pub(crate) use finder::NOTE_MARK;
 pub use markup::{
     MAX_MARKUP_BYTES, MAX_MARKUP_DEPTH, MarkupParseError, format_inlines_markup,
     parse_inlines_markup,

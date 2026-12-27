@@ -323,24 +323,22 @@ it('replaces all hits only inside the selected scan scope', async () => {
   expect(group('mixed_digit')).toBeNull();
 });
 
-it('keeps a non-replaceable spelling inspectable and returns from literal Find with its filter and cursor', async () => {
-  const { state } = await mount('An e\u00adtext with l0ve. Another etext.');
+it('highlights a literal spelling for inspection and edits only the separate whole word', async () => {
+  const { state, text } = await mount('An e\u00adtext with l0ve. Another etext.');
   await fill('word-filter', 'etext');
   await scan();
   await click(group('source_marker'));
-  expect(document.body.textContent).toContain('Check each occurrence');
   expect(byId('proof-open-text')).toBeTruthy();
-  expect(byId('proofing-paper').textContent).toContain('Another etext.');
-  await click(byId('proof-next'));
+  expect(current()?.textContent).toBe('e\u00adtext');
+  expect(byId('review-words-dialog').querySelectorAll('mark')).toHaveLength(1);
   await fill('word-custom-replace', 'text');
   expect(byId('word-replace-one')).toBeNull();
-  expect(byId('word-replace-all')).toBeNull();
+  expect(byId('word-replace-menu')).toBeNull();
   expect(byId('text-result-view')).toBeNull();
-  expect(byId('review-words-dialog').querySelector('mark')?.textContent).toBe('etext');
   await click(byId('word-open-find-replace'));
   expect(state().activeModal).toMatchObject({ kind: 'proofing', tool: 'find' });
   expect(state().editTool).toMatchObject({
-    findQuery: 'etext', replaceText: 'text', wholeWord: false, caseSensitive: false,
+    findQuery: 'e\u00adtext', replaceText: 'text', wholeWord: false, caseSensitive: false,
     regex: false, includeTitles: true, returnToWords: true,
   });
   await click(byId('btn-back-to-review-words'));
@@ -348,7 +346,56 @@ it('keeps a non-replaceable spelling inspectable and returns from literal Find w
   expect(state().editTool.returnToWords).toBe(false);
   expect(input('word-filter').value).toBe('etext');
   expect(group('source_marker').getAttribute('aria-current')).toBe('true');
+  expect(byId('proof-position').textContent).toBe('1 / 2');
+  await click(byId('proof-next'));
+  await fill('word-custom-replace', 'text');
+  expect(byId('word-replace-menu')).toBeNull();
+  expect(current()?.textContent).toBe('text');
+  await click(byId('word-replace-one'));
+  await scan();
+  expect(await text()).toEqual(['An e\u00adtext with l0ve. Another text.']);
+});
+
+it('uses the same reviewed positions for paper, navigation, confirmation, apply and undo', async () => {
+  const source = 'pgdp-based pgdp pgdp’s PGDP.';
+  const { state, text } = await mount(source);
+  const paper = byId('proofing-paper');
+  const marks = paper.querySelectorAll<HTMLElement>('mark');
+  expect(Array.from(marks, (hit) => hit.textContent)).toEqual(['pgdp', 'PGDP']);
+  expect(current()?.getAttribute('data-ed-mark-key')).toBe('1:0:1');
+  await click(marks[1]);
   expect(byId('proof-position').textContent).toBe('2 / 2');
+  expect(current()?.getAttribute('data-ed-mark-key')).toBe('1:0:3');
+  await fill('word-custom-replace', 'proof');
+  expect(paper.textContent).toContain('pgdp-based proof pgdp’s proof.');
+  await click(byId('word-replace-menu'));
+  await click(byId('word-replace-all'));
+  await scan();
+  expect(byId('word-confirm-all').textContent).toBe('Apply 2 changes');
+  expect(byId('word-replace-confirm').textContent).toContain('2 more matches outside this review');
+  expect(await text()).toEqual([source]);
+  await click(byId('word-confirm-all'));
+  await scan();
+  expect(await text()).toEqual(['pgdp-based proof pgdp’s proof.']);
+  await act(async () => state().undo());
+  expect(await text()).toEqual([source]);
+});
+
+it('keeps sparse ordinals across occurrence pages and excludes unreviewed case variants', async () => {
+  const { text } = await mount('pgdp-based ' + 'pgdp '.repeat(25) + 'PGDP.');
+  await fill('word-custom-replace', 'pgdp');
+  await click(byId('proof-prev'));
+  expect(byId('proof-position').textContent).toBe('26 / 26');
+  expect(current()?.getAttribute('data-ed-mark-key')).toBe('1:0:26');
+  expect(current()?.textContent).toBe('pgdp');
+  await click(byId('word-replace-menu'));
+  await click(byId('word-replace-all'));
+  await scan();
+  expect(byId('word-replace-confirm').textContent).toContain('1 more match outside this review');
+  expect(byId('word-confirm-all').textContent).toBe('Apply 1 change');
+  await click(byId('word-confirm-all'));
+  await scan();
+  expect(await text()).toEqual(['pgdp-based ' + 'pgdp '.repeat(25) + 'pgdp.']);
 });
 
 it('hides for the session without dirtying the book or guarding dismissal, then shows the hidden rows', async () => {

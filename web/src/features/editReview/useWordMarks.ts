@@ -1,9 +1,11 @@
 import { useEffect, useMemo } from 'react';
-import type { ChangeOccurrence, ReplaceReport, TypographyDiffSample } from '@/client/types';
+import type {
+  ChangeOccurrence, ReplaceReport, ReplaceTextOptions, TypographyDiffSample, WordOccurrenceItem, WordOccurrencesReport,
+} from '@/client/types';
 import { useStudioShallow } from '@/state/studioStore';
 import { useSingleFlightDryRun } from '@/ui';
 import {
-  buildChapterMarks, listMatchAt, matchPosition, parseOccurrenceKey, readChapterMatches,
+  buildChapterMarks, keyOf, listMatchAt, matchPosition, parseOccurrenceKey, readChapterMatches,
 } from './editReviewModel';
 
 export const wordMatchOptions = {
@@ -27,24 +29,42 @@ function activeNeedsDiffOverlay(
 
 /** The chapter is shared by nearby hits. A very long paragraph may need a new sample window. */
 export function useWordMarks(
-  nodeId: number | undefined,
+  page: WordOccurrencesReport | undefined,
+  item: WordOccurrenceItem | undefined,
   key: string | undefined,
   version: number,
-  find: string,
   replace: string | undefined,
   scopeNodeIds: number[] | undefined,
-  hasSharedCaption: boolean,
 ) {
   const { projectGen, replaceText } = useStudioShallow((s) => ({
     projectGen: s.projectGen, replaceText: s.replaceText,
   }));
-  const query = useMemo(() => nodeId === undefined ? null : ({
-    ...wordMatchOptions,
-    scopeNodeIds: hasSharedCaption ? scopeNodeIds : [nodeId],
-    ownOnly: !hasSharedCaption,
-    find,
-    replace,
-  }), [nodeId, scopeNodeIds, hasSharedCaption, find, replace]);
+  const nodeId = item?.node_id;
+  const inspect = item?.change_ordinal == null ? item : undefined;
+  const find = page?.word;
+  const hasSharedCaption = page?.has_shared_caption;
+  const subset = page?.whole_word_replaceable ? undefined : page?.items;
+  const query = useMemo<Omit<ReplaceTextOptions, 'samples' | 'dryRun'> | null>(() => {
+    if (nodeId === undefined || !find) return null;
+    if (inspect) {
+      if (inspect.inspect_ordinal == null) return null;
+      return {
+        find: inspect.matched, caseSensitive: true, wholeWord: false, includeTitles: true,
+        captionPlacements: true, ownOnly: true, scopeNodeIds: [nodeId],
+        only: [{ node_id: nodeId, block_index: inspect.block_index, ordinal: inspect.inspect_ordinal }],
+      };
+    }
+    // When search and review differ, paint only the verified hits on the loaded page.
+    // Keep the original scope so filtering cannot reassign a shared caption to this chapter.
+    const only = subset?.flatMap(({ node_id, block_index, change_ordinal }) =>
+      node_id === nodeId && change_ordinal != null ? [{ node_id, block_index, ordinal: change_ordinal }] : []);
+    const keepScope = !!hasSharedCaption || !!only;
+    return {
+      ...wordMatchOptions, find, replace, only,
+      scopeNodeIds: keepScope ? scopeNodeIds : [nodeId],
+      ownOnly: !keepScope,
+    };
+  }, [nodeId, scopeNodeIds, hasSharedCaption, find, replace, inspect, subset]);
   const { data, run, cancel } = useSingleFlightDryRun({
     generation: projectGen,
     execute: async ({ active, previous, previousMerged, cancelled }: {
@@ -125,7 +145,9 @@ export function useWordMarks(
       }
       if (!report || report.state_version !== version || cancelled()) return null;
 
-      const at = matchPosition(report.samples, active);
+      const at = query.only
+        ? query.only.findIndex((hit) => keyOf(hit) === active) + 1
+        : matchPosition(report.samples, active);
       if (at) {
         const pagingQuery = mergedSearch ? searchQuery : query;
         const found = await listMatchAt(replaceText, pagingQuery, nodeId, report, at, keepScope);
