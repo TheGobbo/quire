@@ -89,6 +89,33 @@ fn a_book_layout_comes_back_as_the_clean_file_does() {
     }
 }
 
+/// A book layout whose page numbering starts at a later chapter splits its Word Contents into two
+/// `TOC \f` fields (`P` without page numbers, `C` with live numbers) and tags headings with `TC`
+/// fields; re-importing it must drop both fields cleanly without leaking text or warnings.
+#[test]
+fn a_split_toc_book_layout_round_trips_as_clean_docx() {
+    use quire_core::model::{PageNumberPosition, PageNumberStart};
+
+    for (name, mut book) in books::all() {
+        book.volumes[0].toc.enabled = true;
+        let layout = &mut book.volumes[0].layout;
+        layout.page_number_position = PageNumberPosition::BottomOuter;
+        layout.page_number_start = PageNumberStart::FirstChapter;
+        layout.page_number_first = 240;
+        let [clean, laid_out] = [Format::Docx, Format::DocxBook]
+            .map(|format| trip::chain(&book, &[format], Chapters::Printed).project);
+        let (clean, laid_out) = (
+            clean.work().expect("literary"),
+            laid_out.work().expect("literary"),
+        );
+        assert_same_book(clean, laid_out);
+        assert_eq!(
+            laid_out.structured_import_warnings, clean.structured_import_warnings,
+            "{name} split-TOC even-start"
+        );
+    }
+}
+
 /// The largest Word file that an export writes is one that an import reads whole.
 #[test]
 fn a_word_file_at_the_relationship_limit_brings_every_picture_back() {

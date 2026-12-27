@@ -332,6 +332,9 @@ describe('Book Options definition contract', () => {
     expect(chapterField).toBeDefined();
     const opts = typeof chapterField!.options === 'function' ? chapterField!.options(chapterValues) : [];
     expect(opts[0]).toEqual({ value: '99', label: 'bookOpt.pageNumberChapterMissing' });
+    expect(chapterField!.set!('0', chapterValues)).toEqual({
+      page_number_start: { mode: 'chapter', node_id: 0 },
+    });
     expect(chapterField!.set!('3', chapterValues)).toEqual({
       page_number_start: { mode: 'chapter', node_id: 3 },
     });

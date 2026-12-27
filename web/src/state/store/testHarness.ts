@@ -363,7 +363,7 @@ export function createMockClient(
     installDictionaryArchive: async () => { throw new Error('Unexpected dictionary archive'); },
     installDictionaryPair: async () => { throw new Error('Unexpected dictionary pair'); },
     removeDictionary: async (id) => ({ removed: false, id }),
-    listAcceptedWords: async () => ({ words: [], total: 0, state_version: currentReport.state_version }),
+    listAcceptedWords: async (_filter?: string) => ({ words: [], total: 0, state_version: currentReport.state_version }),
     acceptWords: async () => { throw new Error('Unexpected word acceptance'); },
     removeAcceptedWords: async () => { throw new Error('Unexpected word restoration'); },
     reviewWords: async () => ({

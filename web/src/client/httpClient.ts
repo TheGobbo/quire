@@ -1249,8 +1249,9 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.sessionCommand('accepted-words', { words, expected_state_version: expectedStateVersion }, 'Could not restore words', 'DELETE');
   }
 
-  listAcceptedWords(): Promise<AcceptedWordsReport> {
-    return this.sessionCommand('accepted-words', undefined, 'Could not list accepted words', 'GET');
+  listAcceptedWords(filter?: string): Promise<AcceptedWordsReport> {
+    const endpoint = filter ? `accepted-words?filter=${encodeURIComponent(filter)}` : 'accepted-words';
+    return this.sessionCommand(endpoint, undefined, 'Could not list accepted words', 'GET');
   }
 
   async undo(expectedStateVersion?: number): Promise<UndoReport> {

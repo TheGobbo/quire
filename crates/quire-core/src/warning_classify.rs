@@ -1181,6 +1181,13 @@ pub enum WarningDetail {
         custom_signatures: bool,
     },
     #[error(
+        "Book {volume_id}: numbering anchor “{chapter_title}” was not matched in the incoming manuscript; numbering now starts at the first chapter."
+    )]
+    PageNumberStartReset {
+        volume_id: u32,
+        chapter_title: String,
+    },
+    #[error(
         "volume {volume_id} estimated size ({words} words, ~{estimated_pages} est. pages) exceeds the active compile limit ({max_words} words / {max_pages} pages)"
     )]
     SplitCompileLimitExceeded {
@@ -2560,6 +2567,7 @@ mod tests {
             ("printed_spine_thick", SpineThick, false),
             ("split_added_pages_changed", General, false),
             ("book_print_selection_reset", General, false),
+            ("page_number_start_reset", General, false),
             ("split_compile_limit_exceeded", General, false),
             ("split_container_exceeded", General, false),
             ("split_volume_overshoot", General, false),
@@ -3090,6 +3098,7 @@ mod tests {
             "printed_spine_thick",
             "split_added_pages_changed",
             "book_print_selection_reset",
+            "page_number_start_reset",
             "split_compile_limit_exceeded",
             "split_container_exceeded",
             "split_volume_overshoot",

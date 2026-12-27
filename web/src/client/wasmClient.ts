@@ -1302,8 +1302,8 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.call('removeAcceptedWords', [{ words, expected_state_version: expectedStateVersion }]);
   }
 
-  listAcceptedWords(): Promise<AcceptedWordsReport> {
-    return this.call('listAcceptedWords');
+  listAcceptedWords(filter?: string): Promise<AcceptedWordsReport> {
+    return this.call('listAcceptedWords', filter !== undefined ? [filter] : []);
   }
 
   undo(expectedStateVersion?: number): Promise<UndoReport> {

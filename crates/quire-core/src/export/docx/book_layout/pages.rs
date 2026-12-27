@@ -107,7 +107,7 @@ impl<'a> DocxBuildCtx<'a> {
                 gap: 0,
                 bottom: if takes_gap { gap } else { 0 },
             };
-            self.emit_stack(std::slice::from_ref(part), space, edition)?;
+            self.emit_stack(std::slice::from_ref(part), space, false, edition)?;
         }
         Ok(())
     }
@@ -133,10 +133,11 @@ impl<'a> DocxBuildCtx<'a> {
     pub(super) fn emit_added_page(
         &mut self,
         idx: usize,
+        before_num_start: bool,
         edition: &Edition<'_>,
     ) -> Result<(), SessionError> {
         let page: &'a AddedPage = &self.layout.added_pages[idx];
-        let marker = self.contents_marker(idx, edition);
+        let marker = self.contents_marker(idx, before_num_start, edition);
         if page.kind == AddedPageKind::BlankLeaf {
             // LibreOffice drops a last page with no text at all.
             for opens_page in [false, true] {
@@ -247,85 +248,43 @@ impl<'a> DocxBuildCtx<'a> {
     }
 
     /// Makes the contents list an added page, whose words are no title.
-    fn contents_marker(&mut self, idx: usize, edition: &Edition<'_>) -> String {
+    fn contents_marker(
+        &mut self,
+        idx: usize,
+        before_num_start: bool,
+        edition: &Edition<'_>,
+    ) -> String {
         let page = &self.layout.added_pages[idx];
-        if edition.contents.is_none() || !is_listed(page) {
+        let Some(contents) = &edition.contents else {
+            return String::new();
+        };
+        if !is_listed(page) {
             return String::new();
         }
-        let name = page.name.replace('\\', "\\\\").replace('"', "\\\"");
-        let entry = format!(
-            "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>\
-             <w:r><w:instrText xml:space=\"preserve\"> TC \"{}\" \\l \"1\" </w:instrText></w:r>\
-             <w:r><w:fldChar w:fldCharType=\"end\"/></w:r>",
-            escape_xml_text(&name)
-        );
+        let table = contents
+            .split_tc
+            .then_some(if before_num_start { 'P' } else { 'C' });
+        let entry = tc_field_runs(&page.name, 1, table);
         self.bookmark(&page_bookmark(idx), &entry)
     }
 
-    /// The contents, as a field that Word fills in again when it opens the file. Until then it
-    /// lists the same titles, without the page numbers that only the reader of the file can know.
-    pub(super) fn emit_contents(
+    /// Emits one `TOC` field wrapping `entries`, closing it in a collapsed end paragraph.
+    fn emit_toc_field(
         &mut self,
-        contents: &Contents,
-        units: &[Unit<'_, 'a>],
-        edition: &Edition<'_>,
+        instruction: &str,
+        entries: &[(u8, String, String)],
+        r_pr: &str,
     ) -> Result<(), SessionError> {
-        self.emit_generated(
-            &Generated {
-                style: styles::CONTENTS_TITLE,
-                ..Generated::default()
-            },
-            &contents.title,
-        )?;
-        let mut entries: Vec<(u8, String, String)> = Vec::new();
-        let mut lists_added_page = false;
-        for unit in units {
-            match unit {
-                Unit::Added(idx) if is_listed(&self.layout.added_pages[*idx]) => {
-                    lists_added_page = true;
-                    let name = self.layout.added_pages[*idx].name.clone();
-                    entries.push((1, name, page_bookmark(*idx)));
-                }
-                Unit::Divider { containers, title }
-                | Unit::Chapter {
-                    containers, title, ..
-                } => {
-                    for title in containers.iter().chain([title]) {
-                        let level = title.level();
-                        if level <= contents.levels {
-                            entries.push((
-                                level,
-                                edition.printed_title(title.node).to_string(),
-                                title_bookmark(title.node.node_id),
-                            ));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        let omit_pages = self.layout.page_number_position == crate::model::PageNumberPosition::None;
-        let instruction = format!(
-            "TOC \\o \"1-{}\" \\h \\z \\u{}{}",
-            contents.levels,
-            if lists_added_page { " \\f" } else { "" },
-            if omit_pages { " \\n" } else { "" },
-        );
-        let r_pr = RunLook {
-            rtl: self.is_rtl,
-            ..RunLook::default()
-        }
-        .xml();
-        let mut opening = field_start_runs(&instruction, "");
+        let mut opening = field_start_runs(instruction, "");
         for (level, title, bookmark) in entries {
             let link = format!(
                 "{}<w:hyperlink w:anchor=\"{bookmark}\" w:history=\"1\">{}</w:hyperlink>",
                 std::mem::take(&mut opening),
-                text_runs(&title, &r_pr),
+                text_runs(title, r_pr),
             );
             self.emit_generated_runs(
                 &Generated {
-                    style: styles::CONTENTS_ENTRIES[usize::from(level) - 1].0,
+                    style: styles::CONTENTS_ENTRIES[usize::from(*level) - 1].0,
                     ..Generated::default()
                 },
                 &link,
@@ -339,6 +298,101 @@ impl<'a> DocxBuildCtx<'a> {
             &format!("{opening}<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"),
         )
     }
+
+    /// The contents, as a field that Word fills in again when it opens the file. Until then it
+    /// lists the same titles, without the page numbers that only the reader of the file can know.
+    pub(super) fn emit_contents(
+        &mut self,
+        contents: &Contents,
+        units: &[Unit<'_, 'a>],
+        anchor: crate::typeset::markup::ResolvedPageNumberAnchor,
+        edition: &Edition<'_>,
+    ) -> Result<(), SessionError> {
+        self.emit_generated(
+            &Generated {
+                style: styles::CONTENTS_TITLE,
+                ..Generated::default()
+            },
+            &contents.title,
+        )?;
+        let mut pre_entries: Vec<(u8, String, String)> = Vec::new();
+        let mut post_entries: Vec<(u8, String, String)> = Vec::new();
+        let mut lists_added_page = false;
+        let mut before_num_start = matches!(
+            anchor,
+            crate::typeset::markup::ResolvedPageNumberAnchor::AtNode(_)
+        );
+        for unit in units {
+            if super::is_anchor_unit(unit, anchor) {
+                before_num_start = false;
+            }
+            let target = if contents.split_tc && before_num_start {
+                &mut pre_entries
+            } else {
+                &mut post_entries
+            };
+            match unit {
+                Unit::Added(idx) if is_listed(&self.layout.added_pages[*idx]) => {
+                    lists_added_page = true;
+                    let name = self.layout.added_pages[*idx].name.clone();
+                    target.push((1, name, page_bookmark(*idx)));
+                }
+                Unit::Divider { containers, title }
+                | Unit::Chapter {
+                    containers, title, ..
+                } => {
+                    for title in containers.iter().chain([title]) {
+                        let level = title.level();
+                        if level <= contents.levels {
+                            target.push((
+                                level,
+                                edition.printed_title(title.node).to_string(),
+                                title_bookmark(title.node.node_id),
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let r_pr = RunLook {
+            rtl: self.is_rtl,
+            ..RunLook::default()
+        }
+        .xml();
+        if contents.split_tc {
+            if !pre_entries.is_empty() {
+                self.emit_toc_field("TOC \\f P \\h \\z \\n", &pre_entries, &r_pr)?;
+            }
+            if !post_entries.is_empty() {
+                self.emit_toc_field("TOC \\f C \\h \\z", &post_entries, &r_pr)?;
+            }
+            return Ok(());
+        }
+        let omit_pages = self.layout.page_number_position == crate::model::PageNumberPosition::None;
+        let instruction = format!(
+            "TOC \\o \"1-{}\" \\h \\z \\u{}{}",
+            contents.levels,
+            if lists_added_page { " \\f" } else { "" },
+            if omit_pages { " \\n" } else { "" },
+        );
+        self.emit_toc_field(&instruction, &post_entries, &r_pr)
+    }
+}
+
+/// Builds a Word `TC` field marking one Contents entry at `level` (and optional table identifier).
+pub(super) fn tc_field_runs(title: &str, level: u8, table: Option<char>) -> String {
+    let name = title.replace('\\', "\\\\").replace('"', "\\\"");
+    let table_switch = match table {
+        Some(id) => format!(" \\f {id}"),
+        None => String::new(),
+    };
+    format!(
+        "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>\
+         <w:r><w:instrText xml:space=\"preserve\"> TC \"{}\" \\l \"{level}\"{table_switch} </w:instrText></w:r>\
+         <w:r><w:fldChar w:fldCharType=\"end\"/></w:r>",
+        escape_xml_text(&name)
+    )
 }
 
 fn is_listed(page: &AddedPage) -> bool {

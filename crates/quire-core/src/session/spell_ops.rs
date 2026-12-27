@@ -122,12 +122,34 @@ impl QuireSession {
 
     /// Returns the sorted book-specific accepted spellings stored on this project.
     pub fn list_accepted_words(&self) -> Result<AcceptedWordsReport, SessionError> {
+        self.list_accepted_words_filtered(None)
+    }
+
+    /// Returns book-specific accepted spellings optionally filtered using the exact same
+    /// canonical key normalization as `review_words`, while `total` reports the unfiltered book
+    /// count.
+    pub fn list_accepted_words_filtered(
+        &self,
+        filter: Option<&str>,
+    ) -> Result<AcceptedWordsReport, SessionError> {
         let project = self.project()?;
         if project.source_kind() == SourceKind::Pdf {
             return Err(SessionError::UnsupportedForPdf("list_accepted_words"));
         }
-        let words: Vec<String> = project.accepted_words.iter().cloned().collect();
-        let total = words.len();
+        let total = project.accepted_words.len();
+        let query = filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(canonical_bounded_key);
+        let words: Vec<String> = match query {
+            Some(ref q) => project
+                .accepted_words
+                .iter()
+                .filter(|w| canonical_bounded_key(w).contains(q.as_str()))
+                .cloned()
+                .collect(),
+            None => project.accepted_words.iter().cloned().collect(),
+        };
         Ok(AcceptedWordsReport {
             state_version: self.state_version,
             words,

@@ -1322,6 +1322,11 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       const book = t('structure.splitBookSubtitle', { n: fi(detail.volume_id) });
       return printSelectionNotice(book, detail.page_range, detail.custom_signatures, i18n);
     }
+    case 'page_number_start_reset':
+      return t('warn.pageNumberStartReset', {
+        volume: fi(detail.volume_id),
+        chapter: detail.chapter_title,
+      });
     case 'split_volume_overshoot':
       return t('warn.splitVolumeOvershoot', {
         id: fi(detail.volume_id),

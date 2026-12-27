@@ -379,6 +379,44 @@ fn review_words_with_hunspell_ranks_typos_above_names_accepts_once_and_roundtrip
 }
 
 #[test]
+fn list_accepted_words_filtered_shares_core_canonical_matching_and_keeps_total() {
+    let work = sample_work(vec![(
+        "Ch",
+        vec![Block::paragraph(vec![Inline::Text("Body text.".into())])],
+    )]);
+    let mut session = session_with_work(work);
+    session
+        .accept_words(
+            &[
+                "l0ve".into(),
+                "caf\u{00e9}".into(),
+                "don\u{2019}t".into(),
+                "Other".into(),
+            ],
+            None,
+        )
+        .unwrap();
+
+    // Soft hyphen, decomposed acute accent, and straight vs curly apostrophe all match cleanly
+    // while `total` stays the full unfiltered book count (4).
+    let soft = session
+        .list_accepted_words_filtered(Some("l0\u{00ad}ve"))
+        .unwrap();
+    assert_eq!(soft.words, vec!["l0ve"]);
+    assert_eq!(soft.total, 4);
+
+    let decomposed = session
+        .list_accepted_words_filtered(Some("CAFE\u{0301}"))
+        .unwrap();
+    assert_eq!(decomposed.words, vec!["caf\u{00e9}"]);
+    assert_eq!(decomposed.total, 4);
+
+    let apos = session.list_accepted_words_filtered(Some("don't")).unwrap();
+    assert_eq!(apos.words, vec!["don\u{2019}t"]);
+    assert_eq!(apos.total, 4);
+}
+
+#[test]
 fn review_words_rejects_pre_typeset_pdf_sources() {
     let pdf = generate_calibration_sheet_pdf(&ImpositionSpec::default()).unwrap();
     let mut session = QuireSession::new();

@@ -282,11 +282,11 @@ pub enum PageNumberPosition {
 
 /// Where printed page numbering begins. Physical page indices used for imposition and spreads
 /// never shift.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "mode", rename_all = "snake_case")]
 pub enum PageNumberStart {
     // Blind-folio counting from physical leaf 1 (front-matter pages stay unnumbered).
     #[default]
@@ -297,6 +297,80 @@ pub enum PageNumberStart {
     Chapter {
         node_id: NodeId,
     },
+}
+
+// Custom strict `Deserialize` so unit variants (`first_page`, `first_chapter`) reject unknown
+// keys such as `node_id` (including `node_id: null`) identically across WASM and Native.
+// Serde's derived internally-tagged unit deserializer silently ignores extra map entries.
+impl<'de> Deserialize<'de> for PageNumberStart {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = PageNumberStart;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a page_number_start object with `mode`")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut mode: Option<String> = None;
+                let mut has_node_id = false;
+                let mut node_id: Option<NodeId> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "mode" => {
+                            if mode.is_some() {
+                                return Err(serde::de::Error::duplicate_field("mode"));
+                            }
+                            mode = Some(map.next_value()?);
+                        }
+                        "node_id" => {
+                            if has_node_id {
+                                return Err(serde::de::Error::duplicate_field("node_id"));
+                            }
+                            has_node_id = true;
+                            node_id = Some(map.next_value()?);
+                        }
+                        other => {
+                            return Err(serde::de::Error::unknown_field(
+                                other,
+                                &["mode", "node_id"],
+                            ));
+                        }
+                    }
+                }
+                let mode = mode.ok_or_else(|| serde::de::Error::missing_field("mode"))?;
+                match mode.as_str() {
+                    "first_page" => {
+                        if has_node_id {
+                            return Err(serde::de::Error::unknown_field("node_id", &["mode"]));
+                        }
+                        Ok(PageNumberStart::FirstPage)
+                    }
+                    "first_chapter" => {
+                        if has_node_id {
+                            return Err(serde::de::Error::unknown_field("node_id", &["mode"]));
+                        }
+                        Ok(PageNumberStart::FirstChapter)
+                    }
+                    "chapter" => match node_id {
+                        Some(node_id) => Ok(PageNumberStart::Chapter { node_id }),
+                        None => Err(serde::de::Error::missing_field("node_id")),
+                    },
+                    other => Err(serde::de::Error::unknown_variant(
+                        other,
+                        &["first_page", "first_chapter", "chapter"],
+                    )),
+                }
+            }
+        }
+
+        deserializer.deserialize_map(Visitor)
+    }
 }
 
 impl PageNumberStart {

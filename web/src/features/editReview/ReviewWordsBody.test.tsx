@@ -53,7 +53,7 @@ async function mount(source = 'The etext has l0ve and a para- graph. Another l0v
     replaceText: async (options) => run({ edit_text: { replace: replaceTextArgs(options) } }),
     undo: async () => run('undo'),
     redo: async () => run('redo'),
-    listAcceptedWords: async () => run('list_accepted_words'),
+    listAcceptedWords: async (filter?: string) => run({ list_accepted_words: filter ? { filter } : {} }),
     acceptWords: async (words, expected_state_version) => run({ accept_words: { words, expected_state_version } }),
     removeAcceptedWords: async (words, expected_state_version) => run({ remove_accepted_words: { words, expected_state_version } }),
     reviewWords: async (options, id) => {
@@ -154,7 +154,14 @@ it('allowing and restoring each update the book and create reversible history en
   expect(group('mixed_digit')).toBeNull();
   expect(byId('accepted-words').textContent).toBe('Allowed (1)');
   await click(byId('accepted-words'));
+  const allowedRow = byId('word-allowed-list').querySelector('[role="listitem"]')!;
+  expect(allowedRow).toBeTruthy();
+  expect(allowedRow.querySelector('button')?.getAttribute('aria-label')).toBe('Restore “l0ve”');
+  await fill('word-filter', 'l0\u00adve');
+  await scan();
+  expect(byId('word-allowed-list').textContent).toContain('l0ve');
   await fill('word-filter', 'zzz');
+  await scan();
   expect(document.body.textContent).toContain('No allowed words match this filter.');
   await fill('word-filter', '');
   await click(button('Restore'));
@@ -575,4 +582,11 @@ it('keeps full review scope when previewing a group that touches a shared image 
     scopeNodeIds: undefined,
     ownOnly: false,
   }));
+});
+
+it('uses singular nouns in the Review Words summary when a single group or hit is flagged', async () => {
+  await mount('l0ve');
+  const status = document.querySelector<HTMLElement>('[role="status"]')!;
+  expect(status.textContent).toBe('1 group · 1 hit');
+  expect(status.getAttribute('title')).toBe('2 words scanned');
 });

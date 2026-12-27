@@ -1222,4 +1222,115 @@ fn page_numbering_none_anchor_first_number_and_folio_size_match_print() {
         1,
         "only the anchor section may emit pgNumType"
     );
+
+    // 4. Pre-anchor Contents entries split into two TOC \f fields: `P` with \n (no page numbers)
+    //    and `C` (live regenerated page numbers), keeping heading outlineLvl intact.
+    let doc_xml = utf8(&parts["word/document.xml"]);
+    assert!(
+        doc_xml.contains("TOC \\f P \\h \\z \\n"),
+        "pre-anchor Contents entries must use TOC \\f P with \\n: {doc_xml}"
+    );
+    assert!(
+        doc_xml.contains("TOC \\f C \\h \\z"),
+        "numbered Contents entries must use TOC \\f C without \\n: {doc_xml}"
+    );
+    assert!(
+        !doc_xml.contains("TOC \\o "),
+        "split TOC must not use \\o (which would number pre-anchor headings): {doc_xml}"
+    );
+    assert!(
+        doc_xml.contains("TC \"Title: 1\" \\l \"1\" \\f P")
+            && doc_xml.contains("TC \"Title: 2\" \\l \"1\" \\f C")
+            && doc_xml.contains("TC \"Title: 3\" \\l \"1\" \\f C"),
+        "headings before vs at/after anchor must tag TC table P vs C"
+    );
+
+    // 5. Even first page number (240) on physical recto swaps default/even header/footer
+    //    templates, mirrors horizontal pgMar for <w:mirrorMargins/>, and uses evenPage breaks
+    //    for subsequent recto chapters so outer edges stay on physical recto/verso.
+    let two_chapters = Project::from_work(Work {
+        tree: vec![
+            node(
+                1,
+                NodeKind::Chapter,
+                vec![Block::paragraph(text("First chapter."))],
+                Vec::new(),
+            ),
+            node(
+                2,
+                NodeKind::Chapter,
+                vec![Block::paragraph(text("Second chapter."))],
+                Vec::new(),
+            ),
+        ],
+        ..Default::default()
+    });
+    for dir in [PageDirection::Ltr, PageDirection::Rtl] {
+        let mut even_book = with_layout(&two_chapters, |l| {
+            l.include_title_page = false;
+            l.page_direction = dir;
+            l.chapter_start = ChapterStart::Recto;
+            l.running_headers = true;
+            l.page_number_position = PageNumberPosition::BottomOuter;
+            l.page_number_start = PageNumberStart::FirstPage;
+            l.page_number_first = 240;
+            l.margin_inner_mm = 22.0;
+            l.margin_outer_mm = 11.0;
+        });
+        even_book.volumes[0].toc.enabled = false;
+        let parts = export(&even_book);
+        let doc = part(&parts, "word/document.xml");
+        let ch1_sec = section_with(&doc, "First chapter.");
+        let ch2_sec = section_with(&doc, "Second chapter.");
+        assert_eq!(
+            w_child(ch1_sec, "pgNumType").and_then(|n| n.attribute((W, "start"))),
+            Some("240")
+        );
+        assert_eq!(
+            w_child(ch2_sec, "type").and_then(|n| n.attribute((W, "val"))),
+            Some("evenPage"),
+            "subsequent recto chapters under even-start parity must break to evenPage"
+        );
+        let even_foot = margin_part(&parts, ch1_sec, "footerReference", "even");
+        let default_foot = margin_part(&parts, ch1_sec, "footerReference", "default");
+        let (even_jc, _, _) = margin_line(&parts, &even_foot);
+        let (default_jc, _, _) = margin_line(&parts, &default_foot);
+        if dir == PageDirection::Ltr {
+            assert_eq!(
+                even_jc.as_deref(),
+                Some("right"),
+                "LTR even=240 (recto) outer is right"
+            );
+            assert_eq!(
+                default_jc.as_deref(),
+                Some("left"),
+                "LTR odd=241 (verso) outer is left"
+            );
+            let pg_mar = w_child(ch1_sec, "pgMar").unwrap();
+            let left: u32 = pg_mar.attribute((W, "left")).unwrap().parse().unwrap();
+            let right: u32 = pg_mar.attribute((W, "right")).unwrap().parse().unwrap();
+            assert!(
+                left < right,
+                "LTR even-start swaps pgMar so mirrorMargins puts inner on left of page 240"
+            );
+        } else {
+            assert_eq!(
+                even_jc.as_deref(),
+                Some("left"),
+                "RTL even=240 (recto) outer is left"
+            );
+            assert_eq!(
+                default_jc.as_deref(),
+                Some("right"),
+                "RTL odd=241 (verso) outer is right"
+            );
+            let pg_mar = w_child(ch1_sec, "pgMar").unwrap();
+            let left: u32 = pg_mar.attribute((W, "left")).unwrap().parse().unwrap();
+            let right: u32 = pg_mar.attribute((W, "right")).unwrap().parse().unwrap();
+            assert!(
+                left > right,
+                "RTL even-start swaps pgMar so mirrorMargins puts inner on right of page 240"
+            );
+        }
+    }
 }

@@ -1168,6 +1168,7 @@ describe('humanizeError', () => {
       { kind: 'book_print_selection_reset', volume_id: 1, page_range: true, custom_signatures: false },
       { kind: 'book_print_selection_reset', volume_id: 2, page_range: false, custom_signatures: true },
       { kind: 'book_print_selection_reset', volume_id: 3, page_range: true, custom_signatures: true },
+      { kind: 'page_number_start_reset', volume_id: 1, chapter_title: 'Chapter II' },
       {
         kind: 'split_volume_overshoot',
         volume_id: 2,

@@ -97,6 +97,7 @@ impl<'a> DocxBuildCtx<'a> {
         &mut self,
         containers: &[Titled<'_, 'a>],
         divider: &Titled<'_, 'a>,
+        before_num_start: bool,
         edition: &Edition<'_>,
     ) -> Result<(), SessionError> {
         let layout: &'a LayoutSpec = self.layout;
@@ -135,7 +136,7 @@ impl<'a> DocxBuildCtx<'a> {
             gap: page_gap(spec),
             bottom: 0,
         };
-        self.emit_stack(&stack, space, edition)
+        self.emit_stack(&stack, space, before_num_start, edition)
     }
 
     /// The space over `stack` on a page of its own.
@@ -157,6 +158,7 @@ impl<'a> DocxBuildCtx<'a> {
         containers: &[Titled<'_, 'a>],
         chapter: &Titled<'_, 'a>,
         space_above: u32,
+        before_num_start: bool,
         edition: &Edition<'_>,
     ) -> Result<(), SessionError> {
         let layout: &'a LayoutSpec = self.layout;
@@ -183,13 +185,14 @@ impl<'a> DocxBuildCtx<'a> {
             gap: twips(heading_gap_mm(layout)),
             bottom: chapter_space(layout).1,
         };
-        self.emit_stack(&stack, space, edition)
+        self.emit_stack(&stack, space, before_num_start, edition)
     }
 
     pub(super) fn emit_stack(
         &mut self,
         stack: &[StackPart<'_, 'a>],
         space: StackSpace,
+        before_num_start: bool,
         edition: &Edition<'_>,
     ) -> Result<(), SessionError> {
         for (i, part) in stack.iter().enumerate() {
@@ -220,7 +223,7 @@ impl<'a> DocxBuildCtx<'a> {
                         RunLook::sized(divider_title_size_pt(title.depth + 1))
                     };
                     let styles = (divider_style_id(title.node), styles::UNTITLED_DIVIDER);
-                    self.emit_title(title, styles, own, &look, edition)?;
+                    self.emit_title(title, styles, own, &look, before_num_start, edition)?;
                 }
                 StackPart::Chapter(title) => {
                     // A space the style already sets stays there, where one edit moves every
@@ -232,7 +235,7 @@ impl<'a> DocxBuildCtx<'a> {
                     };
                     let look = RunLook::default();
                     let styles = (structural_style_id(title.node), styles::UNTITLED_CHAPTER);
-                    self.emit_title(title, styles, own, &look, edition)?;
+                    self.emit_title(title, styles, own, &look, before_num_start, edition)?;
                 }
                 StackPart::Words {
                     style,
@@ -274,11 +277,21 @@ impl<'a> DocxBuildCtx<'a> {
         (style, untitled_style): (&'static str, &'static str),
         space: Space,
         look: &RunLook,
+        before_num_start: bool,
         edition: &Edition<'_>,
     ) -> Result<(), SessionError> {
         let node = title.node;
         let is_untitled = node.title.trim().is_empty();
         let outline_level = title.depth.min(8);
+        let tc = edition
+            .contents
+            .as_ref()
+            .filter(|c| c.split_tc && title.level() <= c.levels)
+            .map(|_| {
+                let table = if before_num_start { 'P' } else { 'C' };
+                super::pages::tc_field_runs(edition.printed_title(node), title.level(), Some(table))
+            })
+            .unwrap_or_default();
         let before = self.body_xml.len();
         let _ = write!(self.body_xml, "<w:p><w:pPr><w:pStyle w:val=\"{style}\"/>");
         if self.is_rtl {
@@ -305,6 +318,18 @@ impl<'a> DocxBuildCtx<'a> {
         self.body_xml.push_str("</w:p>\n");
         self.check_xml_growth(before)?;
         if !is_untitled {
+            if !tc.is_empty() {
+                // Keep the `TC` field in a collapsed `QuireGenerated*` paragraph glued to the
+                // heading so re-importing the DOCX never counts it as an omitted writer field.
+                self.emit_generated_runs(
+                    &Generated {
+                        style: styles::PAGE_BREAK,
+                        keep_next: true,
+                        ..Generated::default()
+                    },
+                    &tc,
+                )?;
+            }
             return Ok(());
         }
         let look = RunLook {
@@ -312,7 +337,7 @@ impl<'a> DocxBuildCtx<'a> {
             ..look.clone()
         };
         let runs = title_runs(edition.printed_title(node), &look.xml());
-        let runs = self.bookmarked(edition, node.node_id, &runs);
+        let runs = self.bookmarked(edition, node.node_id, &runs) + &tc;
         self.emit_generated_runs(
             &Generated {
                 style: untitled_style,

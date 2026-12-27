@@ -93,6 +93,12 @@ pub(super) struct Section {
     pub(super) suppress_folio: bool,
     /// Restarts printed page numbering at this section (`<w:pgNumType w:start="N"/>`).
     pub(super) page_num_start: Option<u16>,
+    /// True when physical rectos carry even printed page numbers in Word (e.g. starting at 240 on
+    /// a physical recto), so Word's `even` header/footer and mirrored margins land on the recto.
+    pub(super) invert_page_parity: bool,
+    /// True when the preceding section already used inverted printed parity, so a recto section
+    /// break must target an even printed number (`<w:type w:val="evenPage"/>`).
+    pub(super) recto_break_is_even: bool,
 }
 
 /// A side of the page as it lies open.
@@ -196,6 +202,7 @@ impl MarginParts {
             effective_position,
             is_rtl: ctx.is_rtl,
             right_bound: edition.page.binding.side == PageDirection::Rtl,
+            invert_page_parity: section.invert_page_parity,
             edition,
         };
         // A chapter opens without its running head. With nothing at the top of any page the first
@@ -203,9 +210,13 @@ impl MarginParts {
         let has_top_line =
             ctx.layout.running_headers || effective_position == PageNumberPosition::TopOuter;
         let opens_page = has_top_line && section.opens_text;
-        let mut pages = vec![("default", lines.of_page(&section.margins, true))];
+        // Word picks `default` for odd printed page numbers and `even` for even printed page
+        // numbers. When physical rectos carry even printed numbers, swap the two templates so
+        // outer edges and alternating running heads stay pinned to physical recto/verso.
+        let default_is_recto = !section.invert_page_parity;
+        let mut pages = vec![("default", lines.of_page(&section.margins, default_is_recto))];
         if facing_pages_differ(ctx.layout) {
-            pages.push(("even", lines.of_page(&section.margins, false)));
+            pages.push(("even", lines.of_page(&section.margins, !default_is_recto)));
         }
         if opens_page {
             pages.push(("first", lines.of_opening_page(section.start)));
@@ -227,6 +238,9 @@ impl MarginParts {
         Ok(SectionProps {
             margin_refs: headers + &footers,
             start: match section.start {
+                SectionStart::Recto if section.recto_break_is_even => {
+                    "<w:type w:val=\"evenPage\"/>"
+                }
                 SectionStart::Recto => "<w:type w:val=\"oddPage\"/>",
                 SectionStart::NextPage => "<w:type w:val=\"nextPage\"/>",
                 SectionStart::SamePage => "<w:type w:val=\"continuous\"/>",
@@ -244,6 +258,7 @@ struct MarginLines<'e> {
     effective_position: PageNumberPosition,
     is_rtl: bool,
     right_bound: bool,
+    invert_page_parity: bool,
     edition: &'e Edition<'e>,
 }
 
@@ -388,8 +403,9 @@ impl MarginLines<'_> {
             FolioPlace::Center => self.line(styles::FOLIO, "", "", "center", &folio),
             FolioPlace::Side(side) => self.line(styles::FOLIO, "", "", self.jc(side), &folio),
             FolioPlace::OuterOfEither => {
-                // The only placement that follows the page: `outside` is the right of a recto.
-                let edge = if self.right_bound {
+                // The only placement that follows the page: `outside` is the right of an odd
+                // printed page, flipping when physical rectos carry even printed page numbers.
+                let edge = if self.right_bound != self.invert_page_parity {
                     "inside"
                 } else {
                     "outside"

@@ -1198,9 +1198,12 @@ fn handle_accept_words(ex: &mut Exchange<'_>, body: &[u8], add: bool) -> Answer 
 
 fn handle_list_accepted_words(ex: &mut Exchange<'_>) -> Answer {
     let (sid, srv, _slot_guard) = ex.require_session_slot()?;
+    let filter = ex.query_param("filter");
     let result = with_session(ex.state, sid, &srv, |server| {
         server
-            .execute(CoreCommand::ListAcceptedWords)
+            .execute(CoreCommand::ListAcceptedWords(
+                quire_core::command::ListAcceptedWordsArgs { filter },
+            ))
             .map(|out| to_payload("accepted words", &out))
     })?;
     let payload = result.map_err(|err| Rejection::from(&err))??;

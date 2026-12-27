@@ -4,15 +4,18 @@ use crate::model::{
     AddedPagePosition, LiteraryNode, NodeId, PhysicalBook, Project, Work,
     is_auto_excluded_boilerplate,
 };
+use crate::warning_classify::{StructuredWarning, WarningDetail};
 
 use super::nodes::NodeMap;
 use super::{ReplaceManuscriptStageReport, SplitsMigrationStatus, push_capped};
 
 fn migrate_volume_bindings(
     vol: &mut PhysicalBook,
+    old_resolved: &HashMap<NodeId, String>,
     node_map: &NodeMap,
     drop_all: bool,
     report: &mut ReplaceManuscriptStageReport,
+    migration_warnings: &mut Vec<StructuredWarning>,
 ) {
     let preserve_nudges = report.options.preserve_nudges;
     vol.layout.chapter_overrides.retain(|nid, ov| {
@@ -73,6 +76,17 @@ fn migrate_volume_bindings(
         && (drop_all || !node_map.matched_leaves.contains(&node_id))
     {
         vol.layout.page_number_start = crate::model::PageNumberStart::FirstChapter;
+        let chapter_title = old_resolved
+            .get(&node_id)
+            .cloned()
+            .unwrap_or_else(|| format!("Chapter {}", node_id.0));
+        migration_warnings.push(
+            WarningDetail::PageNumberStartReset {
+                volume_id: vol.id,
+                chapter_title,
+            }
+            .into(),
+        );
     }
 }
 
@@ -155,7 +169,7 @@ pub(crate) fn plan_volumes(
     incoming: &Work,
     node_map: &NodeMap,
     report: &mut ReplaceManuscriptStageReport,
-) -> Vec<PhysicalBook> {
+) -> (Vec<PhysicalBook>, Vec<StructuredWarning>) {
     let old_inc = project.included_leaf_set(old_work);
     let new_leaves = incoming.reading_order_nodes();
     let default_ids = incoming.default_book_node_ids();
@@ -203,12 +217,27 @@ pub(crate) fn plan_volumes(
     }
 
     report.splits_status = splits_status;
+    let mut migration_warnings = Vec::new();
     for vol in &mut planned {
-        migrate_volume_bindings(vol, node_map, false, report);
+        migrate_volume_bindings(
+            vol,
+            old_resolved,
+            node_map,
+            false,
+            report,
+            &mut migration_warnings,
+        );
     }
     if collapsed {
         for extra in project.volumes.iter().skip(1) {
-            migrate_volume_bindings(&mut extra.clone(), node_map, true, report);
+            migrate_volume_bindings(
+                &mut extra.clone(),
+                old_resolved,
+                node_map,
+                true,
+                report,
+                &mut migration_warnings,
+            );
         }
     }
 
@@ -285,7 +314,7 @@ pub(crate) fn plan_volumes(
         &mut reported_lost,
         report,
     );
-    planned
+    (planned, migration_warnings)
 }
 
 /// Whether two titles hold the same words: a no-break space where the other title has a plain one

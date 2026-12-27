@@ -1866,6 +1866,49 @@ impl QuireSession {
                     "block_indices must not be empty".into(),
                 ));
             }
+            // If deleting every introductory block of a container that has children turns it into
+            // a pure empty container, it can no longer stand as a content leaf in `vol.node_ids`
+            // (where empty containers expand into all descendants). Reject before mutating if that
+            // would leave a volume with no remaining printed chapters.
+            let will_become_empty_container = {
+                let project = self.project()?;
+                let work = project
+                    .work()
+                    .ok_or(SessionError::UnsupportedForPdf("delete_blocks"))?;
+                let node = work
+                    .find_node(node_id)
+                    .ok_or(SessionError::NodeNotFound(node_id.0))?;
+                let remaining = (0..node.blocks.len())
+                    .filter(|i| !block_indices.contains(i))
+                    .count();
+                let becomes_empty = remaining == 0 && !node.children.is_empty();
+                if becomes_empty {
+                    let node_map = work.node_map();
+                    for vol in &project.volumes {
+                        if !vol.node_ids.contains(&node_id) {
+                            continue;
+                        }
+                        let other_ids: Vec<NodeId> = vol
+                            .node_ids
+                            .iter()
+                            .copied()
+                            .filter(|&id| id != node_id)
+                            .collect();
+                        let other_leaves = Work::expand_node_ids_with_map(&other_ids, &node_map)
+                            .map_err(SessionError::InvalidInput)?;
+                        if other_leaves.is_empty() {
+                            return Err(SessionError::Rejected {
+                                reason: ErrorReason::WouldEmptyBook,
+                                message: format!(
+                                    "cannot delete the last introductory block of container {} while it is the only printed item in book {}",
+                                    node_id.0, vol.id
+                                ),
+                            });
+                        }
+                    }
+                }
+                becomes_empty
+            };
             pending = Some(self.begin_edit(self.capture_node_snapshot("delete_blocks", node_id))?);
             let project = self.project_mut()?;
             let work = project
@@ -1873,17 +1916,17 @@ impl QuireSession {
                 .ok_or(SessionError::UnsupportedForPdf("delete_blocks"))?;
             let n =
                 delete_blocks(work, node_id, block_indices).map_err(SessionError::InvalidInput)?;
-            let became_empty_container = work
-                .find_node(node_id)
-                .is_some_and(|node| node.blocks.is_empty() && !node.children.is_empty());
             BlockRelocation::delete(node_id, block_indices)
                 .apply(&mut project.volumes, &mut project.image_overrides);
-            if became_empty_container {
+            if will_become_empty_container {
                 for vol in &mut project.volumes {
+                    vol.node_ids.retain(|&id| id != node_id);
+                    vol.layout.chapter_overrides.remove(&node_id);
                     if vol.layout.page_number_start.node_id() == Some(node_id) {
                         vol.layout.page_number_start = crate::model::PageNumberStart::FirstChapter;
                     }
                 }
+                self.exclusions.remove(&node_id);
             }
             Ok(n)
         })();

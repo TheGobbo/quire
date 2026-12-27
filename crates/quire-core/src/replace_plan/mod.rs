@@ -309,7 +309,7 @@ pub(crate) fn build_replace_plan(
         &mut hashes,
         &mut report,
     )?;
-    let mut planned_volumes = volumes::plan_volumes(
+    let (mut planned_volumes, migration_warnings) = volumes::plan_volumes(
         project,
         old_work,
         &old_resolved,
@@ -353,6 +353,7 @@ pub(crate) fn build_replace_plan(
         &mut planned_volumes,
         &asset_mig,
     )?;
+    selection_warnings.extend(migration_warnings);
     if report.splits_status == SplitsMigrationStatus::ResetToSingleVolume {
         selection_warnings.extend(
             project

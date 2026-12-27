@@ -8110,7 +8110,7 @@ fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
         CoreCommand::ListWordOccurrences(_) => "list_word_occurrences",
         CoreCommand::AcceptWords(_) => "accept_words",
         CoreCommand::RemoveAcceptedWords(_) => "remove_accepted_words",
-        CoreCommand::ListAcceptedWords => "list_accepted_words",
+        CoreCommand::ListAcceptedWords(_) => "list_accepted_words",
         CoreCommand::Undo => "undo",
         CoreCommand::Redo => "redo",
         CoreCommand::UndoAt(_) => "undo_at",
@@ -8182,7 +8182,8 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"list_word_occurrences":{"key":"etext","reason":"source_marker","offset":0,"limit":25}}"#,
         r#"{"accept_words":{"words":["Cthulhu"],"expected_state_version":1}}"#,
         r#"{"remove_accepted_words":{"words":["Cthulhu"],"expected_state_version":2}}"#,
-        r#""list_accepted_words""#,
+        r#"{"list_accepted_words":{}}"#,
+        r#"{"list_accepted_words":{"filter":"cthulhu"}}"#,
         r#""undo""#,
         r#""redo""#,
         r#"{"undo_at":4}"#,
@@ -9711,7 +9712,8 @@ fn page_number_start_node_lifecycle_reset_and_preset_scrubbing() {
         .expect("valid after merge");
 
     // Anchor on container with intro blocks (NodeId(4)), then deleting its only block empties
-    // the container and degrades page_number_start cleanly to FirstChapter before ungrouping.
+    // the container, removes it from vol.node_ids immediately (preserving saveability and
+    // preventing descendant duplication before any ungroup), and degrades page_number_start.
     sess.set_typography(
         1,
         TypographyPatch {
@@ -9725,11 +9727,198 @@ fn page_number_start_node_lifecycle_reset_and_preset_scrubbing() {
         sess.project().unwrap().volumes[0].layout.page_number_start,
         PageNumberStart::FirstChapter
     );
+    assert!(
+        !sess.project().unwrap().volumes[0]
+            .node_ids
+            .contains(&NodeId(4)),
+        "emptied container must leave vol.node_ids immediately so descendants do not duplicate"
+    );
+    sess.project()
+        .unwrap()
+        .validate()
+        .expect("project must stay valid and saveable immediately after delete_blocks");
+    let archive_after_delete = sess
+        .export_project_archive()
+        .expect("archive export must succeed immediately after delete_blocks");
+    assert!(!archive_after_delete.is_empty());
+    // Undo restores the intro block, container membership, and anchor cleanly.
+    sess.undo().unwrap();
+    assert!(
+        sess.project().unwrap().volumes[0]
+            .node_ids
+            .contains(&NodeId(4))
+    );
+    assert_eq!(
+        sess.project().unwrap().volumes[0].layout.page_number_start,
+        PageNumberStart::Chapter { node_id: NodeId(4) }
+    );
+    sess.delete_blocks(NodeId(4), &[0]).unwrap();
     sess.ungroup_literary(NodeId(4)).unwrap();
     sess.project()
         .unwrap()
         .validate()
         .expect("valid after delete_blocks + ungroup");
+
+    // Deleting the sole introductory block of a container that is the ONLY printed item in a
+    // volume is rejected before mutating with WouldEmptyBook.
+    let sole_work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            title: "Part I".into(),
+            kind: NodeKind::Part,
+            blocks: vec![Block::paragraph(vec![Inline::Text("Sole intro.".into())])],
+            children: vec![LiteraryNode {
+                id: NodeId(2),
+                title: "Excluded Child".into(),
+                kind: NodeKind::Chapter,
+                blocks: vec![Block::paragraph(vec![Inline::Text("Child body.".into())])],
+                children: Vec::new(),
+            }],
+        }],
+        next_node_id: Some(3),
+        ..Default::default()
+    };
+    let mut sole_sess = common::make_session(sole_work, false).unwrap();
+    sole_sess
+        .set_nodes_excluded(vec![NodeId(2)], true, None)
+        .unwrap();
+    let sole_err = sole_sess.delete_blocks(NodeId(1), &[0]).unwrap_err();
+    assert!(
+        matches!(
+            sole_err,
+            SessionError::Rejected {
+                reason: quire_core::error::ErrorReason::WouldEmptyBook,
+                ..
+            }
+        ),
+        "must reject emptying sole printed container: {sole_err:?}"
+    );
+    sole_sess.project().unwrap().validate().unwrap();
+
+    // Strict PageNumberStart JSON deserialization rejects extra fields on unit variants across
+    // both WASM (`CoreCommand`) and Native.
+    for bad_json in [
+        r#"{"mode":"first_page","node_id":17}"#,
+        r#"{"mode":"first_page","node_id":null}"#,
+        r#"{"mode":"first_chapter","node_id":17}"#,
+        r#"{"mode":"chapter"}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<PageNumberStart>(bad_json).is_err(),
+            "PageNumberStart must reject invalid payload {bad_json}"
+        );
+    }
+
+    // Foreign-volume numbering anchor assignment is rejected when another volume owns the chapter.
+    let reg = quire_core::importer::ImporterRegistry::new().with_builtin_text_importers();
+    let md = quire_core::importer::MarkdownImporter;
+    let mut split_sess = QuireSession::new();
+    split_sess
+        .import_source(&md, b"# Chapter A\n\nAlpha.\n\n# Chapter B\n\nBeta.")
+        .unwrap();
+    split_sess
+        .set_physical_splits(vec![
+            PhysicalSplitSpec {
+                title: "Vol 1".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(1)],
+                include_toc: None,
+                toc: None,
+            },
+            PhysicalSplitSpec {
+                title: "Vol 2".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(2)],
+                include_toc: None,
+                toc: None,
+            },
+        ])
+        .unwrap();
+    let foreign_err = split_sess
+        .set_typography(
+            1,
+            TypographyPatch {
+                page_number_start: Some(PageNumberStart::Chapter { node_id: NodeId(2) }),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(foreign_err, SessionError::InvalidInput(ref m) if m.contains("belongs to volume 2")),
+        "foreign-volume anchor must be rejected: {foreign_err:?}"
+    );
+
+    // Pagination estimator accounts for mandatory fresh-page promotion at the numbering anchor
+    // under ChapterStart::SamePage.
+    let mut est_sess = QuireSession::new();
+    est_sess
+        .import_source(&md, b"# One\n\nShort.\n\n# Two\n\nAlso short.")
+        .unwrap();
+    est_sess
+        .set_typography(
+            1,
+            TypographyPatch {
+                include_title_page: Some(false),
+                include_end_page: Some(false),
+                chapter_start: Some(quire_core::model::ChapterStart::SamePage),
+                chapter_break_space_mm: Some(0.0),
+                page_number_start: Some(PageNumberStart::FirstPage),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let impact = est_sess
+        .preview_typography_impact(
+            1,
+            TypographyPatch {
+                page_number_start: Some(PageNumberStart::Chapter { node_id: NodeId(2) }),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    assert!(
+        impact.after_pages > impact.before_pages,
+        "SamePage anchor break must add a page in pagination estimate: {impact:?}"
+    );
+
+    // Replace Source emits a structured PageNumberStartReset warning when the anchored chapter is
+    // removed in the incoming manuscript.
+    let mut rep_sess = QuireSession::new();
+    rep_sess
+        .import_source(
+            &md,
+            b"# Alpha\n\nFirst body.\n\n# Beta\n\nSecond body.\n\n# Gamma\n\nThird body.",
+        )
+        .unwrap();
+    rep_sess
+        .set_typography(
+            1,
+            TypographyPatch {
+                page_number_start: Some(PageNumberStart::Chapter { node_id: NodeId(2) }),
+                page_number_first: Some(241),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let stage = rep_sess
+        .stage_replace_manuscript(
+            &reg,
+            Some("rep.md"),
+            b"# Alpha\n\nFirst body.\n\n# Gamma\n\nThird body.".to_vec(),
+            quire_core::session::ReplaceManuscriptStageOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        stage.structured_import_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(quire_core::diagnostics::WarningDetail::PageNumberStartReset { volume_id: 1, .. })
+        )),
+        "Replace Source must emit PageNumberStartReset when anchor disappears: {:?}",
+        stage.structured_import_warnings
+    );
 
     // Reset settings restores all four page-numbering fields to defaults.
     sess.reset_settings(

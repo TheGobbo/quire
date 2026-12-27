@@ -117,6 +117,7 @@ impl Space {
 #[derive(Default)]
 pub(super) struct Generated<'s> {
     pub(super) style: &'s str,
+    pub(super) keep_next: bool,
     pub(super) opens_page: bool,
     pub(super) space: Space,
     /// Indents from the left and the right margin, in twips.
@@ -137,6 +138,9 @@ impl DocxBuildCtx<'_> {
         let before = self.body_xml.len();
         let out = &mut self.body_xml;
         let _ = write!(out, "<w:p><w:pPr><w:pStyle w:val=\"{}\"/>", para.style);
+        if para.keep_next {
+            out.push_str("<w:keepNext/>");
+        }
         if para.opens_page {
             out.push_str("<w:pageBreakBefore/>");
         }

@@ -1010,7 +1010,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     const field = page.getByTestId('select-page-number-position');
     const help = page.locator('[data-q-slot="select"]', { has: field });
     const tip = page.getByTestId('hover-tooltip');
-    const fieldHelp = 'Where page numbers sit on the page. A page that opens a chapter always carries its number at the foot.';
+    const fieldHelp = 'Where page numbers sit on the page, or hide them. When numbered, a page that opens a chapter carries its number at the foot.';
 
     await expect(field).toHaveText('Bottom center');
     await expect(help).toHaveAttribute('data-q-tip', fieldHelp);

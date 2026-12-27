@@ -286,6 +286,7 @@ pub(super) fn apply_typography_patch(
     if let Some(v) = patch.page_number_size_pt {
         next.layout.page_number_size_pt = v;
     }
+    let mut new_targets = HashSet::new();
     if let Some(v) = patch.page_number_start {
         if let crate::model::PageNumberStart::Chapter { node_id } = v {
             let Some(node) = work.find_node(node_id) else {
@@ -296,6 +297,9 @@ pub(super) fn apply_typography_patch(
                     "page_number_start node {} is a divider container without chapter text",
                     node_id.0
                 )));
+            }
+            if next.layout.page_number_start != v {
+                new_targets.insert(node_id);
             }
         }
         next.layout.page_number_start = v;
@@ -523,6 +527,7 @@ pub(super) fn apply_typography_patch(
         &mut next,
         patch.chapter_overrides,
         patch.keep_with_next_blocks,
+        new_targets,
     )?;
 
     if next.layout.language != vol.layout.language
@@ -573,12 +578,12 @@ fn apply_node_overrides(
     next: &mut PhysicalBook,
     chapter_overrides: BTreeMap<NodeId, Option<ChapterOverridePatch>>,
     keep_with_next_blocks: BTreeMap<NodeId, Option<Vec<usize>>>,
+    mut new_targets: HashSet<NodeId>,
 ) -> Result<(), SessionError> {
-    if chapter_overrides.is_empty() && keep_with_next_blocks.is_empty() {
+    if chapter_overrides.is_empty() && keep_with_next_blocks.is_empty() && new_targets.is_empty() {
         return Ok(());
     }
     let nodes = work.node_map();
-    let mut new_targets = HashSet::new();
     for (nid, maybe_ov) in chapter_overrides {
         if !nodes.contains_key(&nid) {
             return Err(SessionError::NodeNotFound(nid.0));

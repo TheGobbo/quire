@@ -7,10 +7,10 @@ use quire_core::command::{
     ApplyBookAssetBatchCommand, CompileBookArgs, ConfigureImageArgs, CoreCommand,
     DiscardBookAssetBatchCommand, DiscardReplaceManuscriptArgs, EditTextCommand, GetTracesArgs,
     GetVolumeSettingsArgs, ImposePdfArgs, InspectImagesArgs, InspectStructureArgs,
-    NudgeTrailingPagesArgs, OrganizeLiteraryCommand, PhysicalSplitsCommand, PreviewChapterArgs,
-    PreviewImpositionArgs, ReadChapterArgs, ReplaceTextArgs, SessionLimitsReport,
-    SetImpositionArgs, SetNodesExcludedArgs, SetSessionLimitsArgs, SetTypographyArgs,
-    SmartTypographyArgs, SplitAtArgs,
+    ListAcceptedWordsArgs, NudgeTrailingPagesArgs, OrganizeLiteraryCommand, PhysicalSplitsCommand,
+    PreviewChapterArgs, PreviewImpositionArgs, ReadChapterArgs, ReplaceTextArgs,
+    SessionLimitsReport, SetImpositionArgs, SetNodesExcludedArgs, SetSessionLimitsArgs,
+    SetTypographyArgs, SmartTypographyArgs, SplitAtArgs,
 };
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, ClipSide, FolioMark, ImportSplitRule,
@@ -432,6 +432,7 @@ fn render_core_ts() -> String {
     export_decl::<SetSessionLimitsArgs>(&cfg, &mut out);
     export_decl::<SessionLimitsReport>(&cfg, &mut out);
     export_decl::<GetTracesArgs>(&cfg, &mut out);
+    export_decl::<ListAcceptedWordsArgs>(&cfg, &mut out);
     export_decl::<CoreCommand>(&cfg, &mut out);
 
     out

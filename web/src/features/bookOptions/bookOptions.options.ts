@@ -814,7 +814,7 @@ export function buildBookOptionsSections(
                 v.page_number_start.mode === 'chapter' ? String(v.page_number_start.node_id) : '',
               set: (next) => {
                 const nodeId = Number(next);
-                return Number.isInteger(nodeId) && nodeId > 0
+                return Number.isInteger(nodeId) && nodeId >= 0 && nodeId <= 0xFFFF_FFFF
                   ? { page_number_start: { mode: 'chapter', node_id: nodeId } }
                   : {};
               },

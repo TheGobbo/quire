@@ -1757,6 +1757,7 @@ impl AncestorEntry for (NodeId, String) {
 /// `LeafEstimateRow`).
 struct PaginationLeaf<'a, A: AncestorEntry> {
     node_id: NodeId,
+    kind: NodeKind,
     title: &'a str,
     ancestors: &'a [A],
     raw_pages_with_sink: f64,
@@ -1897,6 +1898,15 @@ fn walk_volume_pagination<A: AncestorEntry>(
         Vec::new()
     };
 
+    let num_start_anchor = if layout.page_number_position == crate::model::PageNumberPosition::None
+    {
+        crate::typeset::markup::ResolvedPageNumberAnchor::FirstPage
+    } else {
+        crate::typeset::markup::resolve_page_number_anchor(
+            layout.page_number_start,
+            leaves.iter().map(|l| (l.node_id, l.kind)),
+        )
+    };
     let mut active: &[A] = &[];
     for (idx, leaf) in leaves.iter().enumerate() {
         let anc = &leaf.ancestors[..leaf.ancestors.len().min(max_container_depth)];
@@ -1960,13 +1970,20 @@ fn walk_volume_pagination<A: AncestorEntry>(
         let chapter_level = (anc.len() + 1).min(3) as u8;
         active = anc;
         let same_page_continuation = idx > 0 && !just_emitted_divider;
-        let flows_on = layout.chapter_start == ChapterStart::SamePage && same_page_continuation;
+        let starts_numbering_here = num_start_anchor
+            == crate::typeset::markup::ResolvedPageNumberAnchor::AtNode(leaf.node_id);
+        let flows_on = layout.chapter_start == ChapterStart::SamePage
+            && same_page_continuation
+            && !starts_numbering_here;
         cursor = match layout.chapter_start {
             ChapterStart::Recto => {
                 advance_to_recto_recording(cursor, emitted_any, &mut positions.blank_pages)
             }
             ChapterStart::NextPage => advance_to_next_page(cursor, emitted_any),
             ChapterStart::SamePage if flows_on => cursor + flow_gap_pages,
+            ChapterStart::SamePage if same_page_continuation => {
+                advance_to_next_page(cursor, emitted_any)
+            }
             ChapterStart::SamePage => {
                 advance_to_recto_recording(cursor, emitted_any, &mut positions.blank_pages)
             }
@@ -2075,6 +2092,7 @@ fn estimate_volume_pagination_indexed<'a>(
         let (raw_pages_with_sink, raw_pages_no_sink) = raw_pages(node, layout);
         leaves.push(PaginationLeaf {
             node_id: node.id,
+            kind: node.kind,
             title: leaf_title,
             ancestors: trail,
             raw_pages_with_sink,
@@ -2706,6 +2724,7 @@ fn estimate_volume_from_table(
         };
         leaves.push(PaginationLeaf {
             node_id: r.node_id,
+            kind: r.kind,
             title: "",
             ancestors: &r.ancestor_trail,
             raw_pages_with_sink: raw_with_sink,

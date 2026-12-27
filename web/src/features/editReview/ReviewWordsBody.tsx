@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AcceptedWordsReport, ReplaceReport } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -33,6 +33,13 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   const [failedRead, setFailedRead] = useState(false);
   const acceptedWords = accepted && accepted.state_version === version ? accepted : null;
   const prevAllowedTotal = useRef<number | null>(null);
+  const filterSeq = useRef(0);
+  const [filteredReport, setFilteredReport] = useState<{
+    gen: number; version: number; query: string; words: string[]; error: boolean;
+  } | null>(null);
+  useEffect(() => {
+    prevAllowedTotal.current = null;
+  }, [projectGen]);
   useEffect(() => {
     let current = true;
     if (!acceptedWords) void refreshAccepted().then((ok) => {
@@ -48,11 +55,37 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
     prevAllowedTotal.current = acceptedWords.total;
   }, [acceptedWords, listView]);
 
-  const filteredAllowed = useMemo(() => {
-    const words = acceptedWords?.words ?? [];
-    const query = wordFilter.trim().toLocaleLowerCase();
-    return query ? words.filter((word) => word.toLocaleLowerCase().includes(query)) : words;
-  }, [acceptedWords, wordFilter]);
+  const trimmedFilter = wordFilter.trim();
+  // Delegate non-empty Allowed filtering to core (`listAcceptedWords(filter)`) so both lists
+  // share the exact same canonicalization (soft hyphens, curly apostrophes, Unicode NFC).
+  useEffect(() => {
+    if (listView !== 'allowed' || !trimmedFilter || version === undefined) return;
+    const client = store.getState().client;
+    if (!client) return;
+    const seq = ++filterSeq.current;
+    let active = true;
+    void client.listAcceptedWords(trimmedFilter).then((res) => {
+      if (!active || seq !== filterSeq.current) return;
+      const now = store.getState();
+      if (now.projectGen !== projectGen || now.structure?.state_version !== res.state_version) return;
+      setFilteredReport({ gen: projectGen, version: res.state_version, query: trimmedFilter, words: res.words, error: false });
+    }).catch(() => {
+      if (active && seq === filterSeq.current) {
+        setFilteredReport({ gen: projectGen, version, query: trimmedFilter, words: [], error: true });
+      }
+    });
+    return () => { active = false; };
+  }, [listView, trimmedFilter, version, projectGen, pass, store, acceptedWords]);
+
+  const matchingFilter = filteredReport?.gen === projectGen
+    && filteredReport.version === version
+    && filteredReport.query === trimmedFilter
+    ? filteredReport : null;
+  const filterReady = !trimmedFilter || (matchingFilter !== null && !matchingFilter.error);
+  const failedFilter = matchingFilter?.error === true;
+  const filteredAllowed = !trimmedFilter
+    ? (acceptedWords?.words ?? [])
+    : filterReady ? matchingFilter!.words : [];
 
   const writing = useRef(false);
   async function write(action: () => Promise<AcceptedWordsReport | ReplaceReport | null>) {
@@ -88,7 +121,9 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   const allowedCount = acceptedWords?.total ?? 0;
   const allowedEmpty = !acceptedWords
     ? failedRead ? t('words.scanError') : <QPendingSpinner pending variant="inline" label={t('common.loading')} />
-    : allowedCount > 0 && wordFilter.trim() ? t('words.allowedNoMatch') : t('words.allowedEmpty');
+    : trimmedFilter && !filterReady
+      ? failedFilter ? t('words.scanError') : <QPendingSpinner pending variant="inline" label={t('common.loading')} />
+      : allowedCount > 0 && trimmedFilter ? t('words.allowedNoMatch') : t('words.allowedEmpty');
   return (
     <ProofingReviewFrame
       slots={slots}
@@ -136,11 +171,10 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
         <QInput type="search" ariaLabel={t('words.filter')} placeholder={t('words.filter')} testId="word-filter"
           value={wordFilter} onChange={(wordFilter) => patch({ wordFilter, wordGroupIndex: 0 })} />
         {listView === 'flagged' && report && (
-          <div className={styles.note} role="status" title={t('words.scannedTip', { scanned: formatNumber(report.total_words_scanned, 0) })}>
-            {t('words.summary', {
-              groups: formatNumber(report.total_groups, 0),
-              hits: formatNumber(report.total_occurrences, 0),
-            })}
+          <div className={styles.note} role="status" title={tp('words.scannedTip', report.total_words_scanned, { count: formatNumber(report.total_words_scanned, 0) })}>
+            {tp('words.groups', report.total_groups, { count: formatNumber(report.total_groups, 0) })}
+            {' · '}
+            {tp('words.hits', report.total_occurrences, { count: formatNumber(report.total_occurrences, 0) })}
             {report.skipped_code_blocks > 0 && ' · ' + tp('words.code', report.skipped_code_blocks)}
           </div>
         )}
@@ -179,9 +213,10 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
           itemKey={(word) => word}
           empty={allowedEmpty}
           renderRow={(word) => (
-            <div className={styles.allowedRow}>
+            <div className={styles.allowedRow} role="listitem">
               <bdi className={styles.allowedWord}>{word}</bdi>
               <QButton size="xs" variant="secondary" disabled={applying} title={t('words.restoreTip')}
+                ariaLabel={t('words.restoreWordAria', { word })}
                 onClick={() => void restoreAllowed(word)}>
                 {t('edit.restore')}
               </QButton>

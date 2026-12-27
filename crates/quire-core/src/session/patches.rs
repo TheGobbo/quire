@@ -606,6 +606,10 @@ pub struct TypographyPatch {
     pub page_number_position: Option<PageNumberPosition>,
     #[cfg_attr(feature = "schemars", schemars(range(min = 6.5, max = 12)))]
     pub page_number_size_pt: Option<f64>,
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "`chapter` requires `node_id`.")
+    )]
     pub page_number_start: Option<PageNumberStart>,
     #[cfg_attr(feature = "schemars", schemars(range(min = 1, max = 9999)))]
     pub page_number_first: Option<u16>,

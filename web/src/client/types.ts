@@ -870,7 +870,7 @@ export interface QuireClient {
   listWordOccurrences(args: ListWordOccurrencesArgs, dictionaryId?: string | null): Promise<WordOccurrencesReport>;
   acceptWords(words: string[], expectedStateVersion?: number): Promise<AcceptedWordsReport>;
   removeAcceptedWords(words: string[], expectedStateVersion?: number): Promise<AcceptedWordsReport>;
-  listAcceptedWords(): Promise<AcceptedWordsReport>;
+  listAcceptedWords(filter?: string): Promise<AcceptedWordsReport>;
 
   undo(expectedStateVersion?: number): Promise<UndoReport>;
   redo(expectedStateVersion?: number): Promise<RedoReport>;

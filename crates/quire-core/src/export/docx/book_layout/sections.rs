@@ -45,7 +45,9 @@ impl BodySections {
         let stays = section.start == SectionStart::SamePage
             && section.page_num_start.is_none()
             && (self.open.as_ref()).is_some_and(|(open, _)| {
-                open.margins == section.margins && open.suppress_folio == section.suppress_folio
+                open.margins == section.margins
+                    && open.suppress_folio == section.suppress_folio
+                    && open.invert_page_parity == section.invert_page_parity
             });
         if stays {
             return Ok(());
@@ -65,13 +67,18 @@ impl BodySections {
     ) -> Result<(), SessionError> {
         let mut start = SectionStart::NextPage;
         let mut plate_page_num_start = None;
+        let mut plate_invert_parity = false;
+        let mut plate_recto_even = false;
         if self.after_plate.is_none()
             && let Some((text, from)) = &self.open
         {
+            plate_invert_parity = text.invert_page_parity;
+            plate_recto_even = text.recto_break_is_even;
             self.after_plate = Some(Section {
                 start: SectionStart::NextPage,
                 opens_text: false,
                 page_num_start: None,
+                recto_break_is_even: text.invert_page_parity,
                 ..text.clone()
             });
             if *from == ctx.body_xml.len() {
@@ -89,6 +96,8 @@ impl BodySections {
             bleeds,
             suppress_folio: true,
             page_num_start: plate_page_num_start,
+            invert_page_parity: plate_invert_parity,
+            recto_break_is_even: plate_recto_even,
         };
         self.open = Some((plate, ctx.body_xml.len()));
         Ok(())
@@ -134,6 +143,8 @@ impl BodySections {
         let props = self.parts.section_props(ctx, section, edition)?;
         Ok(if section.bleeds {
             edition.page.bleeding().sect_pr_xml(&props)
+        } else if section.invert_page_parity {
+            edition.page.swapped_sides().sect_pr_xml(&props)
         } else {
             edition.page.sect_pr_xml(&props)
         })

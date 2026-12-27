@@ -99,6 +99,10 @@ struct Contents {
     style: TocStyle,
     levels: u8,
     bold_outer_level: bool,
+    /// When numbering starts at a later chapter and earlier entries appear in the Contents, emit
+    /// two `TOC \f` fields (`P` with `\n` for pre-anchor entries, `C` for numbered entries) so
+    /// Word never regenerates page numbers on unnumbered pre-anchor entries.
+    split_tc: bool,
 }
 
 /// The book that the pages around the manuscript speak of.
@@ -326,12 +330,29 @@ impl<'a> DocxBuildCtx<'a> {
         }
         let units = planner.units;
         let deepest_title = deepest_title_level(&units);
+        let anchor = if layout.page_number_position == PageNumberPosition::None {
+            ResolvedPageNumberAnchor::FirstPage
+        } else {
+            resolve_page_number_anchor(
+                layout.page_number_start,
+                units.iter().filter_map(|unit| match unit {
+                    Unit::Introduction(t) | Unit::Chapter { title: t, .. } => {
+                        Some((t.node.node_id, t.node.kind))
+                    }
+                    _ => None,
+                }),
+            )
+        };
 
         let numbers = self.project.chapter_numbers();
         let edition = {
             let lang = self.work.language_for(layout);
             let mut page = page;
             set_margin_lines(&mut page, layout);
+            let toc_levels = contents_levels(book.toc.depth, deepest_title);
+            let split_tc = book.toc.enabled
+                && layout.page_number_position != PageNumberPosition::None
+                && has_pre_anchor_contents_entries(&units, layout, toc_levels, anchor);
             Edition {
                 lang,
                 author: book
@@ -346,27 +367,15 @@ impl<'a> DocxBuildCtx<'a> {
                 contents: book.toc.enabled.then(|| Contents {
                     title: book.toc.effective_title(lang).to_string(),
                     style: book.toc.style,
-                    levels: contents_levels(book.toc.depth, deepest_title),
+                    levels: toc_levels,
                     bold_outer_level: book.toc.depth >= 2 && openings.has_containers,
+                    split_tc,
                 }),
                 deepest_title,
                 book,
             }
         };
 
-        let anchor = if layout.page_number_position == PageNumberPosition::None {
-            ResolvedPageNumberAnchor::FirstPage
-        } else {
-            resolve_page_number_anchor(
-                layout.page_number_start,
-                units.iter().filter_map(|unit| match unit {
-                    Unit::Introduction(t) | Unit::Chapter { title: t, .. } => {
-                        Some((t.node.node_id, t.node.kind))
-                    }
-                    _ => None,
-                }),
-            )
-        };
         let first_folio = layout
             .page_number_first
             .clamp(PAGE_NUMBER_FIRST_MIN as u16, PAGE_NUMBER_FIRST_MAX as u16);
@@ -375,15 +384,12 @@ impl<'a> DocxBuildCtx<'a> {
             && anchor == ResolvedPageNumberAnchor::FirstPage
             && first_folio != 1)
             .then_some(first_folio);
+        let mut parity_inverted = false;
 
         let mut sections = BodySections::default();
         let mut page_end = PageEnd::Page;
-        for unit in &units {
-            let is_num_start_unit = matches!(
-                unit,
-                Unit::Introduction(t) | Unit::Chapter { title: t, .. }
-                    if anchor == ResolvedPageNumberAnchor::AtNode(t.node.node_id)
-            );
+        for (unit_idx, unit) in units.iter().enumerate() {
+            let is_num_start_unit = is_anchor_unit(unit, anchor);
             if is_num_start_unit {
                 before_num_start = false;
             }
@@ -392,7 +398,7 @@ impl<'a> DocxBuildCtx<'a> {
             } else {
                 pending_first_page_num.take()
             };
-            let section = self.section_of(
+            let mut section = self.section_of(
                 unit,
                 page_end,
                 &edition,
@@ -400,9 +406,27 @@ impl<'a> DocxBuildCtx<'a> {
                 page_num_start,
                 is_num_start_unit,
             );
+            let starts_even_on_recto = page_num_start.is_some_and(|n| n.is_multiple_of(2))
+                && (unit_idx == 0 || section.start == SectionStart::Recto);
+            if parity_inverted {
+                section.invert_page_parity = true;
+                section.recto_break_is_even = true;
+            } else if starts_even_on_recto {
+                section.invert_page_parity = true;
+                section.recto_break_is_even = false;
+                parity_inverted = true;
+            }
             let flows = section.start == SectionStart::SamePage;
             sections.begin(self, section, &edition)?;
-            self.emit_unit(unit, flows, &units, &mut sections, &edition)?;
+            self.emit_unit(
+                unit,
+                flows,
+                before_num_start,
+                anchor,
+                &units,
+                &mut sections,
+                &edition,
+            )?;
             page_end = match unit {
                 Unit::Introduction(_) | Unit::Chapter { .. } => sections.end_of_text(),
                 _ => PageEnd::Page,
@@ -492,13 +516,18 @@ impl<'a> DocxBuildCtx<'a> {
             bleeds: false,
             suppress_folio,
             page_num_start,
+            invert_page_parity: false,
+            recto_break_is_even: false,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_unit(
         &mut self,
         unit: &Unit<'_, 'a>,
         flows: bool,
+        before_num_start: bool,
+        anchor: ResolvedPageNumberAnchor,
         units: &[Unit<'_, 'a>],
         sections: &mut BodySections,
         edition: &Edition<'_>,
@@ -506,11 +535,13 @@ impl<'a> DocxBuildCtx<'a> {
         match unit {
             Unit::TitlePage => self.emit_title_page(edition),
             Unit::Contents => match &edition.contents {
-                Some(contents) => self.emit_contents(contents, units, edition),
+                Some(contents) => self.emit_contents(contents, units, anchor, edition),
                 None => Ok(()),
             },
-            Unit::Added(idx) => self.emit_added_page(*idx, edition),
-            Unit::Divider { containers, title } => self.emit_divider(containers, title, edition),
+            Unit::Added(idx) => self.emit_added_page(*idx, before_num_start, edition),
+            Unit::Divider { containers, title } => {
+                self.emit_divider(containers, title, before_num_start, edition)
+            }
             Unit::Introduction(title) => self.emit_text(title, sections, edition),
             Unit::Chapter {
                 containers, title, ..
@@ -520,12 +551,62 @@ impl<'a> DocxBuildCtx<'a> {
                 } else {
                     chapter_space(self.layout).0
                 };
-                self.emit_chapter_opening(containers, title, space_above, edition)?;
+                self.emit_chapter_opening(
+                    containers,
+                    title,
+                    space_above,
+                    before_num_start,
+                    edition,
+                )?;
                 self.emit_text(title, sections, edition)
             }
             Unit::EndPage => self.emit_end_page(edition),
         }
     }
+}
+
+fn is_anchor_unit(unit: &Unit<'_, '_>, anchor: ResolvedPageNumberAnchor) -> bool {
+    matches!(
+        unit,
+        Unit::Introduction(t) | Unit::Chapter { title: t, .. }
+            if anchor == ResolvedPageNumberAnchor::AtNode(t.node.node_id)
+    )
+}
+
+fn has_pre_anchor_contents_entries(
+    units: &[Unit<'_, '_>],
+    layout: &LayoutSpec,
+    contents_levels: u8,
+    anchor: ResolvedPageNumberAnchor,
+) -> bool {
+    if !matches!(anchor, ResolvedPageNumberAnchor::AtNode(_)) {
+        return false;
+    }
+    for unit in units {
+        if is_anchor_unit(unit, anchor) {
+            return false;
+        }
+        match unit {
+            Unit::Added(idx) => {
+                let page = &layout.added_pages[*idx];
+                if page.list_in_contents && page.kind != AddedPageKind::BlankLeaf {
+                    return true;
+                }
+            }
+            Unit::Divider { containers, title }
+            | Unit::Chapter {
+                containers, title, ..
+            } if containers
+                .iter()
+                .chain([title])
+                .any(|t| t.level() <= contents_levels) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn deepest_title_level(units: &[Unit<'_, '_>]) -> u8 {

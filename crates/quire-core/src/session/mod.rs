@@ -1232,7 +1232,7 @@ impl QuireSession {
         let node_map = work.node_map();
         let previewed = chapter
             .filter(|id| node_map.get(id).is_some_and(|node| !node.blocks.is_empty()))
-            .map(|id| crate::typeset::chapter_preview_book(target_volumes[0], id));
+            .map(|id| crate::typeset::chapter_preview_book(work, target_volumes[0], id));
         if let Some(book) = &previewed {
             target_volumes = vec![book];
         }

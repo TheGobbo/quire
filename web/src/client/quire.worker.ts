@@ -645,8 +645,10 @@ async function handleCall(
       return { value: execute(s, { accept_words: args[0] as AcceptWordsArgs }) };
     case 'removeAcceptedWords':
       return { value: execute(s, { remove_accepted_words: args[0] as AcceptWordsArgs }) };
-    case 'listAcceptedWords':
-      return { value: execute(s, 'list_accepted_words') };
+    case 'listAcceptedWords': {
+      const filter = args[0] as string | undefined;
+      return { value: execute(s, { list_accepted_words: filter ? { filter } : {} }) };
+    }
     case 'command': {
       const [cmd] = args as [CoreCommand];
       return { value: execute(s, cmd) };

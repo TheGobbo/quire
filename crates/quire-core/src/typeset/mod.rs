@@ -669,11 +669,57 @@ pub fn preview_chapter_window(
     )
 }
 
-/// The book a chapter preview typesets: `node_id` alone, in `book`'s settings. The crash record of
-/// a preview reads its fonts from the same book, so it names every font the preview can use.
-pub(crate) fn chapter_preview_book(book: &PhysicalBook, node_id: NodeId) -> PhysicalBook {
+/// The book a chapter preview typesets: `node_id` alone, in `book`'s settings. Resolves the real
+/// volume's page-numbering anchor so pre-anchor chapters (for example a Preface before
+/// `FirstChapter`) omit folios just like the full compiled volume while keeping running heads,
+/// the anchor chapter begins at `page_number_first`, and later chapters show chapter-local folios.
+/// The crash record of a preview reads its fonts from the same book, so it names every font the
+/// preview can use.
+pub(crate) fn chapter_preview_book(
+    work: &Work,
+    book: &PhysicalBook,
+    node_id: NodeId,
+) -> PhysicalBook {
     let mut layout = book.layout.clone();
     layout.include_title_page = false;
+    if layout.page_number_position != crate::model::PageNumberPosition::None {
+        let node_map = work.node_map();
+        let printed: Vec<(NodeId, crate::model::NodeKind)> =
+            Work::expand_node_ids_with_map(&book.node_ids, &node_map)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|id| node_map.get(&id).map(|n| (id, n.kind)))
+                .collect();
+        let anchor = crate::typeset::markup::resolve_page_number_anchor(
+            layout.page_number_start,
+            printed.iter().copied(),
+        );
+        if let crate::typeset::markup::ResolvedPageNumberAnchor::AtNode(anchor_id) = anchor {
+            if node_id == anchor_id {
+                layout.page_number_start = crate::model::PageNumberStart::Chapter { node_id };
+            } else {
+                let precedes = printed
+                    .iter()
+                    .position(|&(id, _)| id == node_id)
+                    .zip(printed.iter().position(|&(id, _)| id == anchor_id))
+                    .map(|(n_idx, a_idx)| n_idx < a_idx)
+                    .unwrap_or_else(|| {
+                        let order = work.reading_order_nodes();
+                        order
+                            .iter()
+                            .position(|n| n.id == node_id)
+                            .zip(order.iter().position(|n| n.id == anchor_id))
+                            .is_some_and(|(n_idx, a_idx)| n_idx < a_idx)
+                    });
+                if precedes {
+                    layout.page_number_position = crate::model::PageNumberPosition::None;
+                } else {
+                    layout.page_number_start = crate::model::PageNumberStart::FirstPage;
+                    layout.page_number_first = 1;
+                }
+            }
+        }
+    }
     PhysicalBook {
         id: book.id,
         title: book.title.clone(),
@@ -927,7 +973,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
         return cached.render_window(fonts, max_pages, page_offset, format);
     }
 
-    let mut preview_book = chapter_preview_book(book, node.id);
+    let mut preview_book = chapter_preview_book(work, book, node.id);
 
     // Guard against giant monolithic single-chapter EPUBs (e.g. a 2.7M-word XHTML or a paragraph
     // packed with 10,000-character words) so `preview_chapter` never OOMs, while preserving exact
@@ -3893,5 +3939,80 @@ mod tests {
                 assert_eq!(across[&part.id], label);
             }
         });
+    }
+
+    #[test]
+    fn chapter_preview_respects_volume_page_number_anchor() {
+        use crate::model::{NodeKind, PageNumberPosition, PageNumberStart, Project};
+
+        let mut work = Work::default();
+        work.metadata.title = "Anchored".into();
+        let long = "Sentence about binding and typography. ".repeat(120);
+        work.tree = vec![
+            LiteraryNode {
+                id: NodeId(1),
+                title: "Preface".into(),
+                kind: NodeKind::FrontMatter,
+                blocks: vec![Block::paragraph(vec![Inline::Text(long.clone())])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                title: "One".into(),
+                kind: NodeKind::Chapter,
+                blocks: vec![Block::paragraph(vec![Inline::Text(long.clone())])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(3),
+                title: "Two".into(),
+                kind: NodeKind::Chapter,
+                blocks: vec![Block::paragraph(vec![Inline::Text(long)])],
+                children: Vec::new(),
+            },
+        ];
+        let mut project = Project::from_work(work.clone());
+        {
+            let l = &mut project.volumes[0].layout;
+            l.include_title_page = false;
+            l.include_end_page = false;
+            l.running_headers = true;
+            l.page_number_position = PageNumberPosition::BottomCenter;
+            l.page_number_start = PageNumberStart::FirstChapter;
+            l.page_number_first = 241;
+        }
+        let book = &project.volumes[0];
+
+        // Pre-anchor Preface suppresses folios while keeping running heads.
+        let pref_book = chapter_preview_book(&work, book, NodeId(1));
+        assert_eq!(
+            pref_book.layout.page_number_position,
+            PageNumberPosition::None
+        );
+        assert!(pref_book.layout.running_headers);
+
+        // Anchor Chapter One keeps page_number_first = 241.
+        let anchor_book = chapter_preview_book(&work, book, NodeId(2));
+        assert_eq!(
+            anchor_book.layout.page_number_position,
+            PageNumberPosition::BottomCenter
+        );
+        assert_eq!(
+            anchor_book.layout.page_number_start,
+            PageNumberStart::Chapter { node_id: NodeId(2) }
+        );
+        assert_eq!(anchor_book.layout.page_number_first, 241);
+
+        // Post-anchor Chapter Two uses chapter-local folios (1), not 241.
+        let later_book = chapter_preview_book(&work, book, NodeId(3));
+        assert_eq!(
+            later_book.layout.page_number_position,
+            PageNumberPosition::BottomCenter
+        );
+        assert_eq!(
+            later_book.layout.page_number_start,
+            PageNumberStart::FirstPage
+        );
+        assert_eq!(later_book.layout.page_number_first, 1);
     }
 }

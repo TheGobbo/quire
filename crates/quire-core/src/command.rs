@@ -663,6 +663,14 @@ pub struct SetNodesExcludedArgs {
     pub expected_state_version: Option<u64>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct ListAcceptedWordsArgs {
+    #[serde(default)]
+    pub filter: Option<String>,
+}
+
 /// Complete typed Layer 2 command enum executed by `QuireSession::execute`.
 ///
 /// The JSON wire form is externally tagged: `{"<snake_case variant>": {...}}`, or the bare
@@ -688,7 +696,7 @@ pub enum CoreCommand {
     ListWordOccurrences(ListWordOccurrencesArgs),
     AcceptWords(AcceptWordsArgs),
     RemoveAcceptedWords(AcceptWordsArgs),
-    ListAcceptedWords,
+    ListAcceptedWords(ListAcceptedWordsArgs),
     Undo,
     Redo,
     UndoAt(u64),
@@ -1342,9 +1350,9 @@ impl QuireSession {
             CoreCommand::RemoveAcceptedWords(args) => Ok(CoreOutput::AcceptedWords(
                 self.remove_accepted_words(&args.words, args.expected_state_version)?,
             )),
-            CoreCommand::ListAcceptedWords => {
-                Ok(CoreOutput::AcceptedWords(self.list_accepted_words()?))
-            }
+            CoreCommand::ListAcceptedWords(args) => Ok(CoreOutput::AcceptedWords(
+                self.list_accepted_words_filtered(args.filter.as_deref())?,
+            )),
             CoreCommand::CloseProject => {
                 self.close_project();
                 Ok(CoreOutput::Closed)

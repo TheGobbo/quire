@@ -1910,6 +1910,16 @@ impl PageSetup {
         }
     }
 
+    /// Swaps left and right horizontal margins so `<w:mirrorMargins/>` keeps the inner gutter on
+    /// the spine when a section's printed page numbers start on an even number at a physical recto.
+    fn swapped_sides(&self) -> Self {
+        let mut page = self.clone();
+        if !self.is_vertical_rl {
+            std::mem::swap(&mut page.left, &mut page.right);
+        }
+        page
+    }
+
     /// The page of a picture that reaches the edges of the paper. Its lines keep the length they
     /// have on the other pages, with even margins at both ends, so a caption keeps its place on
     /// left and right pages.
