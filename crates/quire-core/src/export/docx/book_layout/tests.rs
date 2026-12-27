@@ -1287,6 +1287,11 @@ fn page_numbering_none_anchor_first_number_and_folio_size_match_print() {
             Some("240")
         );
         assert_eq!(
+            w_child(ch1_sec, "type").and_then(|n| n.attribute((W, "val"))),
+            Some("nextPage"),
+            "even start on section 1 must not emit conflicting oddPage break"
+        );
+        assert_eq!(
             w_child(ch2_sec, "type").and_then(|n| n.attribute((W, "val"))),
             Some("evenPage"),
             "subsequent recto chapters under even-start parity must break to evenPage"
@@ -1332,5 +1337,82 @@ fn page_numbering_none_anchor_first_number_and_folio_size_match_print() {
                 "RTL even-start swaps pgMar so mirrorMargins puts inner on right of page 240"
             );
         }
+        // Export reports Word's facing-page parity caveat for even starting page numbers.
+        let res = crate::export::docx::export_docx(&even_book, &book_args()).unwrap();
+        assert!(res.structured_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(crate::diagnostics::WarningDetail::DocxExportPageNumberParity { first: 240 })
+        )));
+    }
+
+    // 6. Two consecutive margin-fitted full-page plates under even-start parity BOTH keep
+    //    swapped horizontal margins, and even-start after a Title Page avoids `oddPage` conflict.
+    let mut two_plates_work = Work {
+        tree: vec![node(
+            1,
+            NodeKind::Chapter,
+            vec![
+                Block::paragraph(text("Before two plates.")),
+                Block::Image {
+                    asset_id: crate::model::AssetId("p1.png".into()),
+                    alt: "Plate 1".into(),
+                    caption: None,
+                },
+                Block::Image {
+                    asset_id: crate::model::AssetId("p2.png".into()),
+                    alt: "Plate 2".into(),
+                    caption: None,
+                },
+                Block::paragraph(text("After two plates.")),
+            ],
+            Vec::new(),
+        )],
+        ..Default::default()
+    };
+    let png = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    two_plates_work
+        .assets
+        .insert("p1.png", "image/png", png.clone());
+    two_plates_work.assets.insert("p2.png", "image/png", png);
+    let mut plates_proj = Project::from_work(two_plates_work);
+    for id in ["p1.png", "p2.png"] {
+        plates_proj.image_overrides.insert(
+            crate::model::AssetId(id.into()),
+            ImageSpec {
+                placement: ImagePlacement::FullPagePlate,
+                plate_fit: crate::model::PageArtworkFit::Margins,
+                ..Default::default()
+            },
+        );
+    }
+    {
+        let l = &mut plates_proj.volumes[0].layout;
+        l.include_title_page = false;
+        l.page_direction = PageDirection::Ltr;
+        l.page_number_position = PageNumberPosition::BottomOuter;
+        l.page_number_start = PageNumberStart::FirstPage;
+        l.page_number_first = 240;
+        l.margin_inner_mm = 22.0;
+        l.margin_outer_mm = 11.0;
+    }
+    let plate_parts = export(&plates_proj);
+    let plate_doc = part(&plate_parts, "word/document.xml");
+    let sect_prs: Vec<_> = w_all(plate_doc.root_element(), "sectPr").collect();
+    // 4 sections: Before text, Plate 1, Plate 2, After text, and EVERY section keeps left < right!
+    assert_eq!(sect_prs.len(), 4);
+    for (i, sp) in sect_prs.iter().enumerate() {
+        let mar = w_child(*sp, "pgMar").unwrap();
+        let left: u32 = mar.attribute((W, "left")).unwrap().parse().unwrap();
+        let right: u32 = mar.attribute((W, "right")).unwrap().parse().unwrap();
+        assert!(
+            left < right,
+            "section {i} (including consecutive plate 2) must keep swapped margins: left={left} right={right}"
+        );
     }
 }

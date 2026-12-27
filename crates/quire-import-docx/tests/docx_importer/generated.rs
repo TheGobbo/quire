@@ -2716,6 +2716,60 @@ fn docx_contents_of_the_writers_own_are_left_out_with_a_warning() {
     }
 }
 
+#[test]
+fn docx_word_updated_split_contents_produces_no_omitted_field_warning_while_third_toc_warns() {
+    let pre_toc = format!(
+        "{}{}{}",
+        styled(
+            "TOC1",
+            &format!(
+                r#"{}<w:r><w:instrText xml:space="preserve"> TOC \f P \h \z \n </w:instrText></w:r>{}{}"#,
+                BEGIN,
+                SEPARATE,
+                entry("Preface", "")
+            )
+        ),
+        styled("TOC1", END),
+        "",
+    );
+    let post_toc = format!(
+        "{}{}",
+        styled(
+            "TOC1",
+            &format!(
+                r#"{}<w:r><w:instrText xml:space="preserve"> TOC \f C \h \z </w:instrText></w:r>{}{}"#,
+                BEGIN,
+                SEPARATE,
+                entry("The Harbour", "241")
+            )
+        ),
+        styled("TOC1", END),
+    );
+    let title = styled("QuireGeneratedToc", &run("Contents"));
+    let chapter = harbour_chapter();
+    let split = import(&format!("{title}{pre_toc}{post_toc}{chapter}"));
+    assert!(
+        !split
+            .structured_import_warnings
+            .iter()
+            .any(|w| matches!(w.detail, Some(WarningDetail::DocxFieldsOmitted { .. }))),
+        "Word-updated split TOC pair must not emit DocxFieldsOmitted: {:?}",
+        split.structured_import_warnings
+    );
+    assert!(!paragraphs(&split).iter().any(|p| p.contains("241")));
+
+    // A third TOC field after the split pair is treated as the writer's and still warns.
+    let extra = import(&format!("{title}{pre_toc}{post_toc}{post_toc}{chapter}"));
+    assert!(
+        extra
+            .structured_import_warnings
+            .iter()
+            .any(|w| matches!(w.detail, Some(WarningDetail::DocxFieldsOmitted { .. }))),
+        "third TOC after split pair must warn: {:?}",
+        extra.structured_import_warnings
+    );
+}
+
 fn paragraph_style(id: &str, name: &str) -> String {
     format!(
         r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="{id}"><w:name w:val="{name}"/></w:style>"#

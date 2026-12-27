@@ -74,14 +74,16 @@ export function createWordReviewSlice(
   function changeAcceptedWords(action: 'acceptWords' | 'removeAcceptedWords', words: string[], version: number) {
     const { projectGen, capabilities, structure } = get();
     if (!capabilities.can_edit_text || structure?.state_version !== version) return Promise.resolve(null);
-    const seq = ++acceptedSeq;
     return h.runAction(async (client): Promise<AcceptedWordsReport | null> => {
       const result = await h.writeBook(client, () => client[action](words, version));
       if (!current(client, projectGen)) return null;
       // The edit owns a history step and a shelf save even if a different review is now visible.
       if (result.state_version !== version) await internals.refreshStructureAndSettings();
       if (!current(client, projectGen) || get().structure?.state_version !== result.state_version) return null;
-      if (seq === acceptedSeq) set({ acceptedWords: result });
+      // Supersede any redundant `refreshAcceptedWords` spawned while `refreshStructureAndSettings`
+      // advanced `structure.state_version` ahead of `acceptedWords`.
+      ++acceptedSeq;
+      set({ acceptedWords: result });
       return result;
     });
   }

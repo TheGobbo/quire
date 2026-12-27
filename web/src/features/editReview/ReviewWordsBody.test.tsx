@@ -590,3 +590,28 @@ it('uses singular nouns in the Review Words summary when a single group or hit i
   expect(status.textContent).toBe('1 group · 1 hit');
   expect(status.getAttribute('title')).toBe('2 words scanned');
 });
+
+it('keeps Allowed count and Restore working via a filtered read even if the initial unfiltered read failed', async () => {
+  const { state, store, client } = await mount('The l0ve and etext.');
+  await click(group('mixed_digit'));
+  await click(byId('word-allow'));
+  await scan();
+  expect(state().acceptedWords?.total).toBe(1);
+  // Simulate an initially failed unfiltered read while filtered reads succeed.
+  const baseList = client.listAcceptedWords;
+  vi.spyOn(client, 'listAcceptedWords').mockImplementation(async (filter?: string) => {
+    if (!filter) throw new QuireError('Temporary failure', 'network_error');
+    return baseList(filter);
+  });
+  await act(async () => { store.setState({ acceptedWords: null }); });
+  await scan();
+  await click(byId('accepted-words'));
+  await fill('word-filter', 'l0ve');
+  await scan();
+  expect(byId('accepted-words').textContent).toBe('Allowed (1)');
+  expect(byId('word-allowed-list').textContent).toContain('l0ve');
+  await click(button('Restore'));
+  await scan();
+  expect(state().acceptedWords?.total).toBe(0);
+  expect(group('mixed_digit')).toBeTruthy();
+});

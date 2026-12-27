@@ -922,6 +922,10 @@ pub enum WarningDetail {
     )]
     DocxExportSvgCompatibility { count: usize },
     #[error(
+        "Word ties facing-page margins and odd/even headers to printed page numbers; starting at {first} or after reflowable unnumbered pages may flip facing sides in Word. Use PDF export for exact physical recto/verso parity."
+    )]
+    DocxExportPageNumberParity { first: u16 },
+    #[error(
         "omitted {count} illustration(s) marked hidden in image settings; enable include_hidden_images to include them"
     )]
     ExportHiddenImagesOmitted { count: usize },
@@ -2441,6 +2445,7 @@ mod tests {
             ("docx_drop_caps_flattened", General, false),
             ("docx_equations_flattened", General, false),
             ("docx_export_svg_compatibility", General, false),
+            ("docx_export_page_number_parity", General, false),
             ("docx_fields_flattened", General, false),
             ("docx_fields_omitted", DroppedContent, false),
             ("docx_floating_images_inlined", General, false),
@@ -2944,6 +2949,7 @@ mod tests {
             WarningDetail::DocxStrikethroughFlattened { count: 2 },
             WarningDetail::DocxMacrosIgnored,
             WarningDetail::DocxExportSvgCompatibility { count: 2 },
+            WarningDetail::DocxExportPageNumberParity { first: 240 },
             WarningDetail::ExportHiddenImagesOmitted { count: 3 },
             WarningDetail::ExportWebpTranscodedToPng { count: 1 },
             WarningDetail::ExportMarkdownContainersFlattened { count: 2 },

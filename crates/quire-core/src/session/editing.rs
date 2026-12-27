@@ -1868,9 +1868,10 @@ impl QuireSession {
             }
             // If deleting every introductory block of a container that has children turns it into
             // a pure empty container, it can no longer stand as a content leaf in `vol.node_ids`
-            // (where empty containers expand into all descendants). Reject before mutating if that
-            // would leave a volume with no remaining printed chapters.
-            let will_become_empty_container = {
+            // (where empty containers expand into all descendants). Check in O(|indices|) only on
+            // containers, rejecting before mutating if removal would empty a volume, and capture a
+            // surviving sibling anchor in the same volume so excluded chapters restore accurately.
+            let emptied_container_anchor: Option<Option<NodeId>> = {
                 let project = self.project()?;
                 let work = project
                     .work()
@@ -1878,36 +1879,46 @@ impl QuireSession {
                 let node = work
                     .find_node(node_id)
                     .ok_or(SessionError::NodeNotFound(node_id.0))?;
-                let remaining = (0..node.blocks.len())
-                    .filter(|i| !block_indices.contains(i))
-                    .count();
-                let becomes_empty = remaining == 0 && !node.children.is_empty();
-                if becomes_empty {
-                    let node_map = work.node_map();
-                    for vol in &project.volumes {
-                        if !vol.node_ids.contains(&node_id) {
-                            continue;
+                if node.children.is_empty() || node.blocks.is_empty() {
+                    None
+                } else {
+                    let mut unique = std::collections::HashSet::with_capacity(block_indices.len());
+                    let all_in_bounds = block_indices.iter().all(|&i| {
+                        unique.insert(i);
+                        i < node.blocks.len()
+                    });
+                    if all_in_bounds && unique.len() == node.blocks.len() {
+                        let node_map = work.node_map();
+                        let mut anchor = None;
+                        for vol in &project.volumes {
+                            if !vol.node_ids.contains(&node_id) {
+                                continue;
+                            }
+                            let other_ids: Vec<NodeId> = vol
+                                .node_ids
+                                .iter()
+                                .copied()
+                                .filter(|&id| id != node_id)
+                                .collect();
+                            let other_leaves =
+                                Work::expand_node_ids_with_map(&other_ids, &node_map)
+                                    .map_err(SessionError::InvalidInput)?;
+                            let Some(&fallback) = other_leaves.first() else {
+                                return Err(SessionError::Rejected {
+                                    reason: ErrorReason::WouldEmptyBook,
+                                    message: format!(
+                                        "cannot delete the last introductory block of container {} while it is the only printed item in book {}",
+                                        node_id.0, vol.id
+                                    ),
+                                });
+                            };
+                            anchor = Some(fallback);
                         }
-                        let other_ids: Vec<NodeId> = vol
-                            .node_ids
-                            .iter()
-                            .copied()
-                            .filter(|&id| id != node_id)
-                            .collect();
-                        let other_leaves = Work::expand_node_ids_with_map(&other_ids, &node_map)
-                            .map_err(SessionError::InvalidInput)?;
-                        if other_leaves.is_empty() {
-                            return Err(SessionError::Rejected {
-                                reason: ErrorReason::WouldEmptyBook,
-                                message: format!(
-                                    "cannot delete the last introductory block of container {} while it is the only printed item in book {}",
-                                    node_id.0, vol.id
-                                ),
-                            });
-                        }
+                        Some(anchor)
+                    } else {
+                        None
                     }
                 }
-                becomes_empty
             };
             pending = Some(self.begin_edit(self.capture_node_snapshot("delete_blocks", node_id))?);
             let project = self.project_mut()?;
@@ -1918,7 +1929,7 @@ impl QuireSession {
                 delete_blocks(work, node_id, block_indices).map_err(SessionError::InvalidInput)?;
             BlockRelocation::delete(node_id, block_indices)
                 .apply(&mut project.volumes, &mut project.image_overrides);
-            if will_become_empty_container {
+            if let Some(replacement_anchor) = emptied_container_anchor {
                 for vol in &mut project.volumes {
                     vol.node_ids.retain(|&id| id != node_id);
                     vol.layout.chapter_overrides.remove(&node_id);
@@ -1926,7 +1937,9 @@ impl QuireSession {
                         vol.layout.page_number_start = crate::model::PageNumberStart::FirstChapter;
                     }
                 }
+                self.project_mut()?.refresh_book_subtitles()?;
                 self.exclusions.remove(&node_id);
+                self.exclusions.redirect_anchor(node_id, replacement_anchor);
             }
             Ok(n)
         })();

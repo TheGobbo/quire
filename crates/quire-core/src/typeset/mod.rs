@@ -694,27 +694,55 @@ pub(crate) fn chapter_preview_book(
             layout.page_number_start,
             printed.iter().copied(),
         );
-        if let crate::typeset::markup::ResolvedPageNumberAnchor::AtNode(anchor_id) = anchor {
-            if node_id == anchor_id {
-                layout.page_number_start = crate::model::PageNumberStart::Chapter { node_id };
-            } else {
-                let precedes = printed
-                    .iter()
-                    .position(|&(id, _)| id == node_id)
-                    .zip(printed.iter().position(|&(id, _)| id == anchor_id))
-                    .map(|(n_idx, a_idx)| n_idx < a_idx)
-                    .unwrap_or_else(|| {
-                        let order = work.reading_order_nodes();
-                        order
-                            .iter()
-                            .position(|n| n.id == node_id)
-                            .zip(order.iter().position(|n| n.id == anchor_id))
-                            .is_some_and(|(n_idx, a_idx)| n_idx < a_idx)
-                    });
-                if precedes {
-                    layout.page_number_position = crate::model::PageNumberPosition::None;
+        match anchor {
+            crate::typeset::markup::ResolvedPageNumberAnchor::AtNode(anchor_id) => {
+                if node_id == anchor_id {
+                    layout.page_number_start = crate::model::PageNumberStart::Chapter { node_id };
                 } else {
-                    layout.page_number_start = crate::model::PageNumberStart::FirstPage;
+                    let precedes = printed
+                        .iter()
+                        .position(|&(id, _)| id == node_id)
+                        .zip(printed.iter().position(|&(id, _)| id == anchor_id))
+                        .map(|(n_idx, a_idx)| n_idx < a_idx)
+                        .unwrap_or_else(|| {
+                            let order = work.reading_order_nodes();
+                            order
+                                .iter()
+                                .position(|n| n.id == node_id)
+                                .zip(order.iter().position(|n| n.id == anchor_id))
+                                .is_some_and(|(n_idx, a_idx)| n_idx < a_idx)
+                        });
+                    if precedes {
+                        layout.page_number_position = crate::model::PageNumberPosition::None;
+                    } else {
+                        layout.page_number_start = crate::model::PageNumberStart::FirstPage;
+                        layout.page_number_first = 1;
+                    }
+                }
+            }
+            crate::typeset::markup::ResolvedPageNumberAnchor::FirstPage => {
+                // Only keep the book's custom `page_number_first` in a standalone chapter preview
+                // when this chapter literally opens physical page 1 of the book (no title page,
+                // Contents, front added pages, or leading divider before it). Later chapters use
+                // chapter-local numbering starting at 1 instead of repeating `page_number_first`.
+                let has_front_pages = book.layout.include_title_page
+                    || book.toc.enabled
+                    || book.layout.added_pages.iter().any(|p| {
+                        p.enabled
+                            && matches!(
+                                p.position,
+                                crate::model::AddedPagePosition::BeforeTitle
+                                    | crate::model::AddedPagePosition::AfterTitle
+                                    | crate::model::AddedPagePosition::BeforeContents
+                                    | crate::model::AddedPagePosition::AfterContents
+                            )
+                    });
+                let is_first_printed = printed.first().is_some_and(|&(id, _)| id == node_id);
+                let has_leading_divider = work
+                    .ancestor_containers_map()
+                    .get(&node_id)
+                    .is_some_and(|anc| !anc.is_empty());
+                if has_front_pages || !is_first_printed || has_leading_divider {
                     layout.page_number_first = 1;
                 }
             }
@@ -4014,5 +4042,30 @@ mod tests {
             PageNumberStart::FirstPage
         );
         assert_eq!(later_book.layout.page_number_first, 1);
+
+        // Under FirstPage + page_number_first = 241 with no front pages: only the very first
+        // printed chapter keeps 241; later chapters reset to chapter-local numbering (1).
+        let mut fp_project = project.clone();
+        fp_project.volumes[0].layout.page_number_start = PageNumberStart::FirstPage;
+        fp_project.volumes[0].layout.page_number_first = 241;
+        let fp_book = &fp_project.volumes[0];
+        assert_eq!(
+            chapter_preview_book(&work, fp_book, NodeId(1))
+                .layout
+                .page_number_first,
+            241
+        );
+        assert_eq!(
+            chapter_preview_book(&work, fp_book, NodeId(2))
+                .layout
+                .page_number_first,
+            1
+        );
+        assert_eq!(
+            chapter_preview_book(&work, fp_book, NodeId(3))
+                .layout
+                .page_number_first,
+            1
+        );
     }
 }

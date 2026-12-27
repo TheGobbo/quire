@@ -4755,6 +4755,56 @@ fn dictionaries_and_review_words_http_round_trip() {
         assert_eq!(listed["total"], expected);
     }
 
+    // 8b. POST /api/list-accepted-words handles filters larger than the 16 KiB header cap
+    //     (e.g. 2,000 CJK chars) identically to WASM, and duplicate JSON keys are rejected on
+    //     both /mcp and /api/* routes identically to WASM direct deserialization.
+    let long_cjk = "漢".repeat(2_000);
+    let long_body = serde_json::json!({ "filter": long_cjk }).to_string();
+    let long_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/list-accepted-words HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{long_body}",
+            long_body.len()
+        ),
+    );
+    assert!(long_resp.starts_with("HTTP/1.1 200 OK\r\n"), "{long_resp}");
+    let dup_rpc = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"set_typography","arguments":{"volume_id":1,"patch":{"page_number_start":{"mode":"first_chapter","mode":"first_page"}}}}}"#;
+    let dup_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{dup_rpc}",
+            dup_rpc.len()
+        ),
+    );
+    assert!(
+        dup_resp.contains("duplicate field"),
+        "duplicate JSON key must be rejected over HTTP MCP: {dup_resp}"
+    );
+    let mut stdio_srv = crate::mcp::McpServer::new();
+    let stdio_dup = stdio_srv
+        .handle_message(dup_rpc, None)
+        .expect("parse error response");
+    assert!(
+        stdio_dup["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("duplicate field"),
+        "duplicate JSON key must be rejected over stdio MCP: {stdio_dup}"
+    );
+    let dup_review = r#"{"filter":"a","filter":"b"}"#;
+    let dup_review_resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/review-words HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{dup_review}",
+            dup_review.len()
+        ),
+    );
+    assert!(
+        dup_review_resp.starts_with("HTTP/1.1 400 Bad Request\r\n")
+            && dup_review_resp.contains("duplicate field"),
+        "duplicate JSON key in flattened HTTP body must be rejected: {dup_review_resp}"
+    );
+
     // 9. DELETE /api/dictionaries rejects body with 413, removes en-test, and clears session cache.
     let del_with_body = send_raw_http(
         &state,

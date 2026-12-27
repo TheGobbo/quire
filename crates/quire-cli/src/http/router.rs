@@ -525,6 +525,7 @@ fn answer_request(
         ("POST", "/api/word-occurrences") => handle_word_occurrences(&mut ex, &body),
         ("POST", "/api/accept-words") => handle_accept_words(&mut ex, &body, true),
         ("POST", "/api/remove-accepted-words") => handle_accept_words(&mut ex, &body, false),
+        ("POST", "/api/list-accepted-words") => handle_list_accepted_words_post(&mut ex, &body),
         ("GET", "/api/accepted-words") => handle_list_accepted_words(&mut ex),
         // Earlier clients listed spellings with an empty JSON object.
         ("POST", "/api/accepted-words") if body.trim_ascii() == b"{}" => {
@@ -572,7 +573,9 @@ fn answer_request(
 
 /// Reads the whole body as one JSON value of `T`.
 fn parse_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Rejection> {
-    serde_json::from_slice(body).map_err(|e| Rejection::invalid_input(&e.to_string()))
+    let value = crate::mcp::parse_json_value_strict(body)
+        .map_err(|e| Rejection::invalid_input(&e.to_string()))?;
+    serde_json::from_value(value).map_err(|e| Rejection::invalid_input(&e.to_string()))
 }
 
 /// Reads the whole body as the arguments of a core command, checked against their MCP schema.
@@ -580,7 +583,7 @@ fn parse_command_args<A>(body: &[u8]) -> Result<A, Rejection>
 where
     A: serde::de::DeserializeOwned + schemars::JsonSchema + 'static,
 {
-    let value: serde_json::Value = serde_json::from_slice(body)
+    let value: serde_json::Value = crate::mcp::parse_json_value_strict(body)
         .map_err(|e| Rejection::from(&SessionError::InvalidInput(e.to_string())))?;
     parse_validated_json(&value).map_err(|structured| Rejection::structured(&structured))
 }
@@ -1197,13 +1200,23 @@ fn handle_accept_words(ex: &mut Exchange<'_>, body: &[u8], add: bool) -> Answer 
 }
 
 fn handle_list_accepted_words(ex: &mut Exchange<'_>) -> Answer {
-    let (sid, srv, _slot_guard) = ex.require_session_slot()?;
     let filter = ex.query_param("filter");
+    run_list_accepted_words(ex, quire_core::command::ListAcceptedWordsArgs { filter })
+}
+
+fn handle_list_accepted_words_post(ex: &mut Exchange<'_>, body: &[u8]) -> Answer {
+    let args: quire_core::command::ListAcceptedWordsArgs = parse_body(body)?;
+    run_list_accepted_words(ex, args)
+}
+
+fn run_list_accepted_words(
+    ex: &mut Exchange<'_>,
+    args: quire_core::command::ListAcceptedWordsArgs,
+) -> Answer {
+    let (sid, srv, _slot_guard) = ex.require_session_slot()?;
     let result = with_session(ex.state, sid, &srv, |server| {
         server
-            .execute(CoreCommand::ListAcceptedWords(
-                quire_core::command::ListAcceptedWordsArgs { filter },
-            ))
+            .execute(CoreCommand::ListAcceptedWords(args))
             .map(|out| to_payload("accepted words", &out))
     })?;
     let payload = result.map_err(|err| Rejection::from(&err))??;
@@ -1361,9 +1374,9 @@ fn handle_mcp_post(ex: &mut Exchange<'_>, body: BoundedBody, skip_file_output: b
     const EXPIRED_MSG: &str =
         "unknown or expired Mcp-Session-Id; call initialize to start a new session";
     let state = ex.state;
-    // Parse the JSON-RPC body exactly once and drop the raw byte buffer immediately before
-    // tool dispatch so large payloads do not double RSS.
-    let parsed_res = serde_json::from_slice::<serde_json::Value>(&body);
+    // Parse the JSON-RPC body exactly once (rejecting duplicate keys identically to WASM direct
+    // deserialization) and drop the raw byte buffer before tool dispatch.
+    let parsed_res = crate::mcp::parse_json_value_strict(&body);
     drop(body);
     let opts = ResponseOptions {
         session_id: ex.session_id,

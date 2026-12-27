@@ -1811,6 +1811,8 @@ struct BodyFrame {
     settings_xml: String,
     /// The `w:sectPr` of the last section, which ends the body.
     last_sect_pr_xml: String,
+    /// First page number when Word's page-number-based facing parity may diverge from print.
+    parity_warning: Option<u16>,
 }
 
 /// What a section of a book layout sets apart from its pages, as `w:sectPr` children.
@@ -2074,6 +2076,7 @@ fn export_docx_with_budget(
             styles: None,
             settings_xml: build_settings_xml(""),
             last_sect_pr_xml: page.sect_pr_xml(&SectionProps::default()),
+            parity_warning: None,
         }
     };
 
@@ -2173,6 +2176,11 @@ fn export_docx_with_budget(
             WarningDetail::DocxExportSvgCompatibility {
                 count: ctx.svg_compat_count,
             },
+        ));
+    }
+    if let Some(first) = frame.parity_warning {
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::DocxExportPageNumberParity { first },
         ));
     }
     structured_warnings.extend(ctx.omitted_images);

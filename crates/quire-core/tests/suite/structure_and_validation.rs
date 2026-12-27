@@ -9920,6 +9920,230 @@ fn page_number_start_node_lifecycle_reset_and_preset_scrubbing() {
         stage.structured_import_warnings
     );
 
+    // Collapsing a second volume whose chapter WAS matched must NOT emit a false
+    // PageNumberStartReset claiming the chapter was unmatched.
+    let mut col_sess = QuireSession::new();
+    col_sess
+        .import_source(&md, b"# Alpha\n\nFirst body.\n\n# Beta\n\nSecond body.")
+        .unwrap();
+    col_sess
+        .set_physical_splits(vec![
+            PhysicalSplitSpec {
+                title: "Book 1".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(1)],
+                include_toc: None,
+                toc: None,
+            },
+            PhysicalSplitSpec {
+                title: "Book 2".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(2)],
+                include_toc: None,
+                toc: None,
+            },
+        ])
+        .unwrap();
+    col_sess
+        .set_typography(
+            2,
+            TypographyPatch {
+                page_number_start: Some(PageNumberStart::Chapter { node_id: NodeId(2) }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let col_stage = col_sess
+        .stage_replace_manuscript(
+            &reg,
+            Some("col.md"),
+            b"# Beta\n\nSecond body.".to_vec(),
+            quire_core::session::ReplaceManuscriptStageOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        !col_stage
+            .structured_import_warnings
+            .iter()
+            .any(|w| matches!(
+                w.detail,
+                Some(quire_core::diagnostics::WarningDetail::PageNumberStartReset { .. })
+            )),
+        "collapsing a matched volume must not emit false PageNumberStartReset: {:?}",
+        col_stage.structured_import_warnings
+    );
+
+    // Deleting a Part introduction refreshes patterned subtitles (and rolls back if over 500 chars)
+    // and redirects exclusion restoration anchors so excluded chapters return to the right book.
+    let long_part_b = "B".repeat(180);
+    let sub_work = Work {
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                title: "Part A".into(),
+                kind: NodeKind::Part,
+                blocks: vec![Block::paragraph(vec![Inline::Text("Intro A.".into())])],
+                children: vec![LiteraryNode {
+                    id: NodeId(2),
+                    title: "Excluded A1".into(),
+                    kind: NodeKind::Chapter,
+                    blocks: vec![Block::paragraph(vec![Inline::Text("Child A1.".into())])],
+                    children: Vec::new(),
+                }],
+            },
+            LiteraryNode {
+                id: NodeId(3),
+                title: long_part_b.clone(),
+                kind: NodeKind::Part,
+                blocks: Vec::new(),
+                children: vec![LiteraryNode {
+                    id: NodeId(4),
+                    title: "Body B1".into(),
+                    kind: NodeKind::Chapter,
+                    blocks: vec![Block::paragraph(vec![Inline::Text("Child B1.".into())])],
+                    children: Vec::new(),
+                }],
+            },
+        ],
+        next_node_id: Some(5),
+        ..Default::default()
+    };
+    let mut sub_sess = common::make_session(sub_work, false).unwrap();
+    sub_sess
+        .set_nodes_excluded(vec![NodeId(2)], true, None)
+        .unwrap();
+    sub_sess
+        .execute(CoreCommand::SetPhysicalSplits(
+            quire_core::command::PhysicalSplitsCommand::Explicit {
+                splits: vec![PhysicalSplitSpec {
+                    title: "Book".into(),
+                    subtitle: None,
+                    author_line: None,
+                    node_ids: vec![NodeId(1), NodeId(4)],
+                    include_toc: None,
+                    toc: None,
+                }],
+                subtitle_pattern: Some("{volume} / {volume} / {volume}".into()),
+                dry_run: false,
+                expected_state_version: None,
+            },
+        ))
+        .unwrap();
+    // Deleting Part A's intro would expand the subtitle past 500 chars -> rejected & rolled back!
+    assert!(sub_sess.delete_blocks(NodeId(1), &[0]).is_err());
+    assert!(
+        sub_sess.project().unwrap().volumes[0]
+            .node_ids
+            .contains(&NodeId(1))
+    );
+    let archive_ok = sub_sess.export_project_archive().unwrap();
+    let mut reloaded = QuireSession::new();
+    reloaded.load_project_archive(&archive_ok).unwrap();
+
+    // With a valid `{volume}` subtitle pattern, deleting Part A's intro refreshes subtitle to B
+    // and keeps the archive reopenable.
+    sub_sess
+        .execute(CoreCommand::SetPhysicalSplits(
+            quire_core::command::PhysicalSplitsCommand::Explicit {
+                splits: vec![PhysicalSplitSpec {
+                    title: "Book".into(),
+                    subtitle: None,
+                    author_line: None,
+                    node_ids: vec![NodeId(1), NodeId(4)],
+                    include_toc: None,
+                    toc: None,
+                }],
+                subtitle_pattern: Some("{volume}".into()),
+                dry_run: false,
+                expected_state_version: None,
+            },
+        ))
+        .unwrap();
+    sub_sess.delete_blocks(NodeId(1), &[0]).unwrap();
+    assert_eq!(
+        sub_sess.project().unwrap().volumes[0].subtitle.as_deref(),
+        Some(long_part_b.as_str())
+    );
+    let archive_refreshed = sub_sess.export_project_archive().unwrap();
+    let mut reloaded2 = QuireSession::new();
+    reloaded2.load_project_archive(&archive_refreshed).unwrap();
+
+    // Exclusion anchor redirection: [A] / [B, P, C], exclude B (anchored to P), delete P's intro,
+    // then restore B -> B must return to Book 2 ([A] / [B, C]), not Book 1!
+    let anchor_work = Work {
+        tree: vec![
+            LiteraryNode {
+                id: NodeId(1),
+                title: "A".into(),
+                kind: NodeKind::Chapter,
+                blocks: vec![Block::paragraph(vec![Inline::Text("A.".into())])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(2),
+                title: "B".into(),
+                kind: NodeKind::Chapter,
+                blocks: vec![Block::paragraph(vec![Inline::Text("B.".into())])],
+                children: Vec::new(),
+            },
+            LiteraryNode {
+                id: NodeId(3),
+                title: "P".into(),
+                kind: NodeKind::Part,
+                blocks: vec![Block::paragraph(vec![Inline::Text("Intro P.".into())])],
+                children: vec![LiteraryNode {
+                    id: NodeId(4),
+                    title: "C".into(),
+                    kind: NodeKind::Chapter,
+                    blocks: vec![Block::paragraph(vec![Inline::Text("C.".into())])],
+                    children: Vec::new(),
+                }],
+            },
+        ],
+        next_node_id: Some(5),
+        ..Default::default()
+    };
+    let mut anchor_sess = common::make_session(anchor_work, false).unwrap();
+    anchor_sess
+        .set_physical_splits(vec![
+            PhysicalSplitSpec {
+                title: "Vol 1".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(1)],
+                include_toc: None,
+                toc: None,
+            },
+            PhysicalSplitSpec {
+                title: "Vol 2".into(),
+                subtitle: None,
+                author_line: None,
+                node_ids: vec![NodeId(2), NodeId(3), NodeId(4)],
+                include_toc: None,
+                toc: None,
+            },
+        ])
+        .unwrap();
+    anchor_sess
+        .set_nodes_excluded(vec![NodeId(2)], true, None)
+        .unwrap();
+    anchor_sess.delete_blocks(NodeId(3), &[0]).unwrap();
+    anchor_sess
+        .set_nodes_excluded(vec![NodeId(2)], false, None)
+        .unwrap();
+    assert_eq!(
+        anchor_sess.project().unwrap().volumes[0].node_ids,
+        vec![NodeId(1)],
+        "Book 1 must stay [A]"
+    );
+    assert_eq!(
+        anchor_sess.project().unwrap().volumes[1].node_ids,
+        vec![NodeId(2), NodeId(4)],
+        "restored B must return to Book 2 alongside C"
+    );
+
     // Reset settings restores all four page-numbering fields to defaults.
     sess.reset_settings(
         1,

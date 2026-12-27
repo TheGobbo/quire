@@ -2250,6 +2250,7 @@
   "warn.splitContainerExceeded": "{container} (~{pages} Seiten) überschreitet das Ziel von {target} Seiten und wurde auf {books} Bücher aufgeteilt.",
   "warn.splitVolumeOvershoot": "Buch {id} (~{pages} Seiten) überschreitet das Ziel von {target} Seiten um mehr als 35 %.",
   "warn.pageNumberStartReset": "Buch {volume}: Das Startkapitel der Seitennummerierung „{chapter}“ wurde im neuen Manuskript nicht gefunden; die Nummerierung beginnt nun beim ersten Kapitel.",
+  "warn.docxExportPageNumberParity": "Word bindet gespiegelte Ränder und gerade/ungerade Kopfzeilen an die gedruckte Seitenzahl; ein Start bei {first} oder nach unnummerierten Seiten kann gegenüberliegende Seiten in Word vertauschen. Nutze den PDF-Export für exakte physische Vorder- und Rückseiten.",
   "warn.splitCompileLimitExceeded": "Buch {id} (~{pages} Seiten, {words} Wörter) überschreitet das aktive Kompilierungslimit ({maxPages} Seiten / {maxWords} Wörter).",
   "warn.nudgeSamePageSkipped.one": "Kapitelstarts auf derselben Seite ließen {after} kurzes Kapitelende übrig (zuvor {before}); Abweichungen wurden übersprungen, um spätere Kapitel nicht umzubrechen.",
   "warn.nudgeSamePageSkipped.other": "Kapitelstarts auf derselben Seite ließen {after} kurze Kapitelenden übrig (zuvor {before}); Abweichungen wurden übersprungen, um spätere Kapitel nicht umzubrechen.",

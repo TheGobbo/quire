@@ -406,12 +406,18 @@ impl<'a> DocxBuildCtx<'a> {
                 page_num_start,
                 is_num_start_unit,
             );
-            let starts_even_on_recto = page_num_start.is_some_and(|n| n.is_multiple_of(2))
-                && (unit_idx == 0 || section.start == SectionStart::Recto);
+            let starts_even = page_num_start.is_some_and(|n| n.is_multiple_of(2));
+            if starts_even && section.start == SectionStart::Recto {
+                // Never emit `<w:type w:val="oddPage"/>` alongside an even `<w:pgNumType w:start/>`,
+                // which conflicts in Word's page-parity engine.
+                section.start = SectionStart::NextPage;
+            }
             if parity_inverted {
                 section.invert_page_parity = true;
                 section.recto_break_is_even = true;
-            } else if starts_even_on_recto {
+            } else if starts_even && unit_idx == 0 {
+                // Physical page 1 is always recto. Starting it on an even folio inverts Word's
+                // odd/even header and mirror-margin parity for this section and subsequent ones.
                 section.invert_page_parity = true;
                 section.recto_break_is_even = false;
                 parity_inverted = true;
@@ -444,12 +450,18 @@ impl<'a> DocxBuildCtx<'a> {
         if edition.contents.is_some() {
             settings.push_str("<w:updateFields w:val=\"true\"/>\n");
         }
+        let parity_warning = (layout.page_number_position != PageNumberPosition::None
+            && (first_folio.is_multiple_of(2)
+                || (matches!(anchor, ResolvedPageNumberAnchor::AtNode(_))
+                    && layout.chapter_start != ChapterStart::Recto)))
+            .then_some(first_folio);
         Ok(BodyFrame {
             manuscript_media,
             margin_parts,
             styles: Some(BookStyles::new(layout, &edition)),
             settings_xml: build_settings_xml(&settings),
             last_sect_pr_xml,
+            parity_warning,
         })
     }
 

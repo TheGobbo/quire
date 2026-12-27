@@ -2250,6 +2250,7 @@
   "warn.splitContainerExceeded": "{container} (~{pages} pages) dépasse l’objectif de {target} pages et a été réparti en {books} livres.",
   "warn.splitVolumeOvershoot": "Le livre {id} (~{pages} pages) dépasse l’objectif de {target} pages de plus de 35 %.",
   "warn.pageNumberStartReset": "Livre {volume}\u00a0: le chapitre de départ de la numérotation «\u00a0{chapter}\u00a0» n’a pas été retrouvé dans le nouveau manuscrit\u00a0; la numérotation commence désormais au premier chapitre.",
+  "warn.docxExportPageNumberParity": "Word lie les marges en vis-à-vis et les en-têtes pairs/impairs au folio imprimé\u00a0; commencer à {first} ou après des pages non numérotées peut inverser les pages en vis-à-vis dans Word. Exportez en PDF pour une parité physique recto/verso exacte.",
   "warn.splitCompileLimitExceeded": "Le livre {id} (~{pages} pages, {words} mots) dépasse la limite active de compilation ({maxPages} pages / {maxWords} mots).",
   "warn.nudgeSamePageSkipped.one": "Les chapitres sur la même page ont conservé {after} fin courte (auparavant {before}) ; les ajustements ont été ignorés pour ne pas décaler les chapitres suivants.",
   "warn.nudgeSamePageSkipped.other": "Les chapitres sur la même page ont conservé {after} fins courtes (auparavant {before}) ; les ajustements ont été ignorés pour ne pas décaler les chapitres suivants.",

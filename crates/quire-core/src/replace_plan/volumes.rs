@@ -76,17 +76,19 @@ fn migrate_volume_bindings(
         && (drop_all || !node_map.matched_leaves.contains(&node_id))
     {
         vol.layout.page_number_start = crate::model::PageNumberStart::FirstChapter;
-        let chapter_title = old_resolved
-            .get(&node_id)
-            .cloned()
-            .unwrap_or_else(|| format!("Chapter {}", node_id.0));
-        migration_warnings.push(
-            WarningDetail::PageNumberStartReset {
-                volume_id: vol.id,
-                chapter_title,
-            }
-            .into(),
-        );
+        if !drop_all {
+            let chapter_title = old_resolved
+                .get(&node_id)
+                .cloned()
+                .unwrap_or_else(|| format!("Chapter {}", node_id.0));
+            migration_warnings.push(
+                WarningDetail::PageNumberStartReset {
+                    volume_id: vol.id,
+                    chapter_title,
+                }
+                .into(),
+            );
+        }
     }
 }
 

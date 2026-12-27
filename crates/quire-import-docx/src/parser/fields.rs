@@ -74,6 +74,8 @@ struct ActiveField {
     result: Option<FieldKind>,
     /// The number of the paragraph that the field begins in.
     began_in: usize,
+    /// Unique monotonic ID of this field within the current `OpenFields` instance.
+    field_id: usize,
     /// The number of the last paragraph with a part of the field itself, not only of one inside it.
     seen_in: usize,
     /// What can still come, while this field is the innermost one, of those of Quire's that are closed.
@@ -164,6 +166,36 @@ fn may_name_contents(instr: &str) -> bool {
         && CONTENTS_FIELD
             .get(..start.len())
             .is_some_and(|letters| letters.eq_ignore_ascii_case(start))
+}
+
+/// Whether `instr` is the first half (`TOC \f P ... \n`) of Quire's split Contents, which pairs
+/// with one immediately following `TOC \f C` field under the same `QuireGeneratedToc` heading.
+fn is_pre_anchor_split_toc(instr: &str) -> bool {
+    let mut tokens = instr.split_ascii_whitespace();
+    let Some(first) = tokens.next() else {
+        return false;
+    };
+    if !first.eq_ignore_ascii_case(CONTENTS_FIELD) {
+        return false;
+    }
+    let mut has_table_p = false;
+    let mut has_omit_pages = false;
+    let mut prev_was_f = false;
+    for tok in tokens {
+        if prev_was_f {
+            if tok.trim_matches('"') == "P" {
+                has_table_p = true;
+            }
+            prev_was_f = false;
+            continue;
+        }
+        if tok.eq_ignore_ascii_case("\\f") {
+            prev_was_f = true;
+        } else if tok.eq_ignore_ascii_case("\\n") {
+            has_omit_pages = true;
+        }
+    }
+    has_table_p && has_omit_pages
 }
 
 pub(super) fn classify_field_instr(instr: &str) -> FieldKind {
@@ -312,9 +344,21 @@ impl HeldMarkup {
 /// It has lost its end, and closes without one, where the line or the manuscript has something of the
 /// writer's, or a part that the field of the writer's around it still lacks. What a generated
 /// paragraph has of it after that is no part of the writer's field either.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum SplitTocState {
+    #[default]
+    None,
+    /// Immediately under a `QuireGeneratedToc` heading, ready to recognize a split `TOC \f P \n`.
+    Ready,
+    /// The first half (`TOC \f P \n`) with this `field_id` settled; one companion `TOC` may follow.
+    First(usize),
+}
+
 #[derive(Default)]
 pub(crate) struct OpenFields {
     open: Vec<ActiveField>,
+    /// Monotonic counter assigning a unique `field_id` to each `ActiveField`.
+    next_field_id: usize,
     /// The text stands in a field around it that hides it.
     is_hidden: bool,
     paragraph: ParagraphKind,
@@ -329,6 +373,9 @@ pub(crate) struct OpenFields {
     title: Option<usize>,
     /// That title came last, with nothing of the book after it. The field of the list comes next.
     follows_title: bool,
+    /// Tracks Quire's two-field split Contents (`TOC \f P \n` followed by one `TOC \f C`) so Word's
+    /// rewrite to `TOC1` strips both fields cleanly without accepting any third writer `TOC`.
+    split_toc: SplitTocState,
     /// A field of Quire's starts in the paragraph or runs into it.
     holds_generated_field: bool,
     /// The paragraph, one of the manuscript, has something of the writer's, whether or not the book
@@ -540,11 +587,14 @@ impl OpenFields {
             self.meet_writers_field(stats);
             Owner::Writer
         };
+        let field_id = self.next_field_id;
+        self.next_field_id += 1;
         self.open.push(ActiveField {
             owner,
             instr: String::new(),
             result: None,
             began_in: self.number,
+            field_id,
             seen_in: self.number,
             retired_generated: Retired::default(),
             around: self.around(),
@@ -738,7 +788,24 @@ impl OpenFields {
         }
         self.holds_generated_field = true;
         if is_list {
-            self.follows_title = false;
+            let field_id = top.field_id;
+            let is_split_first = is_pre_anchor_split_toc(&top.instr);
+            let instr_complete = top.result.is_some();
+            match self.split_toc {
+                SplitTocState::Ready if is_split_first => {
+                    self.split_toc = SplitTocState::First(field_id);
+                    self.follows_title = true;
+                }
+                SplitTocState::First(id) if id == field_id => {
+                    self.follows_title = true;
+                }
+                _ => {
+                    self.follows_title = false;
+                    if instr_complete || !matches!(self.split_toc, SplitTocState::Ready) {
+                        self.split_toc = SplitTocState::None;
+                    }
+                }
+            }
         }
         self.give_to_quire(is_list);
         Owner::Quire
@@ -816,8 +883,10 @@ impl OpenFields {
         }
         if ends_section || is_of_the_book {
             self.follows_title = false;
+            self.split_toc = SplitTocState::None;
         } else if is_contents_title {
             self.follows_title = true;
+            self.split_toc = SplitTocState::Ready;
         }
         is_generated
     }
@@ -835,6 +904,7 @@ impl OpenFields {
     pub(crate) fn enter_cell(&mut self, stats: &mut DocxStats) -> Self {
         self.stop_list();
         self.follows_title = false;
+        self.split_toc = SplitTocState::None;
         self.held.count(stats);
         let cell = Self {
             is_hidden: self.hides(),
@@ -878,6 +948,7 @@ impl OpenFields {
     fn leave_generated(&mut self, stats: &mut DocxStats) {
         self.close_generated(|_| true);
         self.follows_title = false;
+        self.split_toc = SplitTocState::None;
         self.held.count(stats);
     }
 

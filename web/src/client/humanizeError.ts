@@ -1153,6 +1153,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.docxMacrosIgnored');
     case 'docx_export_svg_compatibility':
       return tp('warn.docxExportSvgCompatibility', detail.count, { count: fi(detail.count) });
+    case 'docx_export_page_number_parity':
+      return t('warn.docxExportPageNumberParity', { first: fi(detail.first) });
     case 'export_hidden_images_omitted':
       return tp('warn.exportHiddenImagesOmitted', detail.count, { count: fi(detail.count) });
     case 'export_image_omitted':

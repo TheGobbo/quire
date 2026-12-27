@@ -287,7 +287,8 @@ test('a custom dictionary survives reload, accepted words travel with the book, 
     await expect(unknown('wrod')).toBeVisible();
     await expect(spelling).toBeHidden();
     await id('accepted-words').click();
-    await page.getByRole('button', { name: 'Restore', exact: true }).click();
+    await expect(id('word-allowed-list').getByRole('listitem')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Restore “Quireling”', exact: true }).click();
     await expect(spelling).toBeVisible();
     const typo = unknown('wrod');
     await typo.click();

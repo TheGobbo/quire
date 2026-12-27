@@ -67,8 +67,15 @@ impl BodySections {
     ) -> Result<(), SessionError> {
         let mut start = SectionStart::NextPage;
         let mut plate_page_num_start = None;
-        let mut plate_invert_parity = false;
-        let mut plate_recto_even = false;
+        let mut plate_invert_parity = self
+            .open
+            .as_ref()
+            .is_some_and(|(s, _)| s.invert_page_parity)
+            || self
+                .after_plate
+                .as_ref()
+                .is_some_and(|s| s.invert_page_parity);
+        let mut plate_recto_even = plate_invert_parity;
         if self.after_plate.is_none()
             && let Some((text, from)) = &self.open
         {

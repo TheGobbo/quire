@@ -35,7 +35,7 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   const prevAllowedTotal = useRef<number | null>(null);
   const filterSeq = useRef(0);
   const [filteredReport, setFilteredReport] = useState<{
-    gen: number; version: number; query: string; words: string[]; error: boolean;
+    gen: number; version: number; query: string; words: string[]; total: number; error: boolean;
   } | null>(null);
   useEffect(() => {
     prevAllowedTotal.current = null;
@@ -47,13 +47,6 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
     }).catch(() => { if (current) setFailedRead(true); });
     return () => { current = false; };
   }, [acceptedWords, refreshAccepted, version, projectGen, pass]);
-  useEffect(() => {
-    if (!acceptedWords) return;
-    if (listView === 'allowed' && prevAllowedTotal.current !== null && prevAllowedTotal.current > 0 && acceptedWords.total === 0) {
-      setListView('flagged');
-    }
-    prevAllowedTotal.current = acceptedWords.total;
-  }, [acceptedWords, listView]);
 
   const trimmedFilter = wordFilter.trim();
   // Delegate non-empty Allowed filtering to core (`listAcceptedWords(filter)`) so both lists
@@ -67,11 +60,24 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
     void client.listAcceptedWords(trimmedFilter).then((res) => {
       if (!active || seq !== filterSeq.current) return;
       const now = store.getState();
-      if (now.projectGen !== projectGen || now.structure?.state_version !== res.state_version) return;
-      setFilteredReport({ gen: projectGen, version: res.state_version, query: trimmedFilter, words: res.words, error: false });
+      if (now.projectGen !== projectGen) return;
+      const known = now.structure?.state_version;
+      if (known !== undefined && res.state_version > known) {
+        void now.reconcileWordReviewVersion(res.state_version);
+        return;
+      }
+      if (known !== res.state_version) return;
+      setFilteredReport({
+        gen: projectGen,
+        version: res.state_version,
+        query: trimmedFilter,
+        words: res.words,
+        total: res.total,
+        error: false,
+      });
     }).catch(() => {
       if (active && seq === filterSeq.current) {
-        setFilteredReport({ gen: projectGen, version, query: trimmedFilter, words: [], error: true });
+        setFilteredReport({ gen: projectGen, version, query: trimmedFilter, words: [], total: 0, error: true });
       }
     });
     return () => { active = false; };
@@ -81,6 +87,14 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
     && filteredReport.version === version
     && filteredReport.query === trimmedFilter
     ? filteredReport : null;
+  const confirmedAllowedTotal = acceptedWords?.total ?? (matchingFilter && !matchingFilter.error ? matchingFilter.total : null);
+  useEffect(() => {
+    if (confirmedAllowedTotal === null) return;
+    if (listView === 'allowed' && prevAllowedTotal.current !== null && prevAllowedTotal.current > 0 && confirmedAllowedTotal === 0) {
+      setListView('flagged');
+    }
+    prevAllowedTotal.current = confirmedAllowedTotal;
+  }, [confirmedAllowedTotal, listView]);
   const filterReady = !trimmedFilter || (matchingFilter !== null && !matchingFilter.error);
   const failedFilter = matchingFilter?.error === true;
   const filteredAllowed = !trimmedFilter
@@ -110,20 +124,23 @@ export default function ReviewWordsBody({ tool, slots }: ProofingReviewBodyProps
   }
 
   const restoreAllowed = async (word: string) => {
-    if (!acceptedWords) return;
-    await write(() => store.getState().removeAcceptedWords([word], acceptedWords.state_version));
+    const targetVersion = acceptedWords?.state_version ?? (matchingFilter && !matchingFilter.error ? matchingFilter.version : undefined);
+    if (targetVersion === undefined) return;
+    await write(() => store.getState().removeAcceptedWords([word], targetVersion));
   };
 
   const key = group && wordGroupKey(group);
   const [custom, setCustom] = useState<{ key: string; value: string }>();
   const empty = !scan ? t('edit.tip.pickChapterFirst') : invalid ? t('words.scanError')
     : report && !report.has_more ? t('words.empty') : <QPendingSpinner pending variant="inline" label={t('common.loading')} />;
-  const allowedCount = acceptedWords?.total ?? 0;
-  const allowedEmpty = !acceptedWords
-    ? failedRead ? t('words.scanError') : <QPendingSpinner pending variant="inline" label={t('common.loading')} />
-    : trimmedFilter && !filterReady
+  const allowedCount = acceptedWords?.total ?? (matchingFilter && !matchingFilter.error ? matchingFilter.total : 0);
+  const allowedEmpty = trimmedFilter
+    ? !filterReady
       ? failedFilter ? t('words.scanError') : <QPendingSpinner pending variant="inline" label={t('common.loading')} />
-      : allowedCount > 0 && trimmedFilter ? t('words.allowedNoMatch') : t('words.allowedEmpty');
+      : allowedCount > 0 ? t('words.allowedNoMatch') : t('words.allowedEmpty')
+    : !acceptedWords
+      ? failedRead ? t('words.scanError') : <QPendingSpinner pending variant="inline" label={t('common.loading')} />
+      : t('words.allowedEmpty');
   return (
     <ProofingReviewFrame
       slots={slots}
