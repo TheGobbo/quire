@@ -274,3 +274,11 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   book, `woodcut_images` drop caps, `custom_signatures`, and `custom_fonts`.
 - **Calibration sheet 1/4 and 3/4 fold rulers.** Consider optional quarter-fold rulers on the calibration
   sheet for Octavo and Sextodecimo scale checks.
+- **Browser font recovery.** Check that a stale pre-dispatch retry preserves prior font failure
+  evidence, including during archive loads. Read-only requests and dry runs should leave that
+  evidence alone. Show the localized stale-preview error if retries run out.
+- **Preview captions and estimates.** Check image overrides and paired captions at nested and
+  top-level preview cutoffs. Count each caption once, keep it whole and compare the Studio and
+  MCP estimates. Isolate slice selection from rendering and cache decisions in `typeset/mod.rs`
+  while preserving the exact-proof and interactive-preview tests.
+- **EPUB inline visibility.** Reuse the core visibility check in `xhtml/lower.rs` where equivalent.
