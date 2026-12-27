@@ -392,6 +392,7 @@ export function renderSignatureFolding({
   const firstSigSheets = Math.max(1, sheetsPerSig[0] ?? imp.sheets_per_signature);
   const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || firstSigSheets;
   const diagram: SignatureDiagram3DProps = {
+    pageDirection: imp.page_direction,
     sigCount: numSigs,
     sheetsPerSig: imp.sheets_per_signature,
     sheetsPerSigList: [...sheetsPerSig],

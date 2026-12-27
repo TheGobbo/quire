@@ -5,6 +5,17 @@ one to six short bullets like the ones below. Keep each bullet within 100 charac
 Markdown. The tag and GitHub release use only these bullets. Put longer notes under `### Details`
 or another subsection.
 
+## Unreleased
+
+### Highlights
+
+- **Spine preview** shows the first signature on the correct side for each binding.
+
+### Details
+
+- In Signatures and Impose & Sewing Options, the first signature appears on the right
+  for left-bound books and on the left for right-bound books. Printed PDFs are unchanged.
+
 ## 2026.12.27
 
 ### Highlights

@@ -1,15 +1,15 @@
 // @vitest-environment happy-dom
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { SewingLayout } from '@/client/types';
 import { I18nProvider } from '@/i18n';
-import { SignatureDiagram3D } from './SignatureDiagram3D';
+import { SignatureDiagram3D, type SignatureDiagram3DProps } from './SignatureDiagram3D';
 
-function diagram(sigCount: number, sewingLayout?: SewingLayout | null) {
+function diagram(sigCount: number, props: Partial<SignatureDiagram3DProps> = {}) {
   const host = document.createElement('div');
   host.innerHTML = renderToStaticMarkup(
     <I18nProvider initialLocale="en">
       <SignatureDiagram3D
+        pageDirection="ltr"
         sigCount={sigCount}
         sheetsPerSig={4}
         totalSheets={sigCount * 4}
@@ -18,12 +18,42 @@ function diagram(sigCount: number, sewingLayout?: SewingLayout | null) {
         spineFoldLayers={1}
         gatheringMode="uniform"
         collationMarks={false}
-        sewingLayout={sewingLayout}
+        {...props}
       />
     </I18nProvider>,
   );
   return host.querySelector('svg')!;
 }
+
+describe('upright spine viewed from outside the book', () => {
+  it.each([3, 7, 9, 30])('keeps the covers, gap and sheet counts together for %i signatures', (count) => {
+    const sheets = [...Array<number>(count - 1).fill(4), 3];
+    for (const pageDirection of ['ltr', 'rtl'] as const) {
+      const svg = diagram(count, {
+        pageDirection,
+        gatheringMode: 'balanced',
+        sheetsPerSigList: sheets,
+        totalSheets: count * 4 - 1,
+      });
+      const spine = svg.querySelector('[data-rib-bifolia]')!;
+      const labels = [...spine.querySelectorAll('text')]
+        .sort((a, b) => Number(a.getAttribute('x')) - Number(b.getAttribute('x')))
+        .map((t) => t.textContent);
+      const sizes = spine.getAttribute('data-rib-bifolia')!.split(',').map(Number);
+      // Read from the front cover towards the back, regardless of the camera's left and right.
+      if (pageDirection === 'ltr') {
+        labels.reverse();
+        sizes.reverse();
+      }
+      const order = labels.filter((label) => label !== '···').map((label) => Number(label!.slice(1)));
+      expect(order[0]).toBe(1);
+      expect(order.at(-1)).toBe(count);
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      expect(sizes).toEqual(order.map((n) => sheets[n - 1]));
+      expect(labels.indexOf('···')).toBe(order.length < count ? labels.length - 2 : -1);
+    }
+  });
+});
 
 const y = (el: Element) => Number(el.getAttribute('cy'));
 const kettle = (svg: Element, end: 'head' | 'tail') =>
@@ -33,8 +63,8 @@ const innerHoles = (svg: Element) =>
 
 describe('3D signature sewing', () => {
   it.each([1, 3])('projects the printed inset and tape onto %i gathering(s)', (sigs) => {
-    const wide = diagram(sigs, { spine_height_mm: 100, station_centres_mm: [10, 50, 90], tape_width_mm: 0 });
-    const tight = diagram(sigs, { spine_height_mm: 100, station_centres_mm: [40, 50, 60], tape_width_mm: 12 });
+    const wide = diagram(sigs, { sewingLayout: { spine_height_mm: 100, station_centres_mm: [10, 50, 90], tape_width_mm: 0 } });
+    const tight = diagram(sigs, { sewingLayout: { spine_height_mm: 100, station_centres_mm: [40, 50, 60], tape_width_mm: 12 } });
     // Measure the scale from the same camera at two different end insets.
     const scale = (kettle(wide, 'tail') - kettle(wide, 'head')) / 80;
     expect(scale).toBeGreaterThan(0);
@@ -57,8 +87,8 @@ describe('3D signature sewing', () => {
 
   it('keeps tiny tapes centred and in order even when a wider pair would cross its neighbour', () => {
     const layout = { spine_height_mm: 130, station_centres_mm: [60, 62, 64, 66, 68, 70] };
-    const centres = innerHoles(diagram(1, { ...layout, tape_width_mm: 0 }));
-    const pairs = innerHoles(diagram(1, { ...layout, tape_width_mm: 1 }));
+    const centres = innerHoles(diagram(1, { sewingLayout: { ...layout, tape_width_mm: 0 } }));
+    const pairs = innerHoles(diagram(1, { sewingLayout: { ...layout, tape_width_mm: 1 } }));
     expect(pairs).toHaveLength(8);
     centres.forEach((centre, i) => {
       const [above, below] = pairs.slice(i * 2, i * 2 + 2);
@@ -69,7 +99,7 @@ describe('3D signature sewing', () => {
   });
 
   it.each([null, undefined])('omits stitches and their hit targets when the layout is %s', (layout) => {
-    const svg = diagram(3, layout);
+    const svg = diagram(3, { sewingLayout: layout });
     expect(svg.hasAttribute('data-sewing-margin')).toBe(false);
     expect(svg.hasAttribute('data-sewing-tape')).toBe(false);
     expect(svg.querySelector('[data-link="sewing"]')).toBeNull();

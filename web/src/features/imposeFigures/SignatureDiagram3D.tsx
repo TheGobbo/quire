@@ -1,11 +1,12 @@
 import { type ReactNode, type RefObject, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { ImpositionFormat, SewingLayout } from '@/client/types';
+import type { ImpositionFormat, PageDirection, SewingLayout } from '@/client/types';
 import { type I18nContextValue, useI18n } from '@/i18n';
 import type { GatheringMode } from './imposeFigureModel';
 import type { ImposePreviewLink } from './imposePreviewStage';
 import styles from './ImposeFigures.module.css';
 
 export interface SignatureDiagram3DProps {
+  pageDirection: PageDirection;
   /** Total signatures in the volume. */
   sigCount: number;
   /** Default sheets per signature (e.g. 4). */
@@ -706,6 +707,7 @@ interface BookblockSpec {
   pageH: number;
   /** Width available along the spine. */
   maxSpine: number;
+  pageDirection: PageDirection;
   sigCount: number;
   sheetsOf: (index: number) => number;
   /** Nested bifolia one folded sheet makes: 1 folio, 2 quarto, 4 octavo. */
@@ -744,6 +746,8 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
   const shown = broken
     ? [...Array.from({ length: MAX_RIBS - 2 }, (_, i) => i), sigCount - 1]
     : Array.from({ length: sigCount }, (_, i) => i);
+  // Facing the upright spine of a left-bound book, the front cover is on our right.
+  if (spec.pageDirection === 'ltr') shown.reverse();
   const gap = broken ? 11 : 0;
 
   // Thickness follows the true bifolium count, so a short final signature is visibly thinner and
@@ -760,7 +764,8 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
   let cursor = 0;
   shown.forEach((index, i) => {
     const half = widths[i] / 2;
-    const lastBeforeBreak = broken && i === shown.length - 2;
+    const next = shown[i + 1];
+    const lastBeforeBreak = next !== undefined && Math.abs(next - index) > 1;
     ribs.push({
       index,
       from: cursor,
@@ -769,7 +774,7 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
       half,
       bulge: Math.min(half * 0.9, 6.5),
       nested: clamp(Math.round(bifoliaOf(index)), 1, MAX_NESTED),
-      endsRun: lastBeforeBreak || i === shown.length - 1,
+      endsRun: lastBeforeBreak || next === undefined,
     });
     cursor += widths[i] + (lastBeforeBreak ? gap : 0);
   });
@@ -980,7 +985,7 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
       );
     }
     // Enlarged labels on only the first and last rib leave the dots no room.
-    if (broken && (labelEvery || lift <= 1) && i === ribs.length - 2) {
+    if (rib.endsRun && i < ribs.length - 1 && (labelEvery || lift <= 1)) {
       const dots = project(to + gap / 2, -bulge, 0);
       labels.push(
         <text key="ellipsis" x={dots[0]} y={dots[1] + 2.3 + 7.2 * lift} fill={BENCH_INK_3}>
@@ -1355,6 +1360,7 @@ export function SignatureDiagram3D(
         pageW,
         pageH,
         maxSpine: 114,
+        pageDirection: props.pageDirection,
         sigCount: sigs,
         sheetsOf,
         bifoliaPerSheet,
