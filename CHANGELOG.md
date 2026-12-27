@@ -14,7 +14,8 @@ notes.
 - **Proofing.** Find & Replace, Smart Typography, Review Words and Split Chapters share the
   same scope controls and inline Rules panel. Find and Replace stay visible as you review
   matches. Smart Typography shows the words around each punctuation change. Press Escape
-  to close the panel and keep your place in the text.
+  to close the panel and keep your place in the text. When a replacement leaves a blank
+  line at the start or end of a code block, the preview now shows the same trimming as Apply.
 - **Review Words.** Check for scanning errors (`l0ve`, `para- graph`), ebook markers and
   unfamiliar spellings from Manuscript or Print Check. Type a correction or choose a
   suggestion to preview it. Replace one occurrence, or check the scope and count before

@@ -1029,14 +1029,14 @@ impl RunPlan<'_> {
             Text,
         }
         let scope = &self.scopes[0];
-        let shown = |place: Place, ch: char| {
-            if scope.is_break(place) {
-                Shown::Break
-            } else if scope.is_plain(place) && ch.is_whitespace() {
+        // A break has its own place, so each remaining stretch belongs to just one line.
+        let shown = |place: Place, text: &str| match place {
+            _ if scope.is_break(place) => Shown::Break,
+            Place::Leaf(leaf) if scope.leaf(leaf).inline.is_blank_on_line(Some(text)) => {
                 Shown::Blank
-            } else {
-                Shown::Text
             }
+            Place::List(_) if text.trim().is_empty() => Shown::Blank,
+            _ => Shown::Text,
         };
         let mut units: Vec<(Origin, Shown)> = Vec::new();
         let source = |chars: Range<usize>, units: &mut Vec<_>| {
@@ -1049,11 +1049,8 @@ impl RunPlan<'_> {
                     units.push((Origin::Emptied, Shown::Blank));
                     continue;
                 }
-                let text = scope.text_of(chars.clone()).chars();
-                units.extend(
-                    (chars.zip(text))
-                        .map(|(i, ch)| (Origin::Source(i), shown(Place::Leaf(leaf), ch))),
-                );
+                let kind = shown(Place::Leaf(leaf), scope.text_of(chars.clone()));
+                units.extend(chars.map(|i| (Origin::Source(i), kind)));
             }
         };
         let mut at = 0;
@@ -1064,8 +1061,8 @@ impl RunPlan<'_> {
             source(at..change.chars.start, &mut units);
             units.push((Origin::Change(index), Shown::Blank));
             for piece in change.result.iter().flatten() {
-                let chars = piece.text.chars();
-                units.extend(chars.map(|ch| (Origin::Result(index), shown(piece.place, ch))));
+                let kind = shown(piece.place, &piece.text);
+                units.extend(piece.text.chars().map(|_| (Origin::Result(index), kind)));
             }
             at = change.chars.end;
         }

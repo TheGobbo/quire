@@ -206,13 +206,24 @@ pub fn trim_blank_edge_lines(mut lines: Vec<Vec<Inline>>) -> Vec<Vec<Inline>> {
 
 /// Whether a line holds only whitespace text, possibly styled.
 fn is_blank_line(line: &[Inline]) -> bool {
-    line.iter().all(|inline| match inline {
-        Inline::Text(s) | Inline::Superscript(s) | Inline::Subscript(s) => s.trim().is_empty(),
-        Inline::Ruby { base, annotation } => base.trim().is_empty() && annotation.trim().is_empty(),
-        Inline::Emphasis(children) | Inline::Strong(children) => is_blank_line(children),
-        Inline::LineBreak => true,
-        Inline::Footnote(_) => false,
-    })
+    line.iter().all(|inline| inline.is_blank_on_line(None))
+}
+
+impl Inline {
+    /// An edit can keep just part of a leaf or replace its text. Its ruby reading stays with it.
+    pub(crate) fn is_blank_on_line(&self, edited_text: Option<&str>) -> bool {
+        match self {
+            Self::Text(s) | Self::Superscript(s) | Self::Subscript(s) => {
+                edited_text.unwrap_or(s).trim().is_empty()
+            }
+            Self::Ruby { base, annotation } => {
+                edited_text.unwrap_or(base).trim().is_empty() && annotation.trim().is_empty()
+            }
+            Self::Emphasis(children) | Self::Strong(children) => is_blank_line(children),
+            Self::LineBreak => true,
+            Self::Footnote(_) => false,
+        }
+    }
 }
 
 /// Whether a line-structured block (`Preformatted` / verse) contains at least one non-blank line

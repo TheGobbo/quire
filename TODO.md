@@ -5,12 +5,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## Before release
 
-- **Replacement preview and Apply disagree on blank styled lines.** In a preformatted block,
-  replace `<sub>a a</sub>` with a tab using `.+`. Proofing keeps the styled tab and Apply drops it.
-  Since `5d18b134`, `model/lines.rs` and `edit/run_plan.rs` disagree on blank edges. Reproduce with
-  `pattern_replace` seed `0x504ac21fec796ccf`, `listing_replace` seed `0x89e5381374bbab3e` and
-  `inlineRunsResult.test.ts`. Preserve the preview and Apply equality tests.
-
 ## Release checks
 
 - **Print the proof.** Calibration sheet, a Folio, and an Octavo on real printers.

@@ -634,6 +634,31 @@ fn a_changed_listing_is_shown_with_the_lines_it_is_stored_in() {
     );
 }
 
+#[test]
+fn a_styled_line_blanked_by_an_edit_is_trimmed_as_on_import() {
+    for leaf in [
+        "<sup>ink</sup>",
+        "<b><i><sub>ink</sub></i></b>",
+        "<ruby>ink<rt> </rt></ruby>",
+        "<ruby>ink<rt>reading</rt></ruby>",
+        "<sup> </sup>ink<sub> </sub>",
+    ] {
+        for prefix in ["", "head<br/>"] {
+            for suffix in ["", "<br/>tail"] {
+                let source = format!("{prefix}{leaf}{suffix}");
+                for blank in [" ", "\t", "\r\n", "\u{2003}"] {
+                    let (_, after) = replaced(&listing(&source), "ink", blank, &literal());
+                    assert_eq!(
+                        after,
+                        listing(&source.replace("ink", blank)),
+                        "{source}, {blank:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The space a tab fills depends on the text before it. A change left out can then make a change of
 /// a match that stayed as it was, and the dry run without it shows what the edit without it writes.
 #[test]
