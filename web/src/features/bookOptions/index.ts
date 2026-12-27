@@ -5,10 +5,12 @@ export {
   type BookOptionsFormValues,
   type BookPreviewLink,
   type BookPreviewTab,
+  collectVolumeChapters,
   cutText,
   hasBookContainers,
   highestTocLevel,
   viewForBookLink,
+  type VolumeChapterChoice,
 } from './bookOptionsModel';
 export {
   buildBookScaleSpecs,

@@ -233,8 +233,9 @@ export function computeBookPreviewNotes(
   const isHeadWide = (side: 'verso' | 'recto'): boolean => {
     if (!layout.running_headers) return false;
     const sizeMm = layout.running_head_size_pt * PT_MM;
+    const folioSizeMm = layout.page_number_size_pt * PT_MM;
     // Mirrors `quire-fit-head`: fits down to 85% before clipping at the text-block edge.
-    const room = trueBlockW - (layout.page_number_position === 'top_outer' ? 4 * sizeMm : 0);
+    const room = trueBlockW - (layout.page_number_position === 'top_outer' ? 4 * folioSizeMm : 0);
     const text = applyTextCase(runningHeadText(layout, texts, side), layout.running_head_case);
     const width = measure(text, sizeMm, {
       italic: layout.running_head_italic,
@@ -371,7 +372,13 @@ function buildSpreadGeometry(
       : body ? scale.u(DIAGRAM_LABEL_PX) : edge,
     PAGE_H * 0.26,
   );
-  const bottom = fit(layout.margin_bottom_mm * s, line, PAGE_H * 0.26);
+  const bottom = fit(
+    layout.margin_bottom_mm * s,
+    layout.page_number_position === 'none'
+      ? body ? scale.u(DIAGRAM_LABEL_PX) : edge
+      : line,
+    PAGE_H * 0.26,
+  );
   const inner = fit(layout.margin_inner_mm * s, edge, PW * 0.28);
   const outer = fit(layout.margin_outer_mm * s, edge, PW * 0.28);
   const BW = Math.max(24, PW - inner - outer);
@@ -459,6 +466,38 @@ function headPx(layout: LayoutSpec, bounds: ContractBounds['layout']): number {
   return Math.round(lerp(11, 14, p)) + (layout.running_head_case === 'small_caps' ? 1 : 0);
 }
 
+function folioPx(layout: LayoutSpec, bounds: ContractBounds['layout']): number {
+  const p = boundProgress(layout.page_number_size_pt, bounds.page_number_size_pt);
+  return Math.round(lerp(11, 14, p));
+}
+
+/**
+ * Sample printed folio numbers for the schematic Chapter and Body Spread previews so changing
+ * Start numbering at (`first_page` vs `first_chapter`/`chapter`) or First number visibly updates
+ * the figure.
+ */
+function previewFolioNumbers(layout: LayoutSpec): {
+  readonly opener: number;
+  readonly nextVerso: number;
+  readonly nextOpener: number;
+  readonly inlineOpener: number;
+  readonly inlineNext: number;
+  readonly bodyVerso: number;
+  readonly bodyRecto: number;
+} {
+  const first = Math.max(1, Math.round(layout.page_number_first || 1));
+  const blindFront = layout.page_number_start.mode === 'first_page' ? 4 : 0;
+  return {
+    opener: first + blindFront,
+    nextVerso: first + blindFront + 7,
+    nextOpener: first + blindFront + 8,
+    inlineOpener: first + blindFront + 7,
+    inlineNext: first + blindFront + 8,
+    bodyVerso: first + blindFront + 19,
+    bodyRecto: first + blindFront + 20,
+  };
+}
+
 function renderRunningHead(
   key: string,
   layout: LayoutSpec,
@@ -502,17 +541,21 @@ function renderRunningHead(
 
 /**
  * Renders a page number folio. On a chapter opening page, `top_outer` drops to `bottom_center`.
+ * Returns `null` when page numbers are disabled (`none`).
  * // mirrors crates/quire-core/src/typeset/markup/mod.rs (build_footer_snippet)
  */
 function renderFolio(
   key: string,
   layout: LayoutSpec,
+  bounds: ContractBounds['layout'],
   g: SpreadGeometry,
   side: 'verso' | 'recto',
   x: number,
   num: number,
   opener: boolean,
+  testId?: string,
 ): ReactNode {
+  if (layout.page_number_position === 'none') return null;
   const pos =
     opener && layout.page_number_position === 'top_outer'
       ? 'bottom_center'
@@ -520,6 +563,7 @@ function renderFolio(
   const top = pos === 'top_outer';
   const outer = pos !== 'bottom_center';
   const align = outer ? outerEdge(g, side) : 'center';
+  const px = folioPx(layout, bounds);
   return (
     <DiagramWord
       key={key}
@@ -529,7 +573,11 @@ function renderFolio(
       w={g.BW}
       h={g.headH}
       align={align}
+      fsPx={px}
+      lhPx={Math.round(px * 1.3)}
       quiet
+      testId={testId}
+      dataAttrs={{ 'data-size-pt': String(layout.page_number_size_pt) }}
     />
   );
 }
@@ -545,6 +593,7 @@ function renderFolioPart(
   linked: boolean,
   onClick: (() => void) | undefined,
 ): ReactNode {
+  if (layout.page_number_position === 'none') return null;
   const pos =
     opener && layout.page_number_position === 'top_outer'
       ? 'bottom_center'
@@ -693,7 +742,7 @@ function renderInlineChapter(
           rtl={rtl}
         />
       )}
-      {renderFolio('recto-folio', layout, g, 'recto', x, 13, false)}
+      {renderFolio('recto-folio', layout, bounds, g, 'recto', x, previewFolioNumbers(layout).inlineNext, false, 'book-preview-folio-recto')}
     </>
   );
 }
@@ -865,7 +914,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
           paras={[5, 3]}
           rtl={rtlText}
         />,
-        renderFolio('verso-folio', layout, g, 'verso', g.versoX, 12, false),
+        renderFolio('verso-folio', layout, bounds, g, 'verso', g.versoX, previewFolioNumbers(layout).nextVerso, false, 'book-preview-folio-verso'),
       );
     }
   }
@@ -1308,7 +1357,25 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
     );
   }
 
-  elements.push(renderFolio('opener-folio', layout, g, openerSide, openerX, same ? 12 : 1, true));
+  const chapterFolios = previewFolioNumbers(layout);
+  const openerFolioNum = same
+    ? chapterFolios.inlineOpener
+    : layout.chapter_start === 'next_page'
+      ? chapterFolios.nextOpener
+      : chapterFolios.opener;
+  elements.push(
+    renderFolio(
+      'opener-folio',
+      layout,
+      bounds,
+      g,
+      openerSide,
+      openerX,
+      openerFolioNum,
+      true,
+      'book-preview-folio-opener',
+    ),
+  );
   parts.push(
     renderFolioPart(
       'part-opener-folio',
@@ -1581,8 +1648,8 @@ function renderBodyDiagram({
         noIndentFirst
         rtl={rtlText}
       />
-      {renderFolio('body-verso-folio', layout, g, 'verso', VX, 24, false)}
-      {renderFolio('body-recto-folio', layout, g, 'recto', RX, 25, false)}
+      {renderFolio('body-verso-folio', layout, bounds, g, 'verso', VX, previewFolioNumbers(layout).bodyVerso, false, 'book-preview-folio-verso')}
+      {renderFolio('body-recto-folio', layout, bounds, g, 'recto', RX, previewFolioNumbers(layout).bodyRecto, false, 'book-preview-folio-recto')}
 
       {pagePaperParts && renderPagePaperParts(ctx, scale, g, unitMm, locale)}
       {layout.running_headers && (
@@ -1628,6 +1695,7 @@ function renderTocRows(
   w: number,
   maxY: number,
   rtlText: boolean,
+  hidePageNumbers: boolean,
 ): ReactNode {
   const compact = toc.style === 'compact';
   const pitch = Math.max(compact ? 7 : 9.5, scale.u(compact ? 7 : 9));
@@ -1649,20 +1717,22 @@ function renderTocRows(
     nodes.push(
       <DiagramBar key={`t-${i}`} l={textX} t={yy} w={tw} h={barH} tone={lvl ? 'rule' : 'ink'} />,
     );
-    if (toc.style === 'classic') {
-      const dotW = Math.max(4, w - ind - tw - 14);
-      const dotX = rtlText ? x + 11 : x + ind + tw + 3;
-      nodes.push(<DiagramRule key={`d-${i}`} l={dotX} t={yy + 2.4} w={dotW} tone="dots" />);
+    if (!hidePageNumbers) {
+      if (toc.style === 'classic') {
+        const dotW = Math.max(4, w - ind - tw - 14);
+        const dotX = rtlText ? x + 11 : x + ind + tw + 3;
+        nodes.push(<DiagramRule key={`d-${i}`} l={dotX} t={yy + 2.4} w={dotW} tone="dots" />);
+      }
+      const pageW = compact ? 6 : 8;
+      const pageX = compact
+        ? rtlText
+          ? textX - 4 - pageW
+          : textX + tw + 4
+        : rtlText
+          ? x
+          : x + w - pageW;
+      nodes.push(<DiagramBar key={`p-${i}`} l={pageX} t={yy} w={pageW} h={barH} tone="shade" />);
     }
-    const pageW = compact ? 6 : 8;
-    const pageX = compact
-      ? rtlText
-        ? textX - 4 - pageW
-        : textX + tw + 4
-      : rtlText
-        ? x
-        : x + w - pageW;
-    nodes.push(<DiagramBar key={`p-${i}`} l={pageX} t={yy} w={pageW} h={barH} tone="shade" />);
   });
   return <>{nodes}</>;
 }
@@ -1808,7 +1878,7 @@ function renderPagesDiagram({ ctx, texts, PW, t }: PagesDiagramArgs): ReactNode 
                   inked={headingsInked}
                   testId="book-preview-toc-heading"
                 />
-                {renderTocRows(toc, scale, bx, y0 + g.top + scale.u(19) + 8, BW, y0 + g.BOTTOM - 6, rtlText)}
+                {renderTocRows(toc, scale, bx, y0 + g.top + scale.u(19) + 8, BW, y0 + g.BOTTOM - 6, rtlText, layout.page_number_position === 'none')}
               </>
             );
           } else if (card.id === 'textFlow') {

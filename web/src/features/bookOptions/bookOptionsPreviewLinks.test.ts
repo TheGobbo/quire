@@ -73,6 +73,10 @@ const STATES: ReadonlyArray<[string, Partial<BookOptionsFormValues>]> = [
     running_headers: false,
     page_number_position: 'top_outer',
   }],
+  ['page numbers none with running headers', {
+    running_headers: true,
+    page_number_position: 'none',
+  }],
   ['contents and end page, right to left', {
     toc: { ...base().toc, enabled: true },
     include_end_page: true,

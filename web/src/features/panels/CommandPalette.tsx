@@ -187,7 +187,7 @@ export function paletteCommands({
       label: t('palette.cmd.pageNumbers.label'),
       hint: t('palette.cmd.pageNumbers.hint'),
       beacon: t('palette.cmd.pageNumbers.beacon'),
-      keywords: 'page numbers folio footer pagination corner',
+      keywords: 'page numbers folio footer pagination corner none off hide disable',
     }),
     inBookOptions('switch-headers', {
       id: 'headers',
@@ -302,6 +302,24 @@ export function paletteCommands({
       needs: 'book',
       run: () => openPagePaper(),
     },
+    inBookOptions('select-page-number-start', {
+      id: 'page-number-start',
+      label: t('bookOpt.pageNumberStart'),
+      hint: t('bookOpt.pageNumberStartHint'),
+      keywords: 'start page numbering first chapter prologue anchor blind folio front matter',
+    }),
+    inBookOptions('input-page-number-first', {
+      id: 'page-number-first',
+      label: t('bookOpt.pageNumberFirst'),
+      hint: t('palette.cmd.pageNumberFirst.hint'),
+      keywords: 'first page number starting folio volume continuation numbering',
+    }),
+    inBookOptions('input-page-number-size', {
+      id: 'page-number-size',
+      label: `${t('typeset.pageNumberPosition')} · ${t('bookOpt.size')}`,
+      hint: t('palette.cmd.pageNumberSize.hint'),
+      keywords: 'page number folio font size pt',
+    }),
     inDesign('select-font-family', {
       id: 'font',
       label: t('typeset.fontFamily'),

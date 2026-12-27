@@ -1,6 +1,8 @@
 import type {
   AccentTargets,
   LayoutSpec,
+  NodeId,
+  NodeKind,
   NodeSummary,
   TocConfig,
   TocPreviewEntry,
@@ -228,6 +230,37 @@ export function countCustomBookPages(
     ...Object.values(layout.divider_page_assets ?? {}),
   ].filter(Boolean).length;
   return artworkCount + (layout.added_pages?.length ?? 0);
+}
+
+/** One printable node in the active volume offered by the Specific chapter numbering picker. */
+export interface VolumeChapterChoice {
+  readonly id: NodeId;
+  readonly kind: NodeKind;
+  readonly label: string;
+}
+
+/**
+ * Printable content nodes in the active volume, in reading order, matching core validation
+ * (blocks > 0 or leaf without children; excludes blockless divider containers).
+ */
+export function collectVolumeChapters(
+  tree: readonly NodeSummary[],
+  activeVolumeNodeIds: readonly NodeId[] | undefined,
+): VolumeChapterChoice[] {
+  const allowed = activeVolumeNodeIds ? new Set(activeVolumeNodeIds) : null;
+  const out: VolumeChapterChoice[] = [];
+  const walk = (nodes: readonly NodeSummary[]) => {
+    for (const node of nodes) {
+      const printable = node.block_count > 0 || node.children.length === 0;
+      if (printable && (!allowed || allowed.has(node.id))) {
+        const label = (node.title.trim() || node.display_title?.trim() || `#${node.id}`).trim();
+        out.push({ id: node.id, kind: node.kind, label });
+      }
+      if (node.children.length > 0) walk(node.children);
+    }
+  };
+  walk(tree);
+  return out;
 }
 
 /** Truncates a string to at most `maxChars` characters, appending an ellipsis when trimmed. */

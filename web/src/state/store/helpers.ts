@@ -881,6 +881,9 @@ export function applyOptimisticTypography(
   }
   if (patch.running_headers !== undefined) nextLayout.running_headers = patch.running_headers;
   if (patch.page_number_position !== undefined) nextLayout.page_number_position = patch.page_number_position;
+  if (patch.page_number_size_pt !== undefined) nextLayout.page_number_size_pt = patch.page_number_size_pt;
+  if (patch.page_number_start !== undefined) nextLayout.page_number_start = patch.page_number_start;
+  if (patch.page_number_first !== undefined) nextLayout.page_number_first = patch.page_number_first;
   if (patch.include_toc !== undefined) nextToc.enabled = patch.include_toc;
   if (patch.toc) {
     if (patch.toc.enabled !== undefined) nextToc.enabled = patch.toc.enabled;

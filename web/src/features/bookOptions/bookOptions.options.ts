@@ -32,6 +32,7 @@ import {
   hasInlineChapterGap,
   headingStackHasGap,
   usesDefaultTocTitle,
+  type VolumeChapterChoice,
 } from './bookOptionsModel';
 import {
   chapterLabelText,
@@ -46,6 +47,7 @@ export type TranslatePlural = ReturnType<typeof useI18n>['tp'];
 
 /** The page number choices and their labels, also named by the tutorial. */
 export const PAGE_NUMBER_POSITIONS = [
+  { value: 'none', label: 'typeset.pageNumberNone' },
   { value: 'bottom_center', label: 'typeset.pageNumberBottomCenter' },
   { value: 'bottom_outer', label: 'typeset.pageNumberBottomOuter' },
   { value: 'top_outer', label: 'typeset.pageNumberTopOuter' },
@@ -83,6 +85,9 @@ export const BOOK_OPTIONS_RESET_FIELDS: Readonly<Record<string, SettingResetFiel
       'running_head_tracking_em',
       'running_head_italic',
       'page_number_position',
+      'page_number_size_pt',
+      'page_number_start',
+      'page_number_first',
     ],
   },
   openings: {
@@ -273,6 +278,7 @@ export interface BookOptionsBuilderContext {
   language: BookLanguage | null;
   locale: string;
   bookHasGroups: boolean;
+  volumeChapters?: readonly VolumeChapterChoice[];
   maxTocLevel: number;
   customPageCount: number;
   labelTextField: TextCommitField;
@@ -317,6 +323,7 @@ export function buildBookOptionsSections(
     language,
     locale,
     bookHasGroups,
+    volumeChapters = [],
     maxTocLevel,
     customPageCount,
     labelTextField,
@@ -755,6 +762,110 @@ export function buildBookOptionsSections(
           partTarget: true,
           testId: 'select-page-number-position',
           options: PAGE_NUMBER_POSITIONS.map(({ value, label }) => ({ value, label: t(label) })),
+          subLabel: t('bookOpt.groupPageNumbers'),
+          subTestId: 'book-opt-group-page-numbers',
+          subOff: (v) =>
+            v.page_number_position === 'none'
+              ? {
+                  text: t('bookOpt.pageNumbersOffReason'),
+                  tip: t('bookOpt.pageNumbersOffReasonTip'),
+                  testId: 'book-opt-reason-page-numbers',
+                }
+              : false,
+          sub: [
+            {
+              id: 'page_number_start',
+              label: t('bookOpt.pageNumberStart'),
+              title: t('bookOpt.pageNumberStartHint'),
+              control: 'select',
+              part: 'pageNumbers',
+              testId: 'select-page-number-start',
+              get: (v) => v.page_number_start.mode,
+              set: (next, v) => {
+                if (next === 'first_page') return { page_number_start: { mode: 'first_page' } };
+                if (next === 'first_chapter') return { page_number_start: { mode: 'first_chapter' } };
+                const defaultChapter =
+                  volumeChapters.find((c) => c.kind === 'chapter') ?? volumeChapters[0];
+                const nodeId =
+                  v.page_number_start.mode === 'chapter'
+                    ? v.page_number_start.node_id
+                    : defaultChapter?.id;
+                return nodeId !== undefined
+                  ? { page_number_start: { mode: 'chapter', node_id: nodeId } }
+                  : {};
+              },
+              options: (v) => [
+                { value: 'first_page', label: t('bookOpt.pageNumberStartFirstPage') },
+                { value: 'first_chapter', label: t('bookOpt.pageNumberStartFirstChapter') },
+                ...(volumeChapters.length > 0 || v.page_number_start.mode === 'chapter'
+                  ? [{ value: 'chapter', label: t('bookOpt.pageNumberStartChapter') }]
+                  : []),
+              ],
+            },
+            {
+              id: 'page_number_start.node_id',
+              label: t('bookOpt.pageNumberChapter'),
+              title: t('bookOpt.pageNumberChapterHint'),
+              control: 'select',
+              part: 'pageNumbers',
+              testId: 'select-page-number-chapter',
+              show: (v) => v.page_number_start.mode === 'chapter',
+              get: (v) =>
+                v.page_number_start.mode === 'chapter' ? String(v.page_number_start.node_id) : '',
+              set: (next) => {
+                const nodeId = Number(next);
+                return Number.isInteger(nodeId) && nodeId > 0
+                  ? { page_number_start: { mode: 'chapter', node_id: nodeId } }
+                  : {};
+              },
+              options: (v) => {
+                const choices = volumeChapters.map((c) => ({ value: String(c.id), label: c.label }));
+                const start = v.page_number_start;
+                if (start.mode === 'chapter' && !volumeChapters.some((c) => c.id === start.node_id)) {
+                  return [
+                    {
+                      value: String(start.node_id),
+                      label: t('bookOpt.pageNumberChapterMissing'),
+                    },
+                    ...choices,
+                  ];
+                }
+                return choices;
+              },
+              notePlacement: 'below',
+              note: () => ({
+                text: t('bookOpt.notInPreview'),
+                tip: t('bookOpt.pageNumberChapterNoPreviewTip'),
+                testId: 'book-opt-reason-page-number-chapter',
+              }),
+            },
+            {
+              id: 'page_number_first',
+              label: t('bookOpt.pageNumberFirst'),
+              title: t('bookOpt.pageNumberFirstHint', {
+                min: bounds.page_number_first.min,
+                max: bounds.page_number_first.max,
+              }),
+              control: 'number',
+              step: 1,
+              integer: true,
+              part: 'pageNumbers',
+              testId: 'input-page-number-first',
+            },
+            {
+              id: 'page_number_size_pt',
+              label: t('bookOpt.size'),
+              title: t('bookOpt.pageNumberSizeHint', {
+                min: bounds.page_number_size_pt.min,
+                max: bounds.page_number_size_pt.max,
+              }),
+              control: 'number',
+              step: 0.5,
+              unit: t('unit.pt'),
+              part: 'pageNumbers',
+              testId: 'input-page-number-size',
+            },
+          ],
         },
       ],
     },

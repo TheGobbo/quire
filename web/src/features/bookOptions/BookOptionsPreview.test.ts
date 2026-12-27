@@ -498,4 +498,63 @@ describe('BookOptionsPreview schematic diagram', () => {
     // The chapter card links nowhere: its text direction is Page & Paper's.
     expect(links).toEqual(['endPage', 'toc', 'titlePage']);
   });
+
+  it('hides folios and TOC page bars when page_number_position is none, and reflects start, first number, and size', () => {
+    const render = (view: BookPreviewTab, over: Partial<BookOptionsFormValues>) =>
+      renderHtml(
+        renderBookOptionsPreview({
+          ctx: {
+            view,
+            sectionId: 'heads',
+            values: { ...baseValues(), ...over },
+            box: { w: 520, h: 380 },
+            phone: false,
+            activePart: null,
+            isLinked: () => false,
+            onPartClick: () => {},
+            partClick: () => () => {},
+            linkPartProps: (part) => ({ 'data-part': part, 'data-link': part, onClick: () => {} }),
+          },
+          bounds,
+          effectiveChapterBreakSpaceMm: 12,
+          defaultChapterLabel: { before: 'Chapter ', after: '' },
+          defaultTocTitle: 'Contents',
+          titlePageLines: null,
+          tocPreview: [],
+          headingArtUrl: null,
+          headingAspect: null,
+          sceneArtUrl: null,
+          sceneAspect: null,
+          t: fakeT,
+          locale: 'en',
+        }).figure,
+      );
+
+    // None removes folios and folio hotspots from Chapter & Body views, while keeping running headers.
+    const bodyNone = render('body', { page_number_position: 'none', running_headers: true });
+    expect(bodyNone).not.toContain('data-testid="book-preview-folio-');
+    expect(bodyNone).not.toContain('data-part="pageNumbers"');
+    expect(bodyNone).toContain('data-testid="book-preview-running-header-left"');
+
+    // First page vs First chapter shifts sample opener folio from 5 -> 1; First number = 241 shifts to 241.
+    const chFirstPage = render('chapter', { page_number_start: { mode: 'first_page' }, page_number_first: 1 });
+    expect(chFirstPage).toContain('data-testid="book-preview-folio-opener"');
+    expect(chFirstPage).toMatch(/data-testid="book-preview-folio-opener"[^>]*><span>5<\/span>/);
+
+    const chFirstChapter = render('chapter', { page_number_start: { mode: 'first_chapter' }, page_number_first: 1 });
+    expect(chFirstChapter).toMatch(/data-testid="book-preview-folio-opener"[^>]*><span>1<\/span>/);
+
+    const chVol2 = render('chapter', {
+      page_number_start: { mode: 'first_chapter' },
+      page_number_first: 241,
+      page_number_size_pt: 11.5,
+    });
+    expect(chVol2).toMatch(/data-testid="book-preview-folio-opener"[^>]*data-size-pt="11\.5"[^>]*><span>241<\/span>/);
+
+    // Body spread folios reflect page_number_size_pt independently from running_head_size_pt.
+    const bodySmall = render('body', { page_number_position: 'top_outer', page_number_size_pt: 6.5, running_head_size_pt: 12 });
+    const bodyLarge = render('body', { page_number_position: 'top_outer', page_number_size_pt: 12, running_head_size_pt: 6.5 });
+    expect(bodySmall).toContain('data-size-pt="6.5"');
+    expect(bodyLarge).toContain('data-size-pt="12"');
+  });
 });

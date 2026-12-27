@@ -7,6 +7,7 @@ import {
   ACCENT_INK_PRESETS,
   accentPresetFor,
   BOOK_PREVIEW_LINKS,
+  collectVolumeChapters,
   countCustomBookPages,
   customInkInput,
   headingStackHasGap,
@@ -179,5 +180,42 @@ describe('preview link routing', () => {
     expect(findOwnerForSelector(sections, values, '[data-testid="chip-accent-running-head"]')?.section.id).toBe('accent');
     expect(findOwnerForSelector(sections, values, '[data-testid="select-page-number-position"]')?.section.id).toBe('heads');
     expect(findOwnerForSelector(sections, values, '[data-testid="select-code-font"]')?.section.id).toBe('pre');
+  });
+
+  it('collectVolumeChapters excludes blockless dividers and filters to the active volume', () => {
+    const tree = [
+      {
+        id: 1,
+        kind: 'part' as const,
+        title: 'Part I',
+        word_count: 0,
+        block_count: 0,
+        can_merge_with_previous: false,
+        children: [
+          { id: 2, kind: 'front_matter' as const, title: 'Preface', word_count: 50, block_count: 2, can_merge_with_previous: false, children: [] },
+          { id: 3, kind: 'chapter' as const, title: '', display_title: 'Chapter 1', word_count: 100, block_count: 4, can_merge_with_previous: true, children: [] },
+        ],
+      },
+      {
+        id: 4,
+        kind: 'part' as const,
+        title: 'Part II',
+        word_count: 20,
+        block_count: 1,
+        can_merge_with_previous: false,
+        children: [
+          { id: 5, kind: 'chapter' as const, title: 'Chapter 2', word_count: 100, block_count: 4, can_merge_with_previous: false, children: [] },
+        ],
+      },
+    ];
+    expect(collectVolumeChapters(tree, [2, 3])).toEqual([
+      { id: 2, kind: 'front_matter', label: 'Preface' },
+      { id: 3, kind: 'chapter', label: 'Chapter 1' },
+    ]);
+    // Container with own intro blocks (id 4) is printable when assigned to the active volume.
+    expect(collectVolumeChapters(tree, [4, 5])).toEqual([
+      { id: 4, kind: 'part', label: 'Part II' },
+      { id: 5, kind: 'chapter', label: 'Chapter 2' },
+    ]);
   });
 });

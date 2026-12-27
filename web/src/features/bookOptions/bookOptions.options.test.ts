@@ -54,6 +54,11 @@ function makeBookSections(
     language,
     locale: 'en',
     bookHasGroups,
+    volumeChapters: [
+      { id: 1, kind: 'front_matter', label: 'Preface' },
+      { id: 2, kind: 'chapter', label: 'Chapter 1' },
+      { id: 3, kind: 'chapter', label: 'Chapter 2' },
+    ],
     maxTocLevel: 2,
     customPageCount: 1,
     labelTextField: noopText,
@@ -170,6 +175,9 @@ describe('Book Options definition contract', () => {
       if (field.id.startsWith('drop_cap.')) {
         return dropCapKeys.has(field.id.slice(9)) ? null : `unknown drop_cap key ${field.id}`;
       }
+      if (field.id === 'page_number_start.node_id') {
+        return null;
+      }
       return layoutKeys.has(field.id) ? null : `unknown LayoutSpec key ${field.id}`;
     });
     expect(violations).toEqual([]);
@@ -234,7 +242,8 @@ describe('Book Options definition contract', () => {
         chapter_label_mode: ['none', 'number', 'roman', 'labeled_number', 'labeled_roman'],
         chapter_heading_ornament_position: ['above', 'below', 'behind'],
         running_head_recto: ['chapter', 'part_and_chapter', 'book'],
-        page_number_position: ['bottom_center', 'bottom_outer', 'top_outer'],
+        page_number_position: ['none', 'bottom_center', 'bottom_outer', 'top_outer'],
+        page_number_start: ['first_page', 'first_chapter', 'chapter'],
         opening_lead_in: ['none', 'first_line', 'words'],
         opening_lead_in_style: ['small_caps', 'uppercase', 'bold_uppercase'],
         'toc.style': ['classic', 'clean', 'compact'],
@@ -279,6 +288,9 @@ describe('Book Options definition contract', () => {
         ['[data-testid="input-chapter-top-space"]', 'opener', 'chapter'],
         ['[data-testid="input-chapter-break-space"]', 'opener', 'chapter'],
         ['[data-testid="select-page-number-position"]', 'heads', 'body'],
+        ['[data-testid="select-page-number-start"]', 'heads', 'body'],
+        ['[data-testid="input-page-number-first"]', 'heads', 'body'],
+        ['[data-testid="input-page-number-size"]', 'heads', 'body'],
         ['[data-testid="switch-headers"]', 'heads', 'body'],
         ['[data-testid="select-drop-cap"]', 'openings', 'chapter'],
         ['[data-testid="input-scene-break-glyph"]', 'openings', 'body'],
@@ -286,5 +298,42 @@ describe('Book Options definition contract', () => {
         ['[data-testid="select-book-language"]', 'pages', 'pages'],
       ]),
     ).toEqual([]);
+  });
+
+  it('dims Page numbering controls when Page numbers is None and routes Specific chapter choices', () => {
+    const { sections, values, fields } = makeBookSections();
+    const posField = fields.get('page_number_position')!;
+    expect(posField.subOff!(values)).toBe(false);
+    expect(posField.subOff!({ ...values, page_number_position: 'none' })).toMatchObject({
+      testId: 'book-opt-reason-page-numbers',
+    });
+
+    const startField = fields.get('page_number_start')!;
+    // Switching to Specific chapter picks the first body chapter (id 2), skipping FrontMatter (id 1).
+    expect(startField.set!('chapter', values)).toEqual({
+      page_number_start: { mode: 'chapter', node_id: 2 },
+    });
+    expect(startField.set!('first_chapter', values)).toEqual({
+      page_number_start: { mode: 'first_chapter' },
+    });
+    expect(startField.set!('first_page', values)).toEqual({
+      page_number_start: { mode: 'first_page' },
+    });
+
+    // Missing/excluded node_id keeps an explicit fallback option rather than a blank select.
+    const chapterValues: BookOptionsFormValues = {
+      ...values,
+      page_number_start: { mode: 'chapter', node_id: 99 },
+    };
+    let chapterField: BookOptionsField | undefined;
+    walkShownFields(sections, chapterValues, ({ field, shown }) => {
+      if (shown && field.id === 'page_number_start.node_id') chapterField = field;
+    });
+    expect(chapterField).toBeDefined();
+    const opts = typeof chapterField!.options === 'function' ? chapterField!.options(chapterValues) : [];
+    expect(opts[0]).toEqual({ value: '99', label: 'bookOpt.pageNumberChapterMissing' });
+    expect(chapterField!.set!('3', chapterValues)).toEqual({
+      page_number_start: { mode: 'chapter', node_id: 3 },
+    });
   });
 });
