@@ -1,12 +1,22 @@
 # Changelog
 
-What changed for people who use Quire, newest first. Write under `## Unreleased` when a change is
-one a binder would notice. `make release` renames that heading to the version and copies its
-`### Highlights` subsection (or the whole section when there is no `### Highlights`) into the
-release tag, which is where the GitHub release notes come from; the rest stays here as detailed
-notes.
+Write changes a binder would notice under `## Unreleased`. Start with `### Highlights` using
+one to six short bullets like the ones below. Keep each bullet within 100 characters, including
+Markdown. The tag and GitHub release use only these bullets. Put longer notes under `### Details`
+or another subsection.
 
 ## 2026.12.27
+
+### Highlights
+
+- **Review Words** flags scanning errors and checks spelling offline.
+- **Proofing** uses one layout for all four tools.
+- **Page numbering** can start at any chapter.
+- **Library Assets** groups fonts, ornaments, artwork and dictionaries.
+- **Ctrl+K** finds every setting in Book Options.
+- **Duplex calibration** has separate horizontal and vertical rulers.
+
+### Details
 
 - **Page numbering.** In Book Options, choose where page numbers appear or turn them off.
   Start at the first page, the first chapter, or a chapter you pick. Set the first printed

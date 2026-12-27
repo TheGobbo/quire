@@ -14,22 +14,30 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      highlights: ${{ steps.meta.outputs.highlights }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
-      - name: Resolve and verify release version
+      - name: Verify release version and highlights
         id: meta
         shell: bash
         run: |
-          # Cargo.toml stores YYYY.M.D[+N]; tags and release manifests use ISO CalVer YYYY.MM.DD[.N].
-          CALVER_VER=$(node --input-type=module -e "import { readWorkspaceMeta } from './web/scripts/workspace-meta.mjs'; console.log(readWorkspaceMeta().calVer)")
-          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$CALVER_VER" ]; then
-            echo "Error: git tag ($GITHUB_REF_NAME) does not match workspace Cargo.toml version ($CALVER_VER)" >&2
-            exit 1
-          fi
-          echo "version=$CALVER_VER" >> "$GITHUB_OUTPUT"
+          node --input-type=module >> "$GITHUB_OUTPUT" <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { readWorkspaceMeta } from './web/scripts/workspace-meta.mjs';
+          import { releaseHighlights } from './scripts/changelog.mjs';
+
+          const { calVer } = readWorkspaceMeta();
+          if (process.env.GITHUB_REF_TYPE === 'tag') {
+            if (process.env.GITHUB_REF_NAME !== calVer)
+              throw new Error(`Tag ${process.env.GITHUB_REF_NAME} does not match Cargo.toml version ${calVer}`);
+            const notes = releaseHighlights(readFileSync('CHANGELOG.md', 'utf8'), calVer);
+            console.log(`highlights=${JSON.stringify(notes)}`);
+          }
+          console.log(`version=${calVer}`);
+          JS
 
   verify:
     needs: check-tag
@@ -246,7 +254,7 @@ jobs:
             dist/*.asset
 
   publish-release:
-    needs: build-native
+    needs: [check-tag, build-native]
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write
@@ -266,6 +274,7 @@ jobs:
         env:
           FILES_DIR: ${{ runner.temp }}/release-files
           BODY_PATH: ${{ runner.temp }}/RELEASE_BODY.md
+          HIGHLIGHTS_JSON: ${{ needs.check-tag.outputs.highlights }}
         run: |
           python3 - <<'PY'
           import datetime, glob, hashlib, json, os, re, subprocess, tomllib
@@ -325,38 +334,10 @@ jobs:
             json.dump(manifest, f, indent=2)
             f.write("\n")
 
-          # Build the GitHub Release body: concise highlights from the tag (or CHANGELOG.md),
-          # first-run notes, and links to the commit compare view and full detailed CHANGELOG.md.
-          MAX_BODY_CHARS = 120_000
-
           def git(*args):
             r = subprocess.run(["git", *args], capture_output=True, text=True)
             return r.stdout.strip() if r.returncode == 0 else ""
 
-          def changelog_section(version):
-            # `make release` copies `### Highlights` (or the whole section) into the tag; read
-            # CHANGELOG.md here as a fallback for a tag created without `make release`.
-            lines = git("show", f"{version}:CHANGELOG.md").split("\n")
-            if f"## {version}" not in lines:
-              return ""
-            start = lines.index(f"## {version}") + 1
-            end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
-            section = lines[start:end]
-            hl_start = next((i for i, l in enumerate(section) if l.strip() == "### Highlights"), -1)
-            if hl_start >= 0:
-              hl_end = next((i for i in range(hl_start + 1, len(section)) if section[i].startswith("### ")), len(section))
-              section = section[hl_start:hl_end]
-            out = []
-            for line in section:
-              # Join wrapped lines, as scripts/changelog.mjs does: GitHub shows each newline as a break.
-              starts_block = not line.strip() or re.match(r"\s*([-*] |\d+\. |#)", line)
-              if starts_block or not out or not out[-1].strip() or out[-1].startswith("#"):
-                out.append(line)
-              else:
-                out[-1] = f"{out[-1]} {line.strip()}"
-            return "\n".join(out).strip()
-
-          notes = git("tag", "-l", "--format=%(contents:body)", tag) or changelog_section(tag)
           prev_tag = git(
             "describe", "--tags", "--abbrev=0",
             "--match", "20[0-9][0-9].[0-9][0-9].[0-9][0-9]*",
@@ -387,10 +368,8 @@ jobs:
             "",
             f"- **Browser app (offline PWA):** {homepage}/download",
             f"- **Open Studio directly:** {homepage}/studio",
-          ]
-          if notes:
-            sections += ["", notes]
-          sections += [
+            "",
+            json.loads(os.environ["HIGHLIGHTS_JSON"]),
             "",
             "> **First-run notes (unsigned community builds):** On macOS, open `Quire.app` once, then allow it under *System Settings -> Privacy & Security -> Open Anyway*. On Windows SmartScreen, click **More info -> Run anyway**. On Linux, extract the tarball and run `./quire` (requires glibc 2.39+ / Ubuntu 24.04 or newer). Verify your download against `SHA256SUMS.txt` (`sha256sum --ignore-missing -c SHA256SUMS.txt` on Linux, `shasum -a 256` on macOS, or `Get-FileHash` on Windows).",
             "",
@@ -398,9 +377,6 @@ jobs:
             "",
           ]
           body = "\n".join(sections)
-          if len(body) > MAX_BODY_CHARS:
-            tail = f"\n\nThese notes were cut to fit GitHub. Full changelog: {compare_url}\n"
-            body = body[: MAX_BODY_CHARS - len(tail)].rsplit("\n", 1)[0] + tail
           with open(body_path, "w", encoding="utf-8") as f:
             f.write(body)
           PY

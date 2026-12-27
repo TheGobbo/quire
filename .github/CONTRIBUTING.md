@@ -47,10 +47,14 @@ plain `cargo` for formatting, clippy, WASM checks, CI, and release builds.
 
 ## Release Notes
 
-[CHANGELOG.md](../CHANGELOG.md) is the one source. When a change is one a binder would notice, say so
-in plain words under `## Unreleased`. `make release` stamps that section with the version and copies it
-into the tag, and the release workflow prints the tag body. It refuses to tag without notes. Wrap lines
-as you like: GitHub keeps line breaks in a release, so the script joins wrapped lines first.
+Write the release notes in [CHANGELOG.md](../CHANGELOG.md) under `## Unreleased`. Give
+`### Highlights` one to six bullets, each starting with a bold feature name and stating what
+changed for a binder. Keep each to 100 characters including Markdown. Indent wrapped lines
+by two spaces. The 2026.12.27 entry shows the format.
+
+Put explanations and minor fixes under `### Details` or other subsections. `make release`
+stamps the version and copies only the highlights into the tag. The GitHub workflow checks
+the same highlights in the tagged changelog and links to the full entry.
 
 ## Contract Changes
 
