@@ -302,6 +302,17 @@ pub struct SourceTurnSuggestion {
     pub turned_scale: f64,
 }
 
+/// Positions of the collation bars before sewing cutouts. Measure the first
+/// centre from the tail of the trimmed spine, then step towards the tail.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct CollationLayout {
+    pub spine_height_mm: f64,
+    pub first_centre_mm: f64,
+    pub step_mm: f64,
+    pub bar_height_mm: f64,
+}
+
 /// Lightweight engine-computed imposition metrics embedded in `VolumeSettingsView` and
 /// `ImpositionPreviewResult` so UI controls never duplicate Rust geometry or bindery math.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -342,6 +353,10 @@ pub struct ImpositionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub sewing_layout: Option<SewingLayout>,
+    // Absent when collation marks are off or there is no signature plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub collation_layout: Option<CollationLayout>,
 }
 
 // A relative selection follows changes to the plan without guessing an index.
@@ -598,6 +613,24 @@ pub fn compute_imposition_summary(
     caliper_mm: f64,
     max_sheets_in_sig: usize,
 ) -> ImpositionSummary {
+    imposition_summary(
+        spec,
+        source_page_mm,
+        upright_source,
+        caliper_mm,
+        max_sheets_in_sig,
+        0,
+    )
+}
+
+pub(super) fn imposition_summary(
+    spec: &ImpositionSpec,
+    source_page_mm: Option<(f64, f64)>,
+    upright_source: bool,
+    caliper_mm: f64,
+    max_sheets_in_sig: usize,
+    signature_count: usize,
+) -> ImpositionSummary {
     let layout = spec.format.layout();
     let fit = SourceFit::new(spec, source_page_mm, upright_source);
     let (placed_w, placed_h) = fit.placed_mm();
@@ -615,6 +648,8 @@ pub fn compute_imposition_summary(
         spine_fold_layers: layout.spine_fold_layers,
         max_sewing_stations: MAX_SEWING_STATIONS,
         sewing_layout: SewingLayout::for_sheet(spec, placed_h),
+        collation_layout: (spec.collation_marks && signature_count > 0)
+            .then(|| marks.collation_layout(signature_count)),
         back_needs_180: spec.back_needs_180_rotation(),
         centerfold_is_back: layout.centerfold_is_back,
         vertical_fold_fracs: layout.vertical_fold_fracs.to_vec(),
@@ -806,6 +841,18 @@ impl PrintMarkVisibility {
             y: self.collation_top_y - sig_index.min(count - 1) as f64 * step - h,
             w,
             h,
+        }
+    }
+
+    fn collation_layout(&self, count: usize) -> CollationLayout {
+        // The printer clamps the second bar to the first for a single gathering.
+        let first = self.collation_bar(0.0, 0, count);
+        let next = self.collation_bar(0.0, 1, count);
+        CollationLayout {
+            spine_height_mm: self.spine_head_y - self.bot_y,
+            first_centre_mm: first.y - self.bot_y + first.h * 0.5,
+            step_mm: first.y - next.y,
+            bar_height_mm: first.h,
         }
     }
 

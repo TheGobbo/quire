@@ -382,7 +382,7 @@ export function ImposeOptionsDialog() {
   const tutorialWantsMarks =
     tutorialStep !== null && STEPS[tutorialStep]?.id === 'impose';
 
-  const stale = renderedView !== 'signatures' && !figurePreview.fresh && !figurePreview.error;
+  const stale = !figurePreview.fresh && !figurePreview.error;
 
   return (
     <QOptionsDialog<ImposeFigureValues, ImposePreviewLink, ImposePreviewTab>

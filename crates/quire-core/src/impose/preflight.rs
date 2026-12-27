@@ -1,7 +1,7 @@
 use super::SheetSide;
 use super::fold::preflight_sides;
 use super::geometry::{
-    ImpositionSummary, SourceFit, caliper_creep_mm, compute_imposition_summary, effective_creep_mm,
+    ImpositionSummary, SourceFit, caliper_creep_mm, effective_creep_mm, imposition_summary,
     orientation_warning,
 };
 use super::placement::{PlacedPage, PlacementGrid};
@@ -373,8 +373,14 @@ pub(super) fn print_preflight<'a>(
     let mut checks = PlacementChecks::new(plan, caliper, source);
     let guides = print_guides(spec, caliper, plan, source, Some(&mut checks));
     let mut warnings = Vec::new();
-    let mut summary =
-        compute_imposition_summary(spec, source.nominal, source.upright, caliper, max_sheets);
+    let mut summary = imposition_summary(
+        spec,
+        source.nominal,
+        source.upright,
+        caliper,
+        max_sheets,
+        plan.sheets_per_sig.len(),
+    );
     // Placement saw every printed page size; the PDF prints at the smallest of their scales.
     if let Some(reduced) = &checks.scale {
         summary.page_scale = reduced.fit.scale;

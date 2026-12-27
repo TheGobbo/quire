@@ -133,6 +133,7 @@ export type {
   ChromeAssetMigrationItem,
   ChromeAssetPolicy,
   ClipSide,
+  CollationLayout,
   CombineMode,
   CombineOptions,
   ContractBounds,

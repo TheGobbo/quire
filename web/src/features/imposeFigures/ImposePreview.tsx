@@ -372,6 +372,7 @@ export interface SignatureFoldingInput {
   onPartClick: (link: ImposePreviewLink) => void;
   imp: ImpositionSpec;
   summary: ImpositionSummary | null;
+  warnings?: ImpositionPreviewResult['structured_warnings'];
   sheetsPerSig: readonly number[];
   t: I18nContextValue['t'];
 }
@@ -385,12 +386,14 @@ export function renderSignatureFolding({
   onPartClick,
   imp,
   summary,
+  warnings,
   sheetsPerSig,
   t,
 }: SignatureFoldingInput): OptionsPreviewRenderResult {
   const numSigs = Math.max(1, sheetsPerSig.length);
   const firstSigSheets = Math.max(1, sheetsPerSig[0] ?? imp.sheets_per_signature);
   const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || firstSigSheets;
+  const obscured = warnings?.find((w) => w.code === 'collation_marks_obscured')?.detail;
   const diagram: SignatureDiagram3DProps = {
     pageDirection: imp.page_direction,
     sigCount: numSigs,
@@ -402,7 +405,8 @@ export function renderSignatureFolding({
     spineFoldLayers: summary?.spine_fold_layers ?? 1,
     gatheringMode: gatheringMode(imp),
     sewingLayout: summary?.sewing_layout,
-    collationMarks: imp.collation_marks,
+    collationLayout: imp.collation_marks ? summary?.collation_layout : null,
+    obscuredSignatures: obscured?.kind === 'collation_marks_obscured' ? obscured.signatures : undefined,
     collationInk: markInk(imp.mark_tone ?? 'black'),
     creepMm: summary?.effective_creep_mm ?? 0,
   };
@@ -616,6 +620,7 @@ export function renderImposePreview({
       onPartClick: ctx.onPartClick,
       imp,
       summary: effectiveSummary,
+      warnings: preview?.structured_warnings,
       sheetsPerSig,
       t,
     });

@@ -1329,6 +1329,46 @@ test.describe('Impose & Sewing Options figures', () => {
   const figure = (page: Page) => preview(page).locator('[data-tab]');
   const stage = (page: Page) => page.getByTestId('impose-preview-stage');
 
+  test('both folding previews follow the binding, custom gatherings and live collation switch', async ({ page }) => {
+    const id = (key: string) => page.getByTestId(key);
+    const spine = id('impose-preview-signatures').locator('[data-rib-bifolia]');
+    const leftToRight = () => spine.locator('text').evaluateAll((labels) =>
+      labels.sort((a, b) => a.getBoundingClientRect().x - b.getBoundingClientRect().x)
+        .map((label) => label.textContent),
+    );
+    const bars = spine.locator('[data-link="collation"]');
+    const firstBar = id('impose-preview-sig-collation');
+    await openStudio(page, { width: 1366, height: 768 });
+    await importPdfFromWelcome(page, 'spine.pdf', buildSamplePdf({ pages: 36, title: 'Spine' }), 'Spine');
+    await openSignatures(page, 'gatherings');
+    await setField(page, 'input-custom-signatures', '2, 3, 4');
+    await showSignaturesView(page, 'folding');
+    await expect(spine).toHaveAttribute('data-rib-bifolia', '2,3,4');
+    await expect.poll(leftToRight).toEqual(['S3', 'S2', 'S1']);
+    await id('signatures-close').click();
+
+    await id('ribbon-impose-page-paper').click();
+    await id('select-page-direction').click();
+    await page.getByRole('option', { name: /Right-bound/i }).click();
+    await id('page-paper-close').click();
+    await openImposeOptions(page, 'marks');
+    await id('impose-preview-folding').click();
+    await expect(spine).toHaveAttribute('data-rib-bifolia', '2,3,4');
+    await expect.poll(leftToRight).toEqual(['S1', 'S2', 'S3']);
+    const toggle = id('switch-collation-marks-dialog');
+    for (const enabled of [true, false, true]) {
+      if (await toggle.isChecked() !== enabled) await toggle.click();
+      await expect(firstBar).toHaveCount(enabled ? 1 : 0);
+      await expect(bars).toHaveCount(enabled ? 3 : 0);
+    }
+    await id('impose-options-close').click();
+    await openSignatures(page, 'gatherings');
+    await showSignaturesView(page, 'folding');
+    await expect(spine).toHaveAttribute('data-rib-bifolia', '2,3,4');
+    await expect.poll(leftToRight).toEqual(['S1', 'S2', 'S3']);
+    await expect(bars).toHaveCount(3);
+  });
+
   test('a sewing fit warning keeps its field in reach and clears from the print job after repair', async ({ page }) => {
     const id = (key: string) => page.getByTestId(key);
     await openStudio(page, { width: 390, height: 844 });
@@ -1376,11 +1416,12 @@ test.describe('Impose & Sewing Options figures', () => {
   test('a missing collation step can be repaired from its signature preflight', async ({ page }) => {
     const id = (key: string) => page.getByTestId(key);
     await openStudio(page);
-    const pdf = buildSamplePdf({ pages: 44, widthMm: 32, heightMm: 30, title: 'Miniature' });
+    // S5 is in the middle of this spine and remains visible before the drawing's gap.
+    const pdf = buildSamplePdf({ pages: 36, widthMm: 32, heightMm: 30, title: 'Miniature' });
     await importPdfFromWelcome(page, 'miniature.pdf', pdf, 'Miniature');
     await expect(id('imposed-sheet-stage')).toBeVisible();
     await openSignatures(page, 'gatherings');
-    await setField(page, 'input-custom-signatures', Array(11).fill(1).join(', '));
+    await setField(page, 'input-custom-signatures', Array(9).fill(1).join(', '));
     await id('signatures-close').click();
     await openImposeOptions(page, 'marks');
     const collation = id('switch-collation-marks-dialog');
@@ -1389,12 +1430,17 @@ test.describe('Impose & Sewing Options figures', () => {
     await pickOption(page, 'select-sewing-style', 'Hairline tick');
     await setField(page, 'input-sewing-margin', '13');
     await setField(page, 'input-sewing-stations', '11');
-    const warning = 'Sewing marks obscure the collation bar on signature 6';
+    const warning = 'Sewing marks obscure the collation bar on signature 5';
     await expect(id('impose-options-warnings')).toContainText(warning);
+    const bars = id('impose-preview-bookblock-shape').locator('[data-link="collation"]');
+    await id('impose-preview-folding').click();
+    await expect(bars).toHaveCount(5);
     await id('impose-options-close').click();
     await id('status-open-signatures-map').click();
+    await showSignaturesView(page, 'folding');
+    await expect(bars).toHaveCount(5);
     await showSignaturesView(page, 'map');
-    await id('sig-dialog-download-6').click();
+    await id('sig-dialog-download-5').click();
     await expect(id('preflight-findings')).toContainText(/1\s*layout or binding warning/);
     await id('preflight-inspect').click();
     await expect(id('craft-inspector-body')).toContainText(warning);
@@ -1403,6 +1449,8 @@ test.describe('Impose & Sewing Options figures', () => {
     await pickOption(page, 'select-sewing-mode', 'Signature centerfold');
     await expect(id('impose-options-warnings')).toHaveCount(0);
     await expect(collation).toBeChecked();
+    await id('impose-preview-folding').click();
+    await expect(bars).toHaveCount(6);
     await id('impose-options-close').click();
     await expect(id('craft-inspector-body')).not.toContainText(warning);
   });

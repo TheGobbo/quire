@@ -791,6 +791,8 @@ export type SourceTurnSuggestion = { scale: number, turned_scale: number, };
 
 export type SewingLayout = { spine_height_mm: number, station_centres_mm: Array<number>, tape_width_mm: number, };
 
+export type CollationLayout = { spine_height_mm: number, first_centre_mm: number, step_mm: number, bar_height_mm: number, };
+
 export type ImpositionSummary = { pages_per_sheet: number, spine_fold_layers: number, max_sewing_stations: number, back_needs_180: boolean, centerfold_is_back: boolean, vertical_fold_fracs: Array<number>, horizontal_fold_fracs: Array<number>, 
 /**
  * True when placed pages leave less than `trim_min_margin_mm` to the sheet edge, so corner
@@ -820,7 +822,7 @@ page_scale: number,
  * Room for one page in its cell on this sheet and fold (`ImpositionSpec::cell_available_mm`):
  * a page up to this size keeps its own size in Original scaling.
  */
-page_room_width_mm: number, page_room_height_mm: number, source_turn_suggestion?: SourceTurnSuggestion | null, sewing_layout?: SewingLayout | null, };
+page_room_width_mm: number, page_room_height_mm: number, source_turn_suggestion?: SourceTurnSuggestion | null, sewing_layout?: SewingLayout | null, collation_layout?: CollationLayout | null, };
 
 export type SheetPresetFit = { name: string, width_mm: number, height_mm: number, };
 

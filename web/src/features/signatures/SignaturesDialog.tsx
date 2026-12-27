@@ -199,12 +199,15 @@ export function SignaturesDialog() {
   };
   const previewSource = pdf || compiledTotalPages ? activeVolumeId : undefined;
   const livePreview = useImpositionPreview(open ? imp ?? null : null, previewQuery, previewSource);
-  const minimumSheets = compiledTotalPages ? livePreview.preview?.plan.minimum_sheets ?? 0 : 0;
-  const summary = livePreview.preview?.summary ?? volumeSettings?.imposition_summary ?? null;
+  // Keep bar spacing, sewing positions and signature sizes on the same plan during edits.
+  const currentPreview = livePreview.fresh ? livePreview.preview : null;
+  const minimumSheets = compiledTotalPages ? currentPreview?.plan.minimum_sheets ?? 0 : 0;
+  const summary = currentPreview?.summary ?? volumeSettings?.imposition_summary ?? null;
 
   // While the dialog is open the imposed PDF is deliberately not refreshed, so prefer the
   // live estimate (synced into diagnostics on every imposition patch).
   const plan =
+    currentPreview?.plan ??
     diagnostics?.signature_plan ??
     activeVolEst?.estimated_signature_plan ??
     imposedOutput?.plan ??
@@ -258,7 +261,7 @@ export function SignaturesDialog() {
     }
   }, [zipExporting, downloadAllSignaturesZip]);
 
-  const liveWarnings = livePreview.preview?.structured_warnings;
+  const liveWarnings = currentPreview?.structured_warnings;
   const planWarnings = useMemo(
     () => imposePlanWarnings(volumeSettings ?? null, liveWarnings),
     [volumeSettings, liveWarnings],
@@ -373,6 +376,7 @@ export function SignaturesDialog() {
               },
               imp,
               summary,
+              warnings: planWarnings,
               sheetsPerSig: plan.sheets_per_sig,
               t,
             });

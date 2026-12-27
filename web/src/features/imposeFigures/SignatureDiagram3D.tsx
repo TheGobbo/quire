@@ -1,5 +1,5 @@
 import { type ReactNode, type RefObject, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { ImpositionFormat, PageDirection, SewingLayout } from '@/client/types';
+import type { CollationLayout, ImpositionFormat, PageDirection, SewingLayout } from '@/client/types';
 import { type I18nContextValue, useI18n } from '@/i18n';
 import type { GatheringMode } from './imposeFigureModel';
 import type { ImposePreviewLink } from './imposePreviewStage';
@@ -25,8 +25,10 @@ export interface SignatureDiagram3DProps {
   gatheringMode: GatheringMode;
   /** Core positions on the folded spine. Absent when marks are off or do not fit. */
   sewingLayout?: SewingLayout | null;
-  /** Whether stepped spine collation marks are enabled. */
-  collationMarks: boolean;
+  /** Positions of the printed bars along the trimmed spine. */
+  collationLayout?: CollationLayout | null;
+  /** One-based signature numbers where piercing sites obscure the bar. */
+  obscuredSignatures?: readonly number[];
   /** Ink CSS color for printed collation marks (follows engine MarkTone). */
   collationInk?: string;
   /** Optional creep compensation in mm (subtle visual hint on nested leaves). */
@@ -85,9 +87,6 @@ const FOLD_OUTLINE = {
   light: { opacity: 0.42, width: 0.45 },
 } as const;
 const MAX_RIBS = 7;
-/** Collation marks start near the head and step down by their own height, signature by signature. */
-const STAIR_TOP = 0.81;
-const STAIR_BOTTOM = 0.17;
 
 type Pt = readonly [number, number];
 type Ground = readonly [number, number];
@@ -159,13 +158,19 @@ function Stitch({
   );
 }
 
-/** Height fraction of the collation mark on signature `index`, and the mark's own height. */
-function collationStair(sigCount: number, spineHeight: number) {
-  const span = (STAIR_TOP - STAIR_BOTTOM) * spineHeight;
-  const step = sigCount > 1 ? Math.min(11, span / (sigCount - 1)) : 11;
-  return {
-    markHeight: clamp(step, 3.2, 11),
-    centre: (index: number) => STAIR_TOP * spineHeight - index * step,
+interface CollationMark {
+  centre: number;
+  height: number;
+}
+
+function projectCollation(layout: CollationLayout, spineHeight: number, obscured?: readonly number[]) {
+  const scale = spineHeight / layout.spine_height_mm;
+  return (index: number): CollationMark | null => {
+    if (obscured?.includes(index + 1)) return null;
+    return {
+      centre: (layout.first_centre_mm - index * layout.step_mm) * scale,
+      height: layout.bar_height_mm * scale,
+    };
   };
 }
 
@@ -257,7 +262,7 @@ interface GatheringSpec {
   creepMm: number;
   sewing: ProjectedSewing | null;
   /** Draw this gathering's own collation mark (it is S1 of the volume). */
-  collationMark: { centre: number; height: number } | null;
+  collationMark: CollationMark | null;
   collationInk: string;
   format: SignatureDiagram3DProps['format'];
   linked: ImposePreviewLink | null;
@@ -713,7 +718,7 @@ interface BookblockSpec {
   /** Nested bifolia one folded sheet makes: 1 folio, 2 quarto, 4 octavo. */
   bifoliaPerSheet: number;
   sewing: ProjectedSewing | null;
-  collation: boolean;
+  collation: ReturnType<typeof projectCollation> | null;
   collationInk: string;
   linked: ImposePreviewLink | null;
   /** Font size of the signature labels under the ribs, in drawing units. */
@@ -746,8 +751,6 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
   const shown = broken
     ? [...Array.from({ length: MAX_RIBS - 2 }, (_, i) => i), sigCount - 1]
     : Array.from({ length: sigCount }, (_, i) => i);
-  // Facing the upright spine of a left-bound book, the front cover is on our right.
-  if (spec.pageDirection === 'ltr') shown.reverse();
   const gap = broken ? 11 : 0;
 
   // Thickness follows the true bifolium count, so a short final signature is visibly thinner and
@@ -764,8 +767,7 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
   let cursor = 0;
   shown.forEach((index, i) => {
     const half = widths[i] / 2;
-    const next = shown[i + 1];
-    const lastBeforeBreak = next !== undefined && Math.abs(next - index) > 1;
+    const lastBeforeBreak = broken && i === shown.length - 2;
     ribs.push({
       index,
       from: cursor,
@@ -774,21 +776,22 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
       half,
       bulge: Math.min(half * 0.9, 6.5),
       nested: clamp(Math.round(bifoliaOf(index)), 1, MAX_NESTED),
-      endsRun: lastBeforeBreak || next === undefined,
+      endsRun: lastBeforeBreak || i === shown.length - 1,
     });
     cursor += widths[i] + (lastBeforeBreak ? gap : 0);
   });
   const spineLen = cursor;
 
+  // Look towards the upright spine from the back-cover side so perspective reinforces
+  // the printed steps. The front of a left-bound book is on the viewer's right.
+  const fromRight = spec.pageDirection === 'ltr';
+  const across = fromRight ? -1 : 1;
   const screenW = spineLen * SPINE_X + V * PAGE_X;
-  const bx = spec.centreX - screenW / 2;
   const by = spec.baseY - spineLen * -SPINE_DEPTH * CD;
   const project: Projector = (u, v, z) => [
-    bx + u * SPINE_X + v * PAGE_X,
+    spec.centreX + across * (u * SPINE_X + v * PAGE_X - screenW / 2),
     by - z * CZ - (u * SPINE_DEPTH + v * PAGE_DEPTH) * CD,
   ];
-
-  const stair = collationStair(sigCount, H);
 
   const ground: ReactNode[] = [];
   const faces: ReactNode[] = [];
@@ -881,16 +884,16 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
       />,
     );
 
-    if (spec.collation) {
-      const centre = stair.centre(rib.index);
+    const bar = spec.collation?.(rib.index);
+    if (bar) {
       const d = foldBand(
         project,
         mid,
         half,
         bulge,
         0,
-        centre + stair.markHeight / 2,
-        centre - stair.markHeight / 2,
+        bar.centre + bar.height / 2,
+        bar.centre - bar.height / 2,
         Math.PI * 0.76,
         Math.PI * 0.24,
       );
@@ -977,15 +980,16 @@ function Bookblock({ spec, ids }: { spec: BookblockSpec; ids: PaintIds }) {
     const foot = project(mid, -bulge, 0);
     if (labelEvery || i === 0 || i === ribs.length - 1) {
       // Ribs too thin to carry a label each keep only the first and last, pushed apart.
-      const anchor = labelEvery || ribs.length === 1 ? 'middle' : i === 0 ? 'end' : 'start';
+      const onLeft = fromRight ? i === ribs.length - 1 : i === 0;
+      const anchor = labelEvery || ribs.length === 1 ? 'middle' : onLeft ? 'end' : 'start';
       labels.push(
-        <text key={`s-${i}`} x={foot[0] + 0.6} y={foot[1] + 3.3 + 7.2 * lift} textAnchor={anchor}>
+        <text key={`s-${i}`} x={foot[0] + across * 0.6} y={foot[1] + 3.3 + 7.2 * lift} textAnchor={anchor}>
           {t('impose.preview.diagram.sigLabel', { n: rib.index + 1 })}
         </text>,
       );
     }
     // Enlarged labels on only the first and last rib leave the dots no room.
-    if (rib.endsRun && i < ribs.length - 1 && (labelEvery || lift <= 1)) {
+    if (broken && (labelEvery || lift <= 1) && i === ribs.length - 2) {
       const dots = project(to + gap / 2, -bulge, 0);
       labels.push(
         <text key="ellipsis" x={dots[0]} y={dots[1] + 2.3 + 7.2 * lift} fill={BENCH_INK_3}>
@@ -1316,7 +1320,7 @@ export function SignatureDiagram3D(
   const {
     format,
     sewingLayout,
-    collationMarks,
+    collationLayout,
     collationInk = PAPER_INK,
     creepMm = 0,
     linked = null,
@@ -1333,8 +1337,7 @@ export function SignatureDiagram3D(
 
   const pageW = 93;
   const pageH = 136;
-  const stair = collationStair(sigs, heroLeafH);
-  const heroCollation = collationMarks ? { centre: stair.centre(0), height: stair.markHeight } : null;
+  const collation = collationLayout ? projectCollation(collationLayout, heroLeafH, props.obscuredSignatures) : null;
   const hero = (labelSize: number, compact: boolean): GatheringSpec => ({
     ox: single ? 170 : 80,
     oy: single ? 215 : 210,
@@ -1344,7 +1347,7 @@ export function SignatureDiagram3D(
     bifoliaPerSheet,
     creepMm,
     sewing,
-    collationMark: heroCollation,
+    collationMark: collation?.(0) ?? null,
     collationInk,
     format,
     linked,
@@ -1365,7 +1368,7 @@ export function SignatureDiagram3D(
         sheetsOf,
         bifoliaPerSheet,
         sewing,
-        collation: collationMarks,
+        collation,
         collationInk,
         linked,
         labelSize,

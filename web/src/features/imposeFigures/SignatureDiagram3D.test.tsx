@@ -17,7 +17,6 @@ function diagram(sigCount: number, props: Partial<SignatureDiagram3DProps> = {})
         pagesPerSheet={4}
         spineFoldLayers={1}
         gatheringMode="uniform"
-        collationMarks={false}
         {...props}
       />
     </I18nProvider>,
@@ -41,10 +40,7 @@ describe('upright spine viewed from outside the book', () => {
         .map((t) => t.textContent);
       const sizes = spine.getAttribute('data-rib-bifolia')!.split(',').map(Number);
       // Read from the front cover towards the back, regardless of the camera's left and right.
-      if (pageDirection === 'ltr') {
-        labels.reverse();
-        sizes.reverse();
-      }
+      if (pageDirection === 'ltr') labels.reverse();
       const order = labels.filter((label) => label !== '···').map((label) => Number(label!.slice(1)));
       expect(order[0]).toBe(1);
       expect(order.at(-1)).toBe(count);
@@ -52,6 +48,31 @@ describe('upright spine viewed from outside the book', () => {
       expect(sizes).toEqual(order.map((n) => sheets[n - 1]));
       expect(labels.indexOf('···')).toBe(order.length < count ? labels.length - 2 : -1);
     }
+  });
+
+  it.each(['ltr', 'rtl'] as const)('positions marks by signature number across the gap in %s', (pageDirection) => {
+    const marks = (first: number, step: number, obscuredSignatures: number[] = []) => {
+      const svg = diagram(9, {
+        pageDirection,
+        collationLayout: { spine_height_mm: 100, first_centre_mm: first, step_mm: step, bar_height_mm: 3 },
+        obscuredSignatures,
+      });
+      const paths = [...svg.querySelectorAll('[data-rib-bifolia] [data-link="collation"]')].map((p) => p.getAttribute('d'));
+      return {
+        first: svg.querySelector('[data-testid="impose-preview-sig-collation"]')?.getAttribute('d'),
+        spine: paths,
+      };
+    };
+    // Both layouts put S9 at 40 mm from the tail, even though S6 to S8 are out of view.
+    const a = marks(88, 6);
+    const b = marks(72, 4);
+    expect(a.spine).toHaveLength(6);
+    expect(b.spine.at(-1)).toBe(a.spine.at(-1));
+    expect(b.spine[0]).not.toBe(a.spine[0]);
+    expect(b.first).not.toBe(a.first);
+    const cut = marks(88, 6, [1, 9]);
+    expect(cut.first).toBeUndefined();
+    expect(cut.spine).toEqual(a.spine.slice(1, -1));
   });
 });
 

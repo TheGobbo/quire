@@ -30,9 +30,9 @@ pub use fold::{
     order_sides_for_output,
 };
 pub use geometry::{
-    ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSummary, LightTableGeometry,
-    MarkBox, MarkLine, PageFitFixes, PlacedCellGeometry, PreviewSheetTarget, SheetGeometry,
-    SheetMarksGeometry, SheetPresetFit, SourceTurnSuggestion, ThroughCellGeometry,
+    CollationLayout, ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSummary,
+    LightTableGeometry, MarkBox, MarkLine, PageFitFixes, PlacedCellGeometry, PreviewSheetTarget,
+    SheetGeometry, SheetMarksGeometry, SheetPresetFit, SourceTurnSuggestion, ThroughCellGeometry,
     compute_imposition_summary, compute_sheet_geometry, effective_creep_mm, page_fit_fixes,
     preview_imposition, suggested_creep_mm, upright_page_scale,
 };

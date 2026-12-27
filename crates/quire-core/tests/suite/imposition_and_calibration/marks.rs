@@ -11,6 +11,7 @@ fn stepped_bars_stay_on_the_trimmed_spine_and_separate_in_the_printed_pdf() {
     use ImpositionFormat::{Folio, Octavo, Quarto, Sextodecimo};
 
     for (format, count, width, height, margin) in [
+        (Folio, 9, 148., 210., 0.),
         (Folio, 56, 148., 210., 0.),
         (Folio, 56, 36., 54., 0.),
         (Quarto, 40, 48., 52., 0.),
@@ -75,6 +76,12 @@ fn stepped_bars_stay_on_the_trimmed_spine_and_separate_in_the_printed_pdf() {
                     .take(4)
                     .map(|v| v.parse::<f64>().unwrap() / MM_TO_PT);
                 let [x, y, w, h] = std::array::from_fn(|_| values.next().unwrap());
+                // The folded preview measures from the tail of each trimmed gathering.
+                let spine = preview.summary.collation_layout.unwrap();
+                let centre = spine.first_centre_mm - sig_index as f64 * spine.step_mm;
+                assert!((spine.spine_height_mm - cell.h).abs() < 0.001);
+                assert!((spine.bar_height_mm - h).abs() < 0.001);
+                assert!((cell.y + centre - (y + h * 0.5)).abs() < 0.001);
                 for (actual, expected) in [(x, bar.x), (y, bar.y), (w, bar.w), (h, bar.h)] {
                     assert!(
                         (actual - expected).abs() < 0.001,

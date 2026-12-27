@@ -9,12 +9,13 @@ or another subsection.
 
 ### Highlights
 
-- **Spine preview** shows the first signature on the correct side for each binding.
+- **Spine preview** follows the binding direction and printed collation marks.
 
 ### Details
 
 - In Signatures and Impose & Sewing Options, the first signature appears on the right
-  for left-bound books and on the left for right-bound books. Printed PDFs are unchanged.
+  for left-bound books and on the left for right-bound books. Both previews use the
+  printed mark positions and omit steps obscured by sewing. Printed PDFs are unchanged.
 
 ## 2026.12.27
 
