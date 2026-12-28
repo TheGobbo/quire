@@ -1371,7 +1371,7 @@ test.describe('Impose & Sewing Options figures', () => {
     // Measure the ink once the figure has switched to its compact layout.
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(id('impose-preview-signatures')).toHaveAttribute('data-fit', '');
-    await expect.poll(async () => (await firstBar.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(2);
+    await expect.poll(async () => (await firstBar.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(3);
   });
 
   test('a sewing fit warning keeps its field in reach and clears from the print job after repair', async ({ page }) => {
