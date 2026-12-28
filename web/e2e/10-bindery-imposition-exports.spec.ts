@@ -1367,6 +1367,11 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(spine).toHaveAttribute('data-rib-bifolia', '2,3,4');
     await expect.poll(leftToRight).toEqual(['S1', 'S2', 'S3']);
     await expect(bars).toHaveCount(3);
+
+    // Measure the ink once the figure has switched to its compact layout.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(id('impose-preview-signatures')).toHaveAttribute('data-fit', '');
+    await expect.poll(async () => (await firstBar.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(2);
   });
 
   test('a sewing fit warning keeps its field in reach and clears from the print job after repair', async ({ page }) => {

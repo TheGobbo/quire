@@ -169,7 +169,8 @@ function projectCollation(layout: CollationLayout, spineHeight: number, obscured
     if (obscured?.includes(index + 1)) return null;
     return {
       centre: (layout.first_centre_mm - index * layout.step_mm) * scale,
-      height: layout.bar_height_mm * scale,
+      // Thicken the ink equally above and below its printed centre so fine bars survive at phone size.
+      height: layout.bar_height_mm * scale + 2.6,
     };
   };
 }
